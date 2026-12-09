@@ -126,6 +126,7 @@ during development, and CI repeats it.
 | Synthetic volume against libfsntfs and its generator | `wlp timeline synth --out o` then `mft_check.py o synth --truth 'C/$MFT=tests/fixtures/mft/synth-truth.json'` | 810 of 810 attributes, 2,970 of 2,970 paths; ground truth 322 of 322 files (path, `$SI` created, modified and accessed to 100 ns), 121 of 121 hard-link paths, the deleted file found with its path |
 | Independent output check, now with raw `$MFT` bytes | `python3 -I tools/verify_output.py out .samples` | ok. For every `$MFT` event it reads the record at the locator, applies the fixups itself, finds the attribute by type and instance and checks every FILETIME the event names (and that no other one has the event's value), the sequence number and the base reference |
 | EVTX unchanged | `fixture_check.py` (python-evtx) and `windows_check.py` on the same full run | same results as before (see above) |
+| Crafted directory cycle | `cargo test --release --test mft mft_directory_cycle_is_reported_and_bounded`; by hand, cycles of 2,000 and 4,000 directories added to the synthetic MFT | every event on the cycle is `loop`; 4,000: 14.5 s, against 73 s before parsed directory records were cached and the loop check became a set lookup, with byte-identical output; the 882 MB timeline is quadratic in the cycle length because paths are written in full ([mft.md](mft.md#paths)) |
 | Bounded memory | `peak_rss.py 64 -- wlp timeline bigmft --out o --sort-memory-mb 8 --workers 1` | a 128 MB `$MFT` (130,880 records, the public sample 10 times end to end), 570,200 events, 443 MB timeline: peak RSS 14.4 MiB; 172.5 MiB with the default budget and an identical timeline. 3 × 13 MB: 15.2 MiB |
 
 libfsntfs (`libfsntfs-python` 20260827, built from its sdist, SHA-256
@@ -197,9 +198,13 @@ resolver, whose sequence rule WLP adopts.
 ### `$MFT`: not verified
 
 - **4 KiB records**: no public sample and no generator; untested.
-- **Native Windows**: the `$MFT` tests and the full run with `verify_output.py` and the
-  Windows-equals-Linux comparison are in the Windows CI job; see the pull request's CI run for
-  the result. libfsntfs is not built on Windows, so the libfsntfs comparison runs on Linux only.
+- **Native Windows: verified in CI only.** CI run
+  [48265249756](https://github.com/IAmForeverAloneToo/WindowsLogParser/actions/runs/48265249756)
+  on `windows-2025` passed 4 of the 5 `$MFT` tests (the `ulimit` write-failure test is Unix-only)
+  and both sample tests. `wlp.exe` on all 68 pinned files gave 166,444 events, and
+  `verify_output.py` passed, reading the raw `$MFT` bytes. `timeline.jsonl`, `errors.jsonl`,
+  `report.md` and `manifest.json` (run metadata excluded) were byte-identical to the Linux run.
+  libfsntfs is not built on Windows, so the libfsntfs comparison runs on Linux only.
 - **Large real MFTs**: the largest real input is 13 MB; the 128 MB one is that sample repeated,
   which exercises memory but not a real volume's directory structure.
 - **Non-resident `$ATTRIBUTE_LIST`** with a primary name only in an extension record: the code path
