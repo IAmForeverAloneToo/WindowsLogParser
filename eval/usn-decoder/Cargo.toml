@@ -1,0 +1,14 @@
+[package]
+name = "usn-decoder-eval"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Evaluation only: dumps a $J with each candidate USN decoder in one JSONL schema"
+
+[workspace]
+
+[dependencies]
+mft = { version = "=0.11.0", default-features = false }
+sootmark-usn = "=0.1.0"
+jiff = "0.2"
+serde_json = { version = "1", features = ["preserve_order"] }

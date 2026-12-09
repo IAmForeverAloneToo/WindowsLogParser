@@ -201,3 +201,81 @@ resolver, whose sequence rule WLP adopts.
   which exercises memory but not a real volume's directory structure.
 - **Non-resident `$ATTRIBUTE_LIST`** with a primary name only in an extension record: the code path
   that uses the `mft` crate's whole-MFT extension index is not exercised by any sample.
+## USN journals (`$UsnJrnl:$J`)
+
+Run on Linux x86_64 with Rust 1.97.0 during development; CI repeats every step and adds the
+native Windows run. Decoder choice: [usn-decoder-evaluation.md](usn-decoder-evaluation.md).
+Samples: [samples.md](samples.md#usn-journal-samples).
+
+| Check | Command | Result |
+|---|---|---|
+| Synthetic tests | `cargo test --release --test usn` | 5 pass (below) |
+| Samples fetched and pinned | `scripts/fetch-samples.sh .usn-samples/fetched tests/fixtures/usn-samples.lock`, `scripts/prepare-usn-samples.sh .usn-samples/fetched .usn-samples/tree` | 7 files match the lock; the 6 files of the evidence tree match their fixed hashes |
+| Sample tests | `WLP_USN_SAMPLES=.usn-samples/tree cargo test --release --test usn_samples -- --include-ignored` | 2 pass |
+| Full run | `wlp timeline .usn-samples/tree --out out --evidence-instance usn-samples` | exit 0; all 6 files `parsed_with_events`: 4 journals with 82,424 events and the 2 `$MFT` files (decoded as artifacts of their own, 105,840 events); 0 errors, 0 warnings; readback passed |
+| Independent output check | `python3 -I tools/verify_output.py out .usn-samples/tree` | ok. For every USN event it re-reads the record at `locator.file_offset` and checks length, version, USN, both references, reasons, source info, security ID, attributes, name and the raw FILETIME |
+| Record, field and path comparison with dissect.ntfs 3.16 | `tools/usn_reference.py` then `tools/verify_usn.py` (exact commands in `ci.yml`) | 0 unexplained differences; below |
+| Comparison with libfsntfs (`fsntfsinfo -U`, 20200921) | `tools/verify_usn.py --fsntfsinfo` | plaso journal: 19 of 19 records equal (USN, time, name, references, reasons) |
+| Bounded memory | 8 copies of the 82,151-record journal with its 89 MB `$MFT`, `tools/peak_rss.py 64 -- wlp timeline ... --sort-memory-mb 8` | 762,995 events (657,208 from the journals), peak RSS 23 MiB |
+| EVTX and `$MFT` unchanged | all 68 pinned EVTX and `$MFT` samples, this branch against `main` | `timeline.jsonl` and `errors.jsonl` byte-identical; `report.md` differs only in the USN decoder line, the scope lines and the reason given for unsupported files |
+| One path resolver | USN paths come from the `$MFT` decoder's resolver (`mft_source::PathResolver`) | all 82,424 USN events identical to those of the resolver this branch had before; `tests/usn.rs` checks that every directory a resolved USN record names is a path among the paired `$MFT`'s own events |
+| Windows x64 cross-build | `cargo build --release --target x86_64-pc-windows-gnu` | builds; imports only KERNEL32, ntdll, msvcrt, bcryptprimitives and api-ms-win-core-synch-l1-2-0 |
+
+### What the USN tests check
+
+`tests/usn.rs` builds journals byte by byte (records never cross a 4 KiB page, USN equals the
+offset):
+
+- **V2, V3 and V4 after a sparse start.** 3 MiB of zeros, then V2 records padded to the page
+  end, a V3 record on the next page and a V4 range record. 48 events; leading zeros counted, not
+  reported as damage; 128-bit V3 references kept whole; the V4 event's time is `missing`.
+- **Times.** Zero, `u64::MAX`, `0x7FFFFFFFFFFFFFFF`, a negative value and the year 10000 are
+  `invalid` with the raw value and no time; FILETIME 1 is valid as
+  `1601-01-01T00:00:00.0000001Z`, so the 100 ns precision is kept.
+- **Damage.** Garbage in the middle of a page and a record cut off by the end of the file:
+  `partial`, `usn.unreadable_bytes` and `usn.truncated_record` with file offsets, and every
+  healthy record before and after still decoded. A file named like a journal that holds no
+  record is `failed` with a located error. A file of zeros and an empty `$J` are
+  `parsed_no_events`. The inputs' hashes and times are unchanged.
+- **Paths.** Against a synthetic `$MFT` with a known truth file: resolved paths, a reused parent
+  (`parent_reused`), a parent that is not a directory, a journal with two `$MFT` files at equal
+  distance (`mft_ambiguous`, warning `usn.mft_ambiguous`), and an unreadable `$MFT`
+  (`mft_unreadable`, warning `usn.mft_unreadable`). A journal without a `$MFT` gets `no_mft`.
+- **Determinism.** Outputs identical with 1, 4 and 16 workers, a 1 MiB sort budget and another
+  working directory.
+
+`tests/usn_samples.rs`: every record of the four public journals is decoded (counts, path
+statuses and USN-offset deltas pinned). A copy of the StolenSzechuan journal with 512 bytes
+overwritten, one record length made absurd and the last record cut short is `partial`, every
+error points into a damaged region, and every record whose bytes were not touched is identical
+to the healthy run's.
+
+### Reconciled against dissect.ntfs
+
+| Journal | Records (WLP) | Matched field by field | Accepted differences | Paths compared |
+|---|---:|---:|---|---|
+| StolenSzechuan | 82,151 | 82,113 | 38 records dissect.ntfs does not list: it jumps to the next page after four zero bytes. Each one's USN equals its offset plus the journal's constant delta, and `verify_output.py` re-reads it. | 67,910 equal; 172 where dissect writes the root as `.`; 14,031 unresolved by both (WLP: 4,600 `parent_reused`, 9,431 `parent_unreadable`, because this `$MFT` keeps only directories) |
+| plaso | 19 | 19 | none | 19, all with the root written as `.` by dissect |
+| Narcos | 248 | 248 | none | none (no `$MFT`) |
+| USN-Journal-Parser | 6 | 6 | none | none (no `$MFT`) |
+
+Matched records are equal in every field: USN, time (FILETIME), reasons, source info, security
+ID, attributes, name, file and parent reference. `verify_usn.py` fails on any other difference
+and on any change in these counts.
+
+### USN items not verified, or verified only in CI
+
+- **Native Windows.** Not run during development. CI runs the USN sample tests, `wlp.exe` and the
+  cross-built `wlp-gnu.exe` on the same evidence tree natively on Windows, the independent
+  output check, and a byte comparison with the Linux outputs.
+- **V3 and V4 records** are tested on synthetic journals only; no public journal with them was
+  found, and dissect.ntfs reads V2 only.
+- **Path resolution** used only `$MFT` files from the same public cases. Paths are where the
+  parent directory was when the `$MFT` was collected, not when the USN record was written; a
+  later rename or move shows the later location. A reused parent is reported as `parent_reused`
+  rather than guessed.
+- **A `$J` extracted with a shifted start** (not a multiple of 8 bytes from the original) is
+  not supported: records are read at 8-byte alignment. The report shows the USN-offset delta so
+  a reader can see when the start was trimmed.
+- **Very large journals.** Memory was measured on 74 MB of journal (8 × 9.2 MB); memory for paths
+  grows with the number of `$MFT` extension records, which are few in practice.

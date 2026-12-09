@@ -737,6 +737,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sootmark-common"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16039a30e3d12a335537236722ba00a8da0b5dfdfcf20785b75dea78f523160e"
+
+[[package]]
+name = "sootmark-usn"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7719dd8f46cccfcf13d860cc697fe80759d62b6507afb8ef1b35425bb430804"
+dependencies = [
+ "sootmark-common",
+]
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -887,6 +902,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sootmark-usn",
 ]
 
 [[package]]

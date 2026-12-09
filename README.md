@@ -6,8 +6,10 @@ coverage report. WLP never collects evidence and never reads live host logs, hiv
 disks or shadow copies. It is one `wlp.exe` file: no installation, admin rights, Python, Docker or
 WSL.
 
-This release decodes Windows event logs (`.evtx`) and collected `$MFT` files
-([docs/mft.md](docs/mft.md)). Other artifacts are discovered and reported as `unsupported`.
+This release decodes Windows event logs (`.evtx`), collected `$MFT` files
+([docs/mft.md](docs/mft.md)) and NTFS USN change journals (`$Extend\$UsnJrnl:$J`, collected as a
+file). A journal's records get full paths from the `$MFT` collected with it. Other artifacts are
+discovered and reported as `unsupported`.
 
 ## Usage
 
@@ -64,7 +66,8 @@ digits of SHA-256 over the relative path and the file's SHA-256, so it is stable
 machines and changes when the content does. EVTX events carry `locator.chunk_number`,
 `locator.file_offset` (the byte offset of the record in the file) and `locator.record_number`;
 `$MFT` events carry `locator.file_offset`, `locator.mft_entry` and `locator.mft_sequence` (the
-file's base record reference). Errors carry whatever part of that is known.
+file's base record reference). USN events carry `locator.file_offset` and `locator.usn` (the
+record's USN). Errors carry whatever part of that is known.
 
 ### Times
 
@@ -74,7 +77,10 @@ attribute, with MACB flags ([docs/mft.md](docs/mft.md)).
 Both keep the full 100 ns FILETIME precision, as text (`2019-03-08T20:26:17.2354058Z`, always
 UTC) and as the raw FILETIME integer. `status` is `valid`, `missing` (no such field) or `invalid`
 (present but not a usable time; a zero FILETIME counts as invalid, with `reason: "unset"`), so a
-missing time is never shown as a real one. The analysis host's time zone is never used.
+missing time is never shown as a real one. For USN records, `time` is the record's
+TimeStamp, with the same statuses (V4 range records have no time and are `missing`); FILETIMEs
+that are zero, negative or past the year 9999 are `invalid` and keep the raw value. The analysis
+host's time zone is never used.
 
 ### File dispositions
 
@@ -83,7 +89,7 @@ missing time is never shown as a real one. The analysis host's time zone is neve
 | `parsed_with_events` | Decoded without errors, events written. |
 | `parsed_no_events` | Decoded without errors, no records in it (for `$MFT`: no `$SI` or `$FN` attribute). |
 | `partial` | Decoded, events written, but some chunks or records could not be read (see errors). |
-| `failed` | Recognised as EVTX or `$MFT` but nothing could be decoded. |
+| `failed` | Recognised as EVTX, `$MFT` or a USN journal, but nothing could be decoded. |
 | `unsupported` | Not an artifact type this version decodes. |
 | `excluded` | Symbolic link or special file; not read. |
 | `not_run` | Not processed because the run stopped early. |
@@ -95,6 +101,44 @@ missing time is never shown as a real one. The analysis host's time zone is neve
 `{path, name, value}`, so repeated and unnamed values are kept), and `elements`, the whole event
 XML as `[path, {attributes}, text]` triples. `notes` lists anything WLP noticed about the record,
 such as a chunk checksum mismatch.
+
+### USN journal input
+
+A file is read as a USN journal when its name is `$J`, or `$UsnJrnl` or `UsnJrnl` followed by
+`:`, `_`, `.` or `-` and `$J` or `J` (also with `%3A` and `%24` as collection tools write them;
+case is ignored). The leading sparse zeros are skipped and counted. V2 and V3 records become
+events; V4 range records become events with their extents and no time. Damage is reported with
+its offset (`usn.unreadable_bytes`, `usn.truncated_record`) and the records around it are still
+decoded.
+
+Each event's `usn` object holds `record_version`, `usn`, `reasons` (names) and `reason_flags`,
+`source_info`, `file_name`, `file_reference` and `parent_reference` (`entry`, `sequence` and
+`raw`), `file_attributes`, `security_id` and `path`. `notes` says when a journal's USNs are not
+equal to the file offsets (a collector trimmed the sparse start; the difference is constant).
+
+Paths: a journal is paired with the one `$MFT` (by name: `$MFT`, `%24MFT`, `MFT` or `*.mft`) in the
+nearest directory at or above it, skipping a final `$Extend`, within the same input. Each
+record's parent reference is followed through that `$MFT` to the volume root, and
+`path.full_path` is the parent's path joined with the record's name, such as
+`\Windows\WindowsUpdate.log`. `path.status` says how far that went:
+
+| Status | Meaning |
+|---|---|
+| `resolved` | Every directory up to the root matched the reference, sequence number included. |
+| `parent_reused` | A directory's MFT record now holds something else (sequence number differs). |
+| `parent_unreadable` | A directory's MFT record is missing, zeroed or damaged. |
+| `parent_not_directory` | A reference points at a record that is not a directory. |
+| `parent_name_unavailable` | A directory has no usable file name. |
+| `loop`, `too_deep` | The parent chain loops or is deeper than 1,024 levels. |
+| `no_mft` | No `$MFT` was collected with the journal. |
+| `mft_ambiguous` | More than one `$MFT` is equally near; none is guessed (warning `usn.mft_ambiguous`). |
+| `mft_unreadable` | The paired `$MFT` could not be read (warning `usn.mft_unreadable`). |
+| `not_ntfs_reference` | A V3 reference too large for NTFS (for example ReFS); not looked up. |
+
+An unresolved path keeps what is known: `<unresolved:ENTRY-SEQ>\rest`. A path is where the parent
+directory was when the `$MFT` was collected, not necessarily when the record was written. Paths
+come from the same resolver as the `$MFT`'s own events, so a directory has the same path in both.
+The paired `$MFT` is also decoded as an artifact of its own.
 
 ## Building
 
@@ -114,6 +158,9 @@ Windows builds link the C runtime statically, so `wlp.exe` imports only Windows 
 cargo test                                        # unit tests and synthetic CLI tests
 scripts/fetch-samples.sh .samples                 # pinned public samples, SHA-256 checked
 WLP_SAMPLES=.samples cargo test -- --include-ignored
+scripts/fetch-samples.sh .usn-samples/fetched tests/fixtures/usn-samples.lock
+scripts/prepare-usn-samples.sh .usn-samples/fetched .usn-samples/tree   # needs qemu-img and icat
+WLP_USN_SAMPLES=.usn-samples/tree cargo test --test usn_samples -- --include-ignored
 ```
 
 `.github/workflows/ci.yml` runs these on Linux and natively on Windows, plus the comparisons in
@@ -123,5 +170,6 @@ WLP_SAMPLES=.samples cargo test -- --include-ignored
 
 - [docs/decoder-evaluation.md](docs/decoder-evaluation.md): why the EVTX decoder is the Rust `evtx` crate.
 - [docs/mft.md](docs/mft.md): `$MFT` input: detection, events, times, paths, damage handling, memory.
+- [docs/usn-decoder-evaluation.md](docs/usn-decoder-evaluation.md): why the USN decoder is `sootmark-usn`.
 - [docs/samples.md](docs/samples.md): sample provenance, hashes and redistribution terms.
 - [docs/verification.md](docs/verification.md): what was checked, how, the results, and what is not verified.

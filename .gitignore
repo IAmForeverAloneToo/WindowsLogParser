@@ -2,3 +2,4 @@ target/
 .samples/
 __pycache__/
 *.pyc
+.usn-samples/

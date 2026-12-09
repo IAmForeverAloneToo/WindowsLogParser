@@ -36,11 +36,13 @@ jobs:
           git checkout -q FETCH_HEAD
           git log -1 --format='checked out %H %s'
 
-      - name: Install the pinned Rust toolchain (rust-toolchain.toml) and MinGW-w64
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml), MinGW-w64 and the USN sample tools
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustc --version
-          sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64
+          # qemu-utils and sleuthkit extract plaso's USN test volume; libfsntfs-utils is a
+          # second independent USN reader (tests only)
+          sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64 qemu-utils sleuthkit libfsntfs-utils
 
       - name: Format and lint
         run: |
@@ -53,9 +55,15 @@ jobs:
       - name: Fetch pinned public samples (verified by SHA-256)
         run: bash scripts/fetch-samples.sh .samples
 
-      - name: Sample tests (mixed healthy/damaged/unsupported tree, determinism, write failure)
+      - name: Fetch pinned public USN journal samples and build their evidence tree (verified by SHA-256)
+        run: |
+          bash scripts/fetch-samples.sh .usn-samples/fetched tests/fixtures/usn-samples.lock
+          FSNTFSINFO_OUT="$RUNNER_TEMP/fsntfsinfo-plaso.txt" bash scripts/prepare-usn-samples.sh .usn-samples/fetched .usn-samples/tree
+
+      - name: Sample tests (EVTX mixed tree, determinism, write failure; USN sample journals and damage)
         env:
           WLP_SAMPLES: ${{ github.workspace }}/.samples
+          WLP_USN_SAMPLES: ${{ github.workspace }}/.usn-samples/tree
         run: cargo test --locked --release -- --include-ignored
 
       - name: Build release binary
@@ -106,6 +114,34 @@ jobs:
           python3 -I tools/verify_output.py "$RUNNER_TEMP/out-synth" "$RUNNER_TEMP/synth"
           "$RUNNER_TEMP/venv/bin/python" -I tools/mft_check.py "$RUNNER_TEMP/out-synth" "$RUNNER_TEMP/synth" \
             --truth 'C/$MFT=tests/fixtures/mft/synth-truth.json'
+      - name: Run wlp on the USN sample tree (expect exit 0) and check it independently
+        run: |
+          ./target/release/wlp timeline .usn-samples/tree --out "$RUNNER_TEMP/out-usn-linux" --evidence-instance usn-samples
+          cat "$RUNNER_TEMP/out-usn-linux/report.md"
+          python3 -I tools/verify_output.py "$RUNNER_TEMP/out-usn-linux" .usn-samples/tree
+
+      - name: Compare USN events with dissect.ntfs and libfsntfs, every record, field and path accounted for
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -m pip install -q -r tools/requirements-usn-reference.txt
+          ref() { "$RUNNER_TEMP/venv/bin/python" -I tools/usn_reference.py "$@"; }
+          T=.usn-samples/tree; O="$RUNNER_TEMP/out-usn-linux"; R="$RUNNER_TEMP/usn-ref"; mkdir -p "$R"
+          ref "$T/SZECHUAN/C/\$Extend/\$J" --mft "$T/SZECHUAN/C/\$MFT" > "$R/szechuan.jsonl"
+          ref "$T/PLASO/vol/\$Extend/\$J" --mft "$T/PLASO/vol/\$MFT" > "$R/plaso.jsonl"
+          ref "$T/NARCOS/C/\$Extend/\$J" > "$R/narcos.jsonl"
+          ref "$T/PB/\$UsnJrnl_\$J" > "$R/pb.jsonl"
+          python3 -I tools/verify_usn.py --out "$O" --rel 'SZECHUAN/C/$Extend/$J' --ref "$R/szechuan.jsonl" --journal "$T/SZECHUAN/C/\$Extend/\$J" \
+            --expect matched=82113 --expect ref_skips_after_zeros=38 --expect paths_equal=67910 --expect ref_root_dot=172 --expect paths_both_unresolved=14031
+          python3 -I tools/verify_usn.py --out "$O" --rel 'PLASO/vol/$Extend/$J' --ref "$R/plaso.jsonl" --journal "$T/PLASO/vol/\$Extend/\$J" \
+            --fsntfsinfo "$RUNNER_TEMP/fsntfsinfo-plaso.txt" --expect matched=19 --expect ref_root_dot=19 --expect fsntfsinfo_matched=19
+          python3 -I tools/verify_usn.py --out "$O" --rel 'NARCOS/C/$Extend/$J' --ref "$R/narcos.jsonl" --journal "$T/NARCOS/C/\$Extend/\$J" --expect matched=248
+          python3 -I tools/verify_usn.py --out "$O" --rel 'PB/$UsnJrnl_$J' --ref "$R/pb.jsonl" --journal "$T/PB/\$UsnJrnl_\$J" --expect matched=6
+
+      - name: Bounded memory for USN journals (8 copies of the 82k-record journal with path resolution, 8 MiB sort budget)
+        run: |
+          for d in a b c d e f g h; do mkdir -p "$RUNNER_TEMP/usnbig/$d/\$Extend"; cp ".usn-samples/tree/SZECHUAN/C/\$Extend/\$J" "$RUNNER_TEMP/usnbig/$d/\$Extend/"; done
+          cp ".usn-samples/tree/SZECHUAN/C/\$MFT" "$RUNNER_TEMP/usnbig/"
+          python3 -I tools/peak_rss.py 64 -- ./target/release/wlp timeline "$RUNNER_TEMP/usnbig" --out "$RUNNER_TEMP/out-usnbig" --sort-memory-mb 8
+          wc -l "$RUNNER_TEMP/out-usnbig/timeline.jsonl"
 
       - name: Bounded memory (3 copies of the 186k-record sample, 8 MiB sort budget)
         run: |
@@ -145,6 +181,24 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
+          name: usn-linux-outputs
+          path: |
+            ${{ runner.temp }}/out-usn-linux/timeline.jsonl
+            ${{ runner.temp }}/out-usn-linux/errors.jsonl
+            ${{ runner.temp }}/out-usn-linux/report.md
+            ${{ runner.temp }}/out-usn-linux/manifest.json
+          retention-days: 7
+
+      # The Windows job has no qemu-img or Sleuth Kit to extract plaso's volume, so it
+      # takes the built tree from here and re-checks every file's SHA-256.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: usn-sample-tree
+          path: .usn-samples/tree
+          retention-days: 3
+
+      - uses: actions/upload-artifact@v4
+        with:
           name: wlp-windows-x64-gnu-cross
           path: winbin/wlp-gnu.exe
           retention-days: 14
@@ -181,9 +235,18 @@ jobs:
       - name: Fetch pinned public samples (verified by SHA-256)
         run: bash scripts/fetch-samples.sh .samples
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: usn-sample-tree
+          path: .usn-samples/tree
+
+      - name: Check the USN sample tree (SHA-256 of every file)
+        run: bash scripts/prepare-usn-samples.sh --verify .usn-samples/tree
+
       - name: Sample tests (native Windows)
         run: |
           export WLP_SAMPLES="$(cygpath -w "$PWD/.samples")"
+          export WLP_USN_SAMPLES="$(cygpath -w "$PWD/.usn-samples/tree")"
           cargo test --locked --release -- --include-ignored
 
       - name: Build release binary (MSVC, static CRT)
@@ -231,6 +294,19 @@ jobs:
           echo "wlp-gnu.exe exit status: $rc"
           test "$rc" -eq 3
           python -I tools/compare_runs.py "$RUNNER_TEMP/out-win" "$RUNNER_TEMP/out-gnu"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: usn-linux-outputs
+          path: usn-linux-outputs
+
+      - name: USN journals natively on Windows (MSVC and cross-built exe), equal to Linux output
+        run: |
+          ./target/release/wlp.exe timeline .usn-samples/tree --out "$RUNNER_TEMP/out-usn-win" --evidence-instance usn-samples
+          python -I tools/verify_output.py "$RUNNER_TEMP/out-usn-win" .usn-samples/tree
+          python -I tools/compare_runs.py usn-linux-outputs "$RUNNER_TEMP/out-usn-win"
+          ./winbin/wlp-gnu.exe timeline .usn-samples/tree --out "$RUNNER_TEMP/out-usn-gnu" --evidence-instance usn-samples
+          python -I tools/compare_runs.py "$RUNNER_TEMP/out-usn-win" "$RUNNER_TEMP/out-usn-gnu"
 
       - name: Refuses the live event log directory without reading it
         run: |

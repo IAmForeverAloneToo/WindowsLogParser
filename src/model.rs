@@ -31,7 +31,8 @@ pub struct Locator {
     /// Chunk number counted from 0 after the 4096-byte file header.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chunk_number: Option<u64>,
-    /// Byte offset in the file of the record header (or of the chunk, for chunk errors).
+    /// Byte offset in the file of the record header (or of the chunk, for chunk errors;
+    /// or of the first unreadable byte, for USN journal errors).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_offset: Option<u64>,
     /// The record number from the record header.
@@ -44,6 +45,10 @@ pub struct Locator {
     /// $MFT: the sequence number of that base record reference.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mft_sequence: Option<u16>,
+    /// USN journal: the record's update sequence number (its offset in the
+    /// volume's `$J` stream, which equals `file_offset` in a whole `$J`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usn: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]

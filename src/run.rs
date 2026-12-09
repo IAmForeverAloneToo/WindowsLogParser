@@ -20,6 +20,7 @@ use crate::output::{self, OutFile, Written};
 use crate::report;
 use crate::sorter::{self, SpillSorter};
 use crate::timefmt::{format_ticks, TimeStatus};
+use crate::usn_source::{self, MftChoice, UsnStats};
 
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DECODER: &str = "evtx 0.16.1";
@@ -94,6 +95,8 @@ pub struct FileEntry {
     pub evtx: Option<FileStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mft: Option<MftStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usn: Option<UsnStats>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub path_not_unicode: bool,
 }
@@ -238,6 +241,11 @@ fn tool_meta() -> Value {
         "decoders": {
             "evtx": {"decoder": DECODER, "source": DECODER_SOURCE},
             "mft": {"decoder": mft_source::DECODER, "source": mft_source::DECODER_SOURCE},
+            "usn": {
+                "decoder": usn_source::DECODER,
+                "source": usn_source::DECODER_SOURCE,
+                "path_resolver": usn_source::PATH_RESOLVER,
+            },
         },
     })
 }
@@ -276,6 +284,13 @@ fn run_inner(
 ) -> Result<i32, String> {
     let (found, walk_errors) = discover::walk(input);
     let jobs: Vec<Job> = found.iter().map(|d| Job { d }).collect();
+    // Every regular file named like a $MFT, for pairing USN journals with
+    // their volume's MFT (see usn_source::choose_mft).
+    let mfts: Vec<(String, PathBuf)> = found
+        .iter()
+        .filter(|d| d.kind == Kind::File && mft_source::has_mft_name(&d.rel))
+        .map(|d| (d.rel.clone(), d.abs.clone()))
+        .collect();
     let workers = opts.workers.max(1).min(jobs.len().max(1));
     let per_worker = (opts.sort_memory_bytes / (2 * workers)).max(64 * 1024);
 
@@ -290,8 +305,8 @@ fn run_inner(
     std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for w in 0..workers {
-            let (next, abort, results, fatal_err, jobs) =
-                (&next, &abort, &results, &fatal_err, &jobs);
+            let (next, abort, results, fatal_err, jobs, mfts) =
+                (&next, &abort, &results, &fatal_err, &jobs, &mfts);
             handles.push(
                 scope.spawn(move || -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
                     let mut sink = WorkerSink {
@@ -309,7 +324,7 @@ fn run_inner(
                         if i >= jobs.len() {
                             break;
                         }
-                        match process_one(jobs[i].d, ev, &mut sink) {
+                        match process_one(jobs[i].d, ev, mfts, &mut sink) {
                             Ok(r) => results.lock().unwrap()[i] = Some(r),
                             Err(e) => {
                                 abort.store(true, Ordering::SeqCst);
@@ -382,6 +397,7 @@ fn run_inner(
                     last_event_time: None,
                     evtx: None,
                     mft: None,
+                    usn: None,
                     path_not_unicode: d.lossy_name,
                 });
             }
@@ -474,7 +490,7 @@ fn run_inner(
         "status": status,
         "tool": tool_meta(),
         "evidence_instance": ev,
-        "artifact_types_decoded": ["evtx", "mft"],
+        "artifact_types_decoded": ["evtx", "mft", "usn"],
         "totals": totals,
         "files": files,
         "outputs": {
@@ -527,9 +543,15 @@ fn run_inner(
 enum Stats {
     Evtx(FileStats),
     Mft(MftStats),
+    Usn(UsnStats),
 }
 
-fn process_one(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<JobResult> {
+fn process_one(
+    d: &Discovered,
+    ev: &str,
+    mfts: &[(String, PathBuf)],
+    sink: &mut WorkerSink,
+) -> io::Result<JobResult> {
     sink.reset();
     let base =
         |source_id: String, disposition, reason: String, sha: Option<String>, artifact| FileEntry {
@@ -548,6 +570,7 @@ fn process_one(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<Jo
             last_event_time: None,
             evtx: None,
             mft: None,
+            usn: None,
             path_not_unicode: d.lossy_name,
         };
     match d.kind {
@@ -617,13 +640,15 @@ fn process_one(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<Jo
         discover::has_evtx_magic(&d.abs).unwrap_or(false) || discover::has_evtx_extension(&d.rel);
     let artifact = if is_evtx {
         Ok("evtx")
+    } else if usn_source::is_usn_journal_name(&d.rel) {
+        Ok("usn")
     } else if mft_source::has_mft_mirror_name(&d.rel) {
         Err("$MFTMirr holds copies of the first $MFT records; not decoded, so they are not duplicated")
     } else if mft_source::has_mft_magic(&d.abs).unwrap_or(false) || mft_source::has_mft_name(&d.rel)
     {
         Ok("mft")
     } else {
-        Err("not a recognised artifact (no EVTX or $MFT signature or name); this release decodes EVTX and $MFT only")
+        Err("not a recognised artifact (no EVTX or $MFT signature, and not named like a USN journal); this release decodes EVTX, $MFT and USN journals only")
     };
     let artifact = match artifact {
         Ok(a) => a,
@@ -643,18 +668,31 @@ fn process_one(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<Jo
             });
         }
     };
+    let is_usn = artifact == "usn";
     let src = SourceRef {
         source_id: source_id.clone(),
         relative_path: d.rel.clone(),
         evidence_instance: ev.to_string(),
         artifact,
     };
-    let res = catch_unwind(AssertUnwindSafe(|| {
-        if artifact == "mft" {
-            mft_source::process(&d.abs, &src, sink).map(Stats::Mft)
-        } else {
-            evtx_source::process(&d.abs, &src, sink).map(Stats::Evtx)
-        }
+    // The $MFT a journal is paired with, and its identity (hashed before
+    // and after, like every input, so a change is caught).
+    let mft_choice = if is_usn {
+        usn_source::choose_mft(&d.rel, mfts)
+    } else {
+        MftChoice::None
+    };
+    let mft_identity = match &mft_choice {
+        MftChoice::One { rel, abs } => discover::sha256_file(abs)
+            .ok()
+            .map(|h| (discover::source_id(rel, &h), h)),
+        _ => None,
+    };
+    let res = catch_unwind(AssertUnwindSafe(|| match artifact {
+        "mft" => mft_source::process(&d.abs, &src, sink).map(Stats::Mft),
+        "usn" => usn_source::process(&d.abs, &src, &mft_choice, mft_identity.clone(), sink)
+            .map(Stats::Usn),
+        _ => evtx_source::process(&d.abs, &src, sink).map(Stats::Evtx),
     }));
     let stats = match res {
         Ok(Ok(s)) => Some(s),
@@ -681,13 +719,24 @@ fn process_one(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<Jo
         }
     };
     let (events, errors, warnings) = (sink.n_events, sink.n_errors, sink.n_warnings);
-    let changed = discover::sha256_file(&d.abs)
+    let mut changed = discover::sha256_file(&d.abs)
         .map(|h| h != sha_before)
         .unwrap_or(true);
-    let unreadable = stats.as_ref().is_some_and(|s| match s {
-        Stats::Evtx(s) => s.unreadable,
-        Stats::Mft(s) => s.unreadable,
-    });
+    let mut stats = stats;
+    if let (Some(Stats::Usn(u)), MftChoice::One { abs, .. }, Some((_, h))) =
+        (&mut stats, &mft_choice, &mft_identity)
+    {
+        if discover::sha256_file(abs).map(|n| &n != h).unwrap_or(true) {
+            u.mft.changed = true;
+            changed = true;
+        }
+    }
+    let unreadable = match &stats {
+        Some(Stats::Evtx(s)) => s.unreadable,
+        Some(Stats::Mft(s)) => s.unreadable,
+        Some(Stats::Usn(s)) => s.unreadable,
+        None => false,
+    };
     let (disposition, reason) = match (errors > 0, events > 0) {
         (false, true) => (Disposition::ParsedWithEvents, "decoded".to_string()),
         (false, false) if artifact == "mft" => (
@@ -696,7 +745,11 @@ fn process_one(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<Jo
         ),
         (false, false) => (
             Disposition::ParsedNoEvents,
-            "decoded; the file holds no records".to_string(),
+            if is_evtx {
+                "decoded; the file holds no records".to_string()
+            } else {
+                "decoded; the journal holds no records (zeros only)".to_string()
+            },
         ),
         (true, true) => (
             Disposition::Partial,
@@ -708,7 +761,11 @@ fn process_one(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<Jo
         ),
         (true, false) if unreadable => (
             Disposition::Failed,
-            "EVTX file header could not be read".to_string(),
+            if is_evtx {
+                "EVTX file header could not be read".to_string()
+            } else {
+                "the journal could not be opened".to_string()
+            },
         ),
         (true, false) => (
             Disposition::Failed,
@@ -728,6 +785,7 @@ fn process_one(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<Jo
     let (first, last) = match &stats {
         Some(Stats::Evtx(s)) => (s.first_time, s.last_time),
         Some(Stats::Mft(s)) => (s.first_time, s.last_time),
+        Some(Stats::Usn(s)) => (s.first_time, s.last_time),
         None => (None, None),
     };
     entry.first_event_time = first.and_then(format_ticks);
@@ -735,6 +793,7 @@ fn process_one(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<Jo
     match stats {
         Some(Stats::Evtx(s)) => entry.evtx = Some(s),
         Some(Stats::Mft(s)) => entry.mft = Some(s),
+        Some(Stats::Usn(s)) => entry.usn = Some(s),
         None => {}
     }
     Ok(JobResult {
@@ -794,12 +853,25 @@ fn reconcile(
             ));
         }
         let off = v["locator"]["file_offset"].as_u64();
+        // Each artifact type has its own record locator, and an event's
+        // artifact must be the one the manifest gives its file.
+        let artifact = v["source"]["artifact"].as_str().unwrap_or("");
+        if f.artifact != Some(artifact) {
+            return Err(format!(
+                "timeline.jsonl line {n}: artifact {artifact:?} but the manifest says {:?}",
+                f.artifact
+            ));
+        }
         let loc = &v["locator"];
-        let located = match f.artifact {
-            Some("mft") => {
-                loc["mft_entry"].as_u64().is_some() && loc["mft_sequence"].as_u64().is_some()
+        let located = match artifact {
+            "evtx" => loc["record_number"].as_u64().is_some(),
+            "usn" => loc["usn"].as_u64().is_some(),
+            "mft" => loc["mft_entry"].as_u64().is_some() && loc["mft_sequence"].as_u64().is_some(),
+            _ => {
+                return Err(format!(
+                    "timeline.jsonl line {n}: unknown artifact {artifact:?}"
+                ))
             }
-            _ => loc["record_number"].as_u64().is_some(),
         };
         if off.is_none() || !located {
             return Err(format!(
