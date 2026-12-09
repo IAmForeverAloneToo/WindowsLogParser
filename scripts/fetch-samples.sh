@@ -4,6 +4,7 @@
 # (default: .samples/) and verify every SHA-256.
 # usage: scripts/fetch-samples.sh [dest] [lock-file]
 # For registry samples: scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
+# For pivot samples:    scripts/fetch-samples.sh .samples-pivots tests/fixtures/pivot-samples.lock
 # A lock row with a 7th column is an .xz file upstream: the download is checked
 # against column 6, decompressed (Python's lzma module), and the result checked
 # against column 7.
@@ -27,7 +28,7 @@ while IFS=$'\t' read -r local repo commit path bytes want unxz; do
   mkdir -p "$(dirname "$out")"
   final="${unxz:-$want}"
   if [[ -f "$out" && "$(sha "$out")" == "$final" ]]; then continue; fi
-  enc="${path//%/%25}"; enc="${enc//\$/%24}"
+  enc="${path//%/%25}"; enc="${enc//\$/%24}"; enc="${enc// /%20}"
   url="https://raw.githubusercontent.com/$repo/$commit/$enc"
   for attempt in 1 2 3 4; do
     if curl -fsSL --retry 2 -o "$out.tmp" "$url"; then break; fi
