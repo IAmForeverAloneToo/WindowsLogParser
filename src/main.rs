@@ -7,8 +7,10 @@ const USAGE: &str = "\
 usage: wlp timeline <input-directory> --out <output-directory> [options]
 
 Reads already-collected Windows artifacts under <input-directory> (recursively)
-and writes timeline.jsonl, errors.jsonl, report.md and manifest.json to
-<output-directory>, which must not exist yet or be empty.
+and writes timeline.jsonl, timeline.l2t.csv, errors.jsonl, report.md and
+manifest.json to <output-directory>, which must not exist yet or be empty.
+timeline.jsonl is authoritative; the l2tcsv and body file exports hold whole
+seconds in UTC and keep the full time in a text column.
 
 options:
   --out <dir>                  output directory (required)
@@ -16,6 +18,8 @@ options:
   --evidence-instance <label>  label stored on every event and error
                                (default: the input directory's name)
   --sort-memory-mb <n>         memory for sorting before spilling to disk (default 256)
+  --no-l2tcsv                  do not write timeline.l2t.csv (Plaso l2tcsv, UTC)
+  --bodyfile                   also write timeline.body (TSK 3 body file, UTC seconds)
   -h, --help                   this help
   -V, --version                version
 
@@ -55,6 +59,7 @@ fn real_main(args: Vec<String>) -> i32 {
         .min(16);
     let mut evidence_instance = None;
     let mut sort_mb: usize = 256;
+    let mut exports = wlp::export::Options::default();
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         let mut val = |name: &str| -> Result<String, i32> {
@@ -92,6 +97,8 @@ fn real_main(args: Vec<String>) -> i32 {
                 }
                 Err(c) => return c,
             },
+            "--no-l2tcsv" => exports.l2tcsv = false,
+            "--bodyfile" => exports.bodyfile = true,
             s if s.starts_with('-') => {
                 eprintln!("wlp: unknown option {s}\n\n{USAGE}");
                 return EXIT_USAGE;
@@ -115,5 +122,6 @@ fn real_main(args: Vec<String>) -> i32 {
         workers,
         evidence_instance,
         sort_memory_bytes: sort_mb * 1024 * 1024,
+        exports,
     })
 }

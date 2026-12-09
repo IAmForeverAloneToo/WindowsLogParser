@@ -17,12 +17,14 @@ env:
   LIBFSNTFS_PYTHON: "libfsntfs-python==20260827 --hash=sha256:1603c9c842157ea963e149312c93f4fe011f840a8edb3f7446f03ee5fef21eca"
   # yarp (GPL-3.0) is a registry test reference only; WLP never runs or links it.
   YARP: "git+https://github.com/msuhanov/yarp@125729d78cc1a72cda47e8e5d8ead260ee46a46c"
+  # Plaso (Apache-2.0) is the l2tcsv and bodyfile reference only; WLP never runs or links it.
+  # Every package is pinned in tools/export-eval/requirements-plaso.txt.
 
 jobs:
   linux:
     name: Linux tests, sample comparison, Windows x64 cross-build
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       # actions/checkout initialises a SHA-1 repository and cannot fetch from this
       # SHA-256 repository, so check out with plain git instead.
@@ -91,7 +93,7 @@ jobs:
       - name: Run wlp on every sample (expect exit 3, complete with input problems)
         run: |
           set +e
-          ./target/release/wlp timeline .samples --out "$RUNNER_TEMP/out-linux" --evidence-instance samples
+          ./target/release/wlp timeline .samples --out "$RUNNER_TEMP/out-linux" --evidence-instance samples --bodyfile
           rc=$?
           set -e
           echo "wlp exit status: $rc"
@@ -112,6 +114,7 @@ jobs:
           sed -n '/^## Analyst pivots/,$p' "$RUNNER_TEMP/out-pivots-linux/report.md"
           python3 -I tools/verify_output.py "$RUNNER_TEMP/out-pivots-linux" .samples-pivots
           python3 -I tools/verify_pivots.py "$RUNNER_TEMP/out-pivots-linux" src/pivots/rules.json
+          python3 -I tools/verify_exports.py "$RUNNER_TEMP/out-pivots-linux" --require l2tcsv > "$RUNNER_TEMP/out-pivots-linux-exports.json" || { cat "$RUNNER_TEMP/out-pivots-linux-exports.json"; exit 1; }
 
       # A virtual environment, because the tools run with python -I, which ignores
       # the user site-packages that pip install --user writes to.
@@ -141,13 +144,13 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/synth/C"
           cp tests/fixtures/mft/synth.MFT "$RUNNER_TEMP/synth/C/\$MFT"
-          ./target/release/wlp timeline "$RUNNER_TEMP/synth" --out "$RUNNER_TEMP/out-synth"
+          ./target/release/wlp timeline "$RUNNER_TEMP/synth" --out "$RUNNER_TEMP/out-synth" --bodyfile
           python3 -I tools/verify_output.py "$RUNNER_TEMP/out-synth" "$RUNNER_TEMP/synth"
           "$RUNNER_TEMP/venv/bin/python" -I tools/mft_check.py "$RUNNER_TEMP/out-synth" "$RUNNER_TEMP/synth" \
             --truth 'C/$MFT=tests/fixtures/mft/synth-truth.json'
       - name: Run wlp on the USN sample tree (expect exit 0) and check it independently
         run: |
-          ./target/release/wlp timeline .usn-samples/tree --out "$RUNNER_TEMP/out-usn-linux" --evidence-instance usn-samples
+          ./target/release/wlp timeline .usn-samples/tree --out "$RUNNER_TEMP/out-usn-linux" --evidence-instance usn-samples --bodyfile
           cat "$RUNNER_TEMP/out-usn-linux/report.md"
           python3 -I tools/verify_output.py "$RUNNER_TEMP/out-usn-linux" .usn-samples/tree
           python3 -I tools/verify_pivots.py "$RUNNER_TEMP/out-usn-linux" src/pivots/rules.json
@@ -178,7 +181,7 @@ jobs:
       - name: Run wlp on every registry sample (expect exit 3) and check the output independently
         run: |
           set +e
-          ./target/release/wlp timeline .samples-registry/input --out "$RUNNER_TEMP/out-reg-linux" --evidence-instance registry-samples
+          ./target/release/wlp timeline .samples-registry/input --out "$RUNNER_TEMP/out-reg-linux" --evidence-instance registry-samples --bodyfile
           rc=$?
           set -e
           echo "wlp exit status: $rc"
@@ -192,6 +195,15 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/yarp-venv"
           "$RUNNER_TEMP/yarp-venv/bin/python" -m pip install -q "$YARP"
           "$RUNNER_TEMP/yarp-venv/bin/python" -I tools/registry-eval/yarp_check.py .samples-registry "$RUNNER_TEMP/out-reg-linux" tests/fixtures/registry-expected-differences.json
+
+      - name: Check the l2tcsv and bodyfile exports independently, and read every bodyfile with mactime
+        run: |
+          for o in out-linux out-synth out-usn-linux out-reg-linux; do
+            echo "== $o"
+            python3 -I tools/verify_exports.py "$RUNNER_TEMP/$o" --require l2tcsv,bodyfile > "$RUNNER_TEMP/$o-exports.json" || { cat "$RUNNER_TEMP/$o-exports.json"; exit 1; }
+            python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print({k: (v["rows"], v["skipped"]) for k, v in d["exports"].items()})' "$RUNNER_TEMP/$o-exports.json"
+            python3 -I tools/export-eval/mactime_check.py "$RUNNER_TEMP/$o/timeline.body"
+          done
 
       - name: Bounded memory, registry (4 copies of the 36 MiB SOFTWARE sample, 4 workers, 8 MiB sort budget)
         run: |
@@ -213,6 +225,55 @@ jobs:
           python3 -I tools/peak_rss.py 64 -- ./target/release/wlp timeline "$RUNNER_TEMP/bigmft" --out "$RUNNER_TEMP/out-bigmft" --sort-memory-mb 8 --workers 1
           wc -l "$RUNNER_TEMP/out-bigmft/timeline.jsonl"
 
+      - uses: actions/setup-python@v5
+        id: py313
+        with:
+          python-version: "3.13"
+
+      - name: Install Plaso 20261027 and its pinned dependencies (test reference only)
+        run: |
+          "${{ steps.py313.outputs.python-path }}" -m venv "$RUNNER_TEMP/plaso-venv"
+          "$RUNNER_TEMP/plaso-venv/bin/python" -m pip install -q -r tools/export-eval/requirements-plaso.txt
+          "$RUNNER_TEMP/plaso-venv/bin/log2timeline" --version
+          "$RUNNER_TEMP/plaso-venv/bin/psort" --version
+
+      - name: Read every WLP bodyfile with Plaso's bodyfile parser, every line accounted for
+        run: |
+          P="$RUNNER_TEMP/plaso-venv/bin"; R="$RUNNER_TEMP/plaso-ref"; mkdir -p "$R"
+          for o in out-linux out-synth out-usn-linux out-reg-linux; do
+            echo "== $o"
+            "$P/log2timeline" --quiet --status_view none --parsers bodyfile --storage-file "$R/body-$o.plaso" "$RUNNER_TEMP/$o/timeline.body" > /dev/null
+            "$P/psort" --status_view none -o l2tcsv -w "$R/body-$o.l2t.csv" "$R/body-$o.plaso" > /dev/null
+            python3 -I tools/export-eval/plaso_bodyfile_check.py "$RUNNER_TEMP/$o/timeline.body" "$R/body-$o.l2t.csv"
+            rm -f "$R/body-$o.plaso" "$R/body-$o.l2t.csv"
+          done
+
+      - name: Compare WLP's l2tcsv with Plaso's own l2tcsv (EVTX, $MFT, USN, registry), every row accounted for
+        run: |
+          P="$RUNNER_TEMP/plaso-venv/bin"; R="$RUNNER_TEMP/plaso-ref"; mkdir -p "$R"
+          l2t() { name=$1; shift; "$P/log2timeline" --quiet --status_view none --parsers "$1" --storage-file "$R/$name.plaso" "$2" > /dev/null
+                  "$P/psort" --status_view none -o l2tcsv -w "$R/$name.l2t.csv" "$R/$name.plaso" > /dev/null; }
+          compare() { name=$1; shift
+                  set +e; python3 -I tools/export-eval/plaso_compare.py "$@" --expect tests/fixtures/plaso-l2tcsv-expected.json --name "$name" > "$R/$name-compare.json"; rc=$?; set -e
+                  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps({k: d[k] for k in ("categories", "unexplained", "count_differences")}, indent=1))' "$R/$name-compare.json"
+                  return $rc; }
+          l2t samples winevtx,mft "$PWD/.samples"
+          compare samples "$RUNNER_TEMP/out-linux/timeline.l2t.csv" "$R/samples.l2t.csv" "$PWD/.samples"
+          # Plaso reads its own USN test image (the qcow2); WLP reads the files extracted from it.
+          ./target/release/wlp timeline .usn-samples/tree/PLASO --out "$RUNNER_TEMP/out-usn-plaso"
+          l2t usn_plaso_image usnjrnl,mft "$PWD/.usn-samples/fetched/plaso/usnjrnl.qcow2"
+          compare usn_plaso_image "$RUNNER_TEMP/out-usn-plaso/timeline.l2t.csv" "$R/usn_plaso_image.l2t.csv" "$PWD/.usn-samples/tree/PLASO" \
+            --map 'NTFS:\$Extend\$UsnJrnl:$J=vol/$Extend/$J' --map 'NTFS:\$MFT=vol/$MFT'
+          l2t registry winreg "$PWD/.samples-registry/input"
+          compare registry "$RUNNER_TEMP/out-reg-linux/timeline.l2t.csv" "$R/registry.l2t.csv" "$PWD/.samples-registry/input"
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: plaso-comparison
+          path: ${{ runner.temp }}/plaso-ref/*-compare.json
+          retention-days: 7
+
       - name: Cross-build static Windows x64 binary (MinGW-w64)
         env:
           CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
@@ -233,6 +294,8 @@ jobs:
             ${{ runner.temp }}/out-linux/errors.jsonl
             ${{ runner.temp }}/out-linux/report.md
             ${{ runner.temp }}/out-linux/manifest.json
+            ${{ runner.temp }}/out-linux/timeline.l2t.csv
+            ${{ runner.temp }}/out-linux/timeline.body
             ${{ runner.temp }}/out-linux/pivots/
           retention-days: 7
 
@@ -244,6 +307,8 @@ jobs:
             ${{ runner.temp }}/out-reg-linux/errors.jsonl
             ${{ runner.temp }}/out-reg-linux/report.md
             ${{ runner.temp }}/out-reg-linux/manifest.json
+            ${{ runner.temp }}/out-reg-linux/timeline.l2t.csv
+            ${{ runner.temp }}/out-reg-linux/timeline.body
             ${{ runner.temp }}/out-reg-linux/pivots/
           retention-days: 7
 
@@ -255,6 +320,8 @@ jobs:
             ${{ runner.temp }}/out-usn-linux/errors.jsonl
             ${{ runner.temp }}/out-usn-linux/report.md
             ${{ runner.temp }}/out-usn-linux/manifest.json
+            ${{ runner.temp }}/out-usn-linux/timeline.l2t.csv
+            ${{ runner.temp }}/out-usn-linux/timeline.body
             ${{ runner.temp }}/out-usn-linux/pivots/
           retention-days: 7
 
@@ -266,6 +333,7 @@ jobs:
             ${{ runner.temp }}/out-pivots-linux/errors.jsonl
             ${{ runner.temp }}/out-pivots-linux/report.md
             ${{ runner.temp }}/out-pivots-linux/manifest.json
+            ${{ runner.temp }}/out-pivots-linux/timeline.l2t.csv
             ${{ runner.temp }}/out-pivots-linux/pivots/
           retention-days: 7
 
@@ -348,7 +416,7 @@ jobs:
         run: |
           ./target/release/wlp.exe --version
           set +e
-          ./target/release/wlp.exe timeline .samples --out "$RUNNER_TEMP/out-win" --evidence-instance samples
+          ./target/release/wlp.exe timeline .samples --out "$RUNNER_TEMP/out-win" --evidence-instance samples --bodyfile
           rc=$?
           set -e
           echo "wlp.exe exit status: $rc"
@@ -359,16 +427,18 @@ jobs:
           python -I tools/verify_output.py "$RUNNER_TEMP/out-win" .samples
           python -I tools/verify_pivots.py "$RUNNER_TEMP/out-win" src/pivots/rules.json
           python -I tools/verify_pivots.py --cases tests/fixtures/pivots/cases.jsonl src/pivots/rules.json
+          python -I tools/verify_exports.py "$RUNNER_TEMP/out-win" --require l2tcsv,bodyfile > "$RUNNER_TEMP/out-win-exports.json" || { cat "$RUNNER_TEMP/out-win-exports.json"; exit 1; }
 
       - name: Smoke run of wlp.exe on every registry sample (expect exit 3) and output check
         run: |
           set +e
-          ./target/release/wlp.exe timeline .samples-registry/input --out "$RUNNER_TEMP/out-reg-win" --evidence-instance registry-samples
+          ./target/release/wlp.exe timeline .samples-registry/input --out "$RUNNER_TEMP/out-reg-win" --evidence-instance registry-samples --bodyfile
           rc=$?
           set -e
           echo "wlp.exe exit status: $rc"
           test "$rc" -eq 3
           python -I tools/verify_output.py "$RUNNER_TEMP/out-reg-win" .samples-registry/input
+          python -I tools/verify_exports.py "$RUNNER_TEMP/out-reg-win" --require l2tcsv,bodyfile > "$RUNNER_TEMP/out-reg-win-exports.json" || { cat "$RUNNER_TEMP/out-reg-win-exports.json"; exit 1; }
           python -I tools/verify_pivots.py "$RUNNER_TEMP/out-reg-win" src/pivots/rules.json
 
       - name: Compare with Windows' own rendering (Windows)
@@ -399,14 +469,14 @@ jobs:
         run: |
           ./winbin/wlp-gnu.exe --version
           set +e
-          ./winbin/wlp-gnu.exe timeline .samples --out "$RUNNER_TEMP/out-gnu" --evidence-instance samples
+          ./winbin/wlp-gnu.exe timeline .samples --out "$RUNNER_TEMP/out-gnu" --evidence-instance samples --bodyfile
           rc=$?
           set -e
           echo "wlp-gnu.exe exit status: $rc"
           test "$rc" -eq 3
           python -I tools/compare_runs.py "$RUNNER_TEMP/out-win" "$RUNNER_TEMP/out-gnu"
           set +e
-          ./winbin/wlp-gnu.exe timeline .samples-registry/input --out "$RUNNER_TEMP/out-reg-gnu" --evidence-instance registry-samples
+          ./winbin/wlp-gnu.exe timeline .samples-registry/input --out "$RUNNER_TEMP/out-reg-gnu" --evidence-instance registry-samples --bodyfile
           rc=$?
           set -e
           echo "wlp-gnu.exe exit status (registry): $rc"
@@ -431,11 +501,12 @@ jobs:
 
       - name: USN journals natively on Windows (MSVC and cross-built exe), equal to Linux output
         run: |
-          ./target/release/wlp.exe timeline .usn-samples/tree --out "$RUNNER_TEMP/out-usn-win" --evidence-instance usn-samples
+          ./target/release/wlp.exe timeline .usn-samples/tree --out "$RUNNER_TEMP/out-usn-win" --evidence-instance usn-samples --bodyfile
           python -I tools/verify_output.py "$RUNNER_TEMP/out-usn-win" .usn-samples/tree
+          python -I tools/verify_exports.py "$RUNNER_TEMP/out-usn-win" --require l2tcsv,bodyfile > "$RUNNER_TEMP/out-usn-win-exports.json" || { cat "$RUNNER_TEMP/out-usn-win-exports.json"; exit 1; }
           python -I tools/verify_pivots.py "$RUNNER_TEMP/out-usn-win" src/pivots/rules.json
           python -I tools/compare_runs.py usn-linux-outputs "$RUNNER_TEMP/out-usn-win"
-          ./winbin/wlp-gnu.exe timeline .usn-samples/tree --out "$RUNNER_TEMP/out-usn-gnu" --evidence-instance usn-samples
+          ./winbin/wlp-gnu.exe timeline .usn-samples/tree --out "$RUNNER_TEMP/out-usn-gnu" --evidence-instance usn-samples --bodyfile
           python -I tools/compare_runs.py "$RUNNER_TEMP/out-usn-win" "$RUNNER_TEMP/out-usn-gnu"
 
       - uses: actions/download-artifact@v4

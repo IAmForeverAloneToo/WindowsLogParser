@@ -39,6 +39,8 @@ pub struct Options {
     pub workers: usize,
     pub evidence_instance: Option<String>,
     pub sort_memory_bytes: usize,
+    /// Which exports to derive from timeline.jsonl (see `export`).
+    pub exports: crate::export::Options,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -259,6 +261,7 @@ fn run_meta(started: jiff::Timestamp, opts: &Options) -> Value {
         "started_utc": format!("{started:.7}"),
         "finished_utc": format!("{:.7}", jiff::Timestamp::now()),
         "workers": opts.workers,
+        "exports_requested": {"l2tcsv": opts.exports.l2tcsv, "bodyfile": opts.exports.bodyfile},
         "sort_memory_bytes": opts.sort_memory_bytes,
         "input_argument": opts.input.to_string_lossy(),
         "output_argument": opts.out.to_string_lossy(),
@@ -465,8 +468,14 @@ fn run_inner(
     let er_w = er.finish().map_err(|e| format!("errors.jsonl: {e}"))?;
     fs::remove_dir(work).map_err(|e| format!("removing work directory: {e}"))?;
 
+    // ---- exports derived from timeline.jsonl (l2tcsv, body file) ----
+    let exported = crate::export::write(out, &tl_w, opts.exports)?;
+
     // ---- independent read-back and reconciliation ----
-    let verification = reconcile(out, &files, &tl_w, &er_w, run_level_errors);
+    let mut verification = reconcile(out, &files, &tl_w, &er_w, run_level_errors);
+    verification
+        .problems
+        .extend(crate::export::reconcile(out, &files, &exported));
     let mut problems = verification.problems.clone();
     for p in &input_changed {
         problems.push(format!("input file changed while WLP was reading it: {p}"));
@@ -512,6 +521,7 @@ fn run_inner(
         run_level_errors: &walk_errors,
         extra_sections: &[
             crate::registry::report::section(&files, &time_zone),
+            crate::export::report_section(&exported),
             crate::pivots::report_section(&pivots),
         ],
     });
@@ -525,6 +535,9 @@ fn run_inner(
         "errors.jsonl": er_w,
         "report.md": rp_w,
     });
+    for ex in &exported {
+        outputs[ex.file] = serde_json::to_value(&ex.written).map_err(|e| e.to_string())?;
+    }
     for (name, w) in pivots.outputs() {
         outputs[name] = serde_json::to_value(w).map_err(|e| e.to_string())?;
     }
@@ -539,6 +552,7 @@ fn run_inner(
         "files": files,
         "pivots": pivots.manifest(),
         "outputs": outputs,
+        "exports": crate::export::manifest(&exported, &files),
         "verification": {
             "readback": if verification.problems.is_empty() { "passed" } else { "failed" },
             "pivot_readback": if pivot_problems.is_empty() { "passed" } else { "failed" },

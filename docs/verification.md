@@ -3,7 +3,8 @@
 The EVTX slice is first; [the `$MFT` input](#mft) follows.
 
 Registry hives, transaction-log replay and the evidence time zone are verified in
-[registry.md](registry.md#verification).
+[registry.md](registry.md#verification). The l2tcsv and body file exports are verified in
+[exports.md](exports.md#verification).
 
 The analyst pivots are verified in [pivots.md](pivots.md#verification) (method) and
 [below](#pivots) (results).
