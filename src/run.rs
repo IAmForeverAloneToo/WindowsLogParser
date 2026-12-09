@@ -95,6 +95,7 @@ pub struct FileEntry {
     pub evtx: Option<FileStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mft: Option<MftStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub usn: Option<UsnStats>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub path_not_unicode: bool,
