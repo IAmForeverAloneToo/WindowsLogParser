@@ -1,0 +1,13 @@
+[package]
+name = "rsmft"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+mft = { version = "=0.11.0", default-features = false }
+serde_json = "1"
+jiff = "0.2"
+
+[profile.release]
+debug = false

@@ -1,0 +1,11 @@
+[package]
+name = "rsreg"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+notatin = { git = "https://github.com/strozfriedberg/notatin", rev = "ae3a70611bc37b2ca04637671ceb14ccab9d5a87" }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"

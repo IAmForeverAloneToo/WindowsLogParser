@@ -1,0 +1,130 @@
+# Evaluation only: builds the throwaway $MFT / registry harnesses in
+# eval/dependency-proof, runs them on pinned public samples and compares data
+# digests with the Linux results. Not product code and not a release build.
+name: dependency-proof
+
+on:
+  pull_request:
+    paths:
+      - "eval/dependency-proof/**"
+      - ".github/workflows/dependency-proof.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: "1.97.0"
+  E: eval/dependency-proof
+
+jobs:
+  linux:
+    name: Linux build, digests, Windows x64 cross-build
+    runs-on: ubuntu-24.04
+    steps:
+      # actions/checkout initialises a SHA-1 repository and cannot fetch from this
+      # SHA-256 repository, so check out with plain git instead.
+      - name: Check out (SHA-256 object format)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='checked out %H %s'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache: false
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }} and MinGW-w64
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-gnu
+          rustup default "$RUST_TOOLCHAIN"
+          sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64
+      - name: Build Linux harnesses
+        run: |
+          (cd $E/go-mft && go build -trimpath -o ../../../bin/gomft .)
+          (cd $E/go-reg && go build -trimpath -o ../../../bin/goreg .)
+          cargo build --locked --release --manifest-path $E/rs-mft/Cargo.toml
+          cargo build --locked --release --manifest-path $E/rs-reg/Cargo.toml
+      - name: Fetch pinned public samples (verified by SHA-256)
+        run: python3 -I $E/tools/fetch_samples.py "$RUNNER_TEMP/samples"
+      - name: Run cases and compare digests (Linux)
+        run: python3 -I $E/tools/ci_cases.py "$RUNNER_TEMP/samples" bin/gomft $E/rs-mft/target/release/rsmft bin/goreg $E/rs-reg/target/release/rsreg
+      - name: Cross-build static Windows x64 binaries
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          mkdir -p winbin
+          (cd $E/go-mft && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o ../../../winbin/go-mft.exe .)
+          (cd $E/go-reg && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o ../../../winbin/go-reg.exe .)
+          cargo build --locked --release --target x86_64-pc-windows-gnu --manifest-path $E/rs-mft/Cargo.toml
+          cargo build --locked --release --target x86_64-pc-windows-gnu --manifest-path $E/rs-reg/Cargo.toml
+          cp $E/rs-mft/target/x86_64-pc-windows-gnu/release/rsmft.exe winbin/rs-mft.exe
+          cp $E/rs-reg/target/x86_64-pc-windows-gnu/release/rsreg.exe winbin/rs-reg.exe
+          sha256sum winbin/*.exe
+      - name: Check PE imports are Windows system DLLs only
+        run: python3 -I $E/tools/check_pe_imports.py winbin/*.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: winbin-cross
+          path: winbin/*.exe
+          retention-days: 7
+
+  windows:
+    name: Native Windows x64 run
+    needs: linux
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # actions/checkout initialises a SHA-1 repository and cannot fetch from this
+      # SHA-256 repository, so check out with plain git instead.
+      - name: Check out (SHA-256 object format)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='checked out %H %s'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache: false
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }} (MSVC host)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+          rustc -vV
+      - name: Record runner OS
+        shell: pwsh
+        run: |
+          [System.Environment]::OSVersion | Format-List
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, OSArchitecture | Format-List
+      - name: Build native Windows harnesses
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          (cd $E/go-mft && CGO_ENABLED=0 go build -trimpath -o ../../../bin/gomft.exe .)
+          (cd $E/go-reg && CGO_ENABLED=0 go build -trimpath -o ../../../bin/goreg.exe .)
+          cargo build --locked --release --manifest-path $E/rs-mft/Cargo.toml
+          cargo build --locked --release --manifest-path $E/rs-reg/Cargo.toml
+      - name: Fetch pinned public samples (verified by SHA-256)
+        run: python -I $E/tools/fetch_samples.py "$RUNNER_TEMP/samples"
+      - name: Run cases with natively built binaries
+        run: python -I $E/tools/ci_cases.py "$RUNNER_TEMP/samples" bin/gomft.exe $E/rs-mft/target/release/rsmft.exe bin/goreg.exe $E/rs-reg/target/release/rsreg.exe
+      - uses: actions/download-artifact@v4
+        with:
+          name: winbin-cross
+          path: winbin
+      - name: Run cases with the Linux cross-built binaries
+        run: python -I $E/tools/ci_cases.py "$RUNNER_TEMP/samples" winbin/go-mft.exe winbin/rs-mft.exe winbin/go-reg.exe winbin/rs-reg.exe
