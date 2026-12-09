@@ -701,3 +701,70 @@ fn hive_signature_wins_over_other_artifact_names() {
     assert_eq!(reg_events(&out).len(), 4 * 7);
     fs::remove_dir_all(&base).unwrap();
 }
+
+/// A key whose name runs past its cell: the event says its name is unreliable,
+/// and every key below it says its path is.
+#[test]
+fn key_name_past_its_cell_is_marked_on_the_events() {
+    let base = tmp("reg-namepast");
+    let inp = base.join("in");
+    let mut h = hive(&system_root(eastern(T0)), (1, 1), "SYSTEM");
+    // the nk cell of "ControlSet001": name length raised past the end of its cell
+    let c = cells(&h)
+        .into_iter()
+        .find(|&c| &h[c + 4..c + 6] == b"nk" && &h[c + 80..c + 93] == b"ControlSet001")
+        .unwrap();
+    let cell_len = i32::from_le_bytes(h[c..c + 4].try_into().unwrap()).unsigned_abs() as usize;
+    let long = (cell_len - 80 + 12) as u16;
+    h[c + 76..c + 78].copy_from_slice(&long.to_le_bytes());
+    write(&inp.join("SYSTEM"), &h);
+    let out = base.join("out");
+    let o = run(&inp, &out, &[]);
+    assert_eq!(code(&o), 3, "{}", String::from_utf8_lossy(&o.stderr));
+    let ev = reg_events(&out);
+    let status = |e: &Value| {
+        (
+            e["registry"]["name_status"].as_str().unwrap().to_string(),
+            e["registry"]["path_status"].as_str().unwrap().to_string(),
+        )
+    };
+    let bad = ev
+        .iter()
+        .find(|e| e["locator"]["file_offset"] == c as u64)
+        .expect("the key is still in the timeline");
+    assert_ne!(
+        bad["registry"]["key_name"], "Control",
+        "the decoder returns a garbled name"
+    );
+    assert_eq!(status(bad), ("past_cell".into(), "name_past_cell".into()));
+    // Control, Services and TimeZoneInformation sit below it
+    let below: Vec<&Value> = ev
+        .iter()
+        .filter(|e| e["locator"]["file_offset"] != c as u64)
+        .filter(|e| {
+            e["registry"]["key_path"]
+                .as_str()
+                .unwrap()
+                .starts_with("ControlSet001")
+        })
+        .collect();
+    assert_eq!(below.len(), 3);
+    for e in &below {
+        assert_eq!(
+            status(e),
+            ("valid".into(), "ancestor_name_past_cell".into())
+        );
+    }
+    for e in &ev {
+        let p = e["registry"]["key_path"].as_str().unwrap();
+        if !p.starts_with("ControlSet001") {
+            assert_eq!(status(e), ("valid".into(), "valid".into()), "{p}");
+        }
+    }
+    let err = lines(&out.join("errors.jsonl"))
+        .into_iter()
+        .find(|e| e["code"] == "registry.key_name_past_cell")
+        .expect("error reported");
+    assert_eq!(err["locator"]["file_offset"], c as u64);
+    fs::remove_dir_all(&base).unwrap();
+}
