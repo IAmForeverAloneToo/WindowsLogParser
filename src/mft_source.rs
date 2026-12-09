@@ -78,6 +78,13 @@ pub fn has_mft_magic(p: &Path) -> io::Result<bool> {
     Ok(plausible_header(&b))
 }
 
+/// Named like an `$MFT` and, for the looser `MFT` and `*.mft` names, holding
+/// a `FILE` record header near its start: the files decoded as `$MFT` by
+/// name, and the candidates for pairing a USN journal with its volume's MFT.
+pub fn is_named_mft(rel: &str, p: &Path) -> bool {
+    has_exact_mft_name(rel) || (has_mft_name(rel) && has_mft_record_near_start(p).unwrap_or(false))
+}
+
 /// A plausible `FILE` record header at any 1 KiB boundary in the first
 /// 64 KiB, so a `*.mft` export whose first records were wiped is still decoded
 /// while a file that only shares the name is reported as unsupported.

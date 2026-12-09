@@ -116,7 +116,7 @@ Each event's `usn` object holds `record_version`, `usn`, `reasons` (names) and `
 `raw`), `file_attributes`, `security_id` and `path`. `notes` says when a journal's USNs are not
 equal to the file offsets (a collector trimmed the sparse start; the difference is constant).
 
-Paths: a journal is paired with the one `$MFT` (by name: `$MFT`, `%24MFT`, `MFT` or `*.mft`) in the
+Paths: a journal is paired with the one `$MFT` (by name: `$MFT` or `%24MFT`, or `MFT` or `*.mft` with a `FILE` record header in its first 64 KiB, the same rule as [$MFT detection](docs/mft.md#which-files-are-decoded)) in the
 nearest directory at or above it, skipping a final `$Extend`, within the same input. Each
 record's parent reference is followed through that `$MFT` to the volume root, and
 `path.full_path` is the parent's path joined with the record's name, such as

@@ -288,7 +288,7 @@ fn run_inner(
     // their volume's MFT (see usn_source::choose_mft).
     let mfts: Vec<(String, PathBuf)> = found
         .iter()
-        .filter(|d| d.kind == Kind::File && mft_source::has_mft_name(&d.rel))
+        .filter(|d| d.kind == Kind::File && mft_source::is_named_mft(&d.rel, &d.abs))
         .map(|d| (d.rel.clone(), d.abs.clone()))
         .collect();
     let workers = opts.workers.max(1).min(jobs.len().max(1));
