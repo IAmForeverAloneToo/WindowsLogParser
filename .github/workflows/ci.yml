@@ -72,12 +72,16 @@ jobs:
       - name: Independent output check
         run: python3 -I tools/verify_output.py "$RUNNER_TEMP/out-linux" .samples
 
+      # A virtual environment, because the tools run with python -I, which ignores
+      # the user site-packages that pip install --user writes to.
       - name: Install python-evtx (test reference only)
-        run: python3 -m pip install --user "$PYTHON_EVTX"
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install -q "$PYTHON_EVTX"
 
       - name: Compare with python-evtx, every record and field accounted for
         run: |
-          python3 -I tools/decoder-eval/fixture_check.py .samples "$RUNNER_TEMP/out-linux" "$RUNNER_TEMP/refcache" tests/fixtures/expected-differences.json
+          "$RUNNER_TEMP/venv/bin/python" -I tools/decoder-eval/fixture_check.py .samples "$RUNNER_TEMP/out-linux" "$RUNNER_TEMP/refcache" tests/fixtures/expected-differences.json
 
       - name: Compare with Windows' own rendering (wevtapi XML published with the samples)
         run: python3 -I tools/decoder-eval/windows_check.py "$RUNNER_TEMP/out-linux" .samples tests/fixtures/windows-rendering-expected.json
