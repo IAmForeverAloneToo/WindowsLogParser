@@ -6,8 +6,11 @@ coverage report. WLP never collects evidence and never reads live host logs, hiv
 disks or shadow copies. It is one `wlp.exe` file: no installation, admin rights, Python, Docker or
 WSL.
 
-This first slice decodes Windows event logs (`.evtx`). Other artifacts are discovered and reported
-as `unsupported`.
+It decodes Windows event logs (`.evtx`) and registry hives (`regf` files such as SYSTEM, SOFTWARE,
+NTUSER.DAT) with their `.LOG1`/`.LOG2` transaction logs, which are replayed in memory only. It
+records the time zone that the collected SYSTEM hive was set to, without ever applying it or the
+analysis host's zone. Other artifacts are discovered and reported as `unsupported`. Registry
+details: [docs/registry.md](docs/registry.md).
 
 ## Usage
 
@@ -51,7 +54,10 @@ All four files are written to a temporary name, flushed to disk and then renamed
 - **`report.md`**: coverage by disposition, every file with its counts and time range, every
   error, and the scope and limits of the run.
 - **`manifest.json`**: tool and decoder versions, totals, and every input file with its source ID,
-  size, SHA-256, disposition, counts and first and last event times. Everything that changes from
+  size, SHA-256, disposition, counts and first and last event times (for registry files also the
+  base block, dirty state and log replay). `time_zone` holds the evidence instance's time-zone
+  settings derived from collected SYSTEM hives (`derived`, `conflicting`, `incomplete` or
+  `not_found`), with the hive, control set and raw values each came from. Everything that changes from
   one run to another (start and finish time, worker count, arguments, working directory, host)
   is under the `run` key; the rest is identical across runs, machines, working directories and
   worker counts.
@@ -61,8 +67,10 @@ All four files are written to a temporary name, flushed to disk and then renamed
 Every event and error carries `source.source_id`, `source.relative_path` (with `/` separators),
 `source.evidence_instance` and `source.artifact`. The source ID is `wlp-src-` followed by 16 hex
 digits of SHA-256 over the relative path and the file's SHA-256, so it is stable across runs and
-machines and changes when the content does. Events carry `locator.chunk_number`,
-`locator.file_offset` (the byte offset of the record in the file) and `locator.record_number`.
+machines and changes when the content does. EVTX events carry `locator.chunk_number`,
+`locator.file_offset` (the byte offset of the record in the file) and `locator.record_number`;
+registry events carry `locator.file_offset` and `cell_offset` of the key and `image`
+(`primary`, or `recovered` after log replay).
 Errors carry whatever part of that is known.
 
 ### Times
@@ -78,10 +86,10 @@ missing time is never shown as a real one. The analysis host's time zone is neve
 | Disposition | Meaning |
 |---|---|
 | `parsed_with_events` | Decoded without errors, events written. |
-| `parsed_no_events` | Decoded without errors, no records in it. |
+| `parsed_no_events` | Decoded without errors, no records in it (transaction logs, which add no events of their own). |
 | `partial` | Decoded, events written, but some chunks or records could not be read (see errors). |
-| `failed` | Recognised as EVTX but nothing could be decoded. |
-| `unsupported` | Not an artifact type this version decodes. |
+| `failed` | Recognised as EVTX or a registry file but nothing could be decoded (for a transaction log: its base block is invalid). |
+| `unsupported` | Not an artifact type this version decodes, an old-format (Windows XP to 8.0) or orphan transaction log. |
 | `excluded` | Symbolic link or special file; not read. |
 | `not_run` | Not processed because the run stopped early. |
 
@@ -110,7 +118,8 @@ Windows builds link the C runtime statically, so `wlp.exe` imports only Windows 
 ```
 cargo test                                        # unit tests and synthetic CLI tests
 scripts/fetch-samples.sh .samples                 # pinned public samples, SHA-256 checked
-WLP_SAMPLES=.samples cargo test -- --include-ignored
+scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
+WLP_SAMPLES=.samples WLP_REGISTRY_SAMPLES=.samples-registry cargo test -- --include-ignored
 ```
 
 `.github/workflows/ci.yml` runs these on Linux and natively on Windows, plus the comparisons in
@@ -119,5 +128,6 @@ WLP_SAMPLES=.samples cargo test -- --include-ignored
 ## Documents
 
 - [docs/decoder-evaluation.md](docs/decoder-evaluation.md): why the EVTX decoder is the Rust `evtx` crate.
+- [docs/registry.md](docs/registry.md): registry hives, log replay, the evidence time zone, and their verification.
 - [docs/samples.md](docs/samples.md): sample provenance, hashes and redistribution terms.
 - [docs/verification.md](docs/verification.md): what was checked, how, the results, and what is not verified.

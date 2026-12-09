@@ -1,6 +1,7 @@
 # Samples: provenance, pins and redistribution terms
 
-No sample log is committed to this repository. `tests/fixtures/samples.lock` pins every sample
+No sample log or hive is committed to this repository. `tests/fixtures/samples.lock` (EVTX) and
+`tests/fixtures/registry-samples.lock` (registry, see the last section) pin every sample
 to an upstream commit, path, size and SHA-256, and `scripts/fetch-samples.sh` downloads them
 from that commit and refuses any file whose hash differs. Tests and CI use the fetched copies.
 
@@ -72,3 +73,83 @@ them as `unsupported`.
 | `omerbenamram-evtx/windows/types.evtx` | omerbenamram/evtx | 69632 | `86f1108825e57763c49000790c5defbc469776c8b5e37be0187f5f9c6da45007` |
 | `omerbenamram-evtx/windows/types.evtx.jsonl` | omerbenamram/evtx | 115244 | `2980be68237004fbfd9bd440b39aae8f46ff92593149ae419b37d00c89caae6a` |
 | `omerbenamram-evtx/windows/samples.jsonl` | omerbenamram/evtx | 648378 | `058d15c7953759df1c0de4053bc14e0b7a30e0fd16299e27459853f1a5455b1b` |
+
+## Registry samples
+
+`tests/fixtures/registry-samples.lock` pins 65 registry files the same way (fetch with
+`scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock`). Files that
+are `.xz` upstream are checked before and after decompression (7th column). None is committed:
+
+| Source | Pinned commit | Code license | Terms stated for the sample files | Decision |
+|---|---|---|---|---|
+| [msuhanov/yarp](https://github.com/msuhanov/yarp) `hives_for_tests/` | `125729d78cc1a72cda47e8e5d8ead260ee46a46c` | GPL-3.0 | None separate from the code license; test hives made by the author of the format specification, including two hives recovered by Windows 10 and Windows 7 | Not committed. Fetched by hash. |
+| [mkorman90/regipy](https://github.com/mkorman90/regipy) `regipy_tests/data/` | `c6de929abc37d8315d1c31aba5e937db636f3303` | MIT | None. Real hives; where they came from is not documented | Not committed. Fetched by hash. |
+| [strozfriedberg/notatin](https://github.com/strozfriedberg/notatin) `test_data/` | `ae3a70611bc37b2ca04637671ceb14ccab9d5a87` | Apache-2.0 | None. A real SYSTEM hive with its logs; provenance not documented | Not committed. Fetched by hash. |
+
+| Local path | Upstream repository | Bytes | SHA-256 (as used) |
+|---|---|---:|---|
+| `input/yarp/NewDirtyHive1/NewDirtyHive` | msuhanov/yarp | 262144 | `1249ab3e9eb0612e83215ab5777d7d57abf6e3eb036917e825c948941b9581f6` |
+| `input/yarp/NewDirtyHive1/NewDirtyHive.LOG1` | msuhanov/yarp | 24576 | `c44a21f784217cff1a47448c5f309d39b3640209c7a593f434b53d05368d7c31` |
+| `input/yarp/NewDirtyHive1/NewDirtyHive.LOG2` | msuhanov/yarp | 65536 | `3be27df83ae3a9b62da2cc3f908c8a9e278c6f95eb659318b71b61a99997d81c` |
+| `input/yarp/NewDirtyHive2/NewDirtyHive` | msuhanov/yarp | 262144 | `96d5c8ca8ca7ef9dbbc73eecfbdcdae353bf5fd0d195d502d09627af0ac36648` |
+| `input/yarp/NewDirtyHive2/NewDirtyHive.LOG1` | msuhanov/yarp | 24576 | `c44a21f784217cff1a47448c5f309d39b3640209c7a593f434b53d05368d7c31` |
+| `input/yarp/NewDirtyHive2/NewDirtyHive.LOG2` | msuhanov/yarp | 65536 | `3be27df83ae3a9b62da2cc3f908c8a9e278c6f95eb659318b71b61a99997d81c` |
+| `input/yarp/OldDirtyHive/OldDirtyHive` | msuhanov/yarp | 524288 | `192deb61258c28599181255b96739939d384cdc7b531e6730ac4abbe317fa622` |
+| `input/yarp/OldDirtyHive/OldDirtyHive.LOG1` | msuhanov/yarp | 33792 | `62a8abbd4aa26479699e6655de7670eea5a390c5ddacab3808f7316143a62131` |
+| `input/yarp/OldDirtyHive/OldDirtyHive.LOG2` | msuhanov/yarp | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `input/yarp/BadLogHive1/BadLogHive` | msuhanov/yarp | 524288 | `192deb61258c28599181255b96739939d384cdc7b531e6730ac4abbe317fa622` |
+| `input/yarp/BadLogHive1/BadLogHive.LOG1` | msuhanov/yarp | 33792 | `f77f9742d11f1f3a20079c8457d03131760654b9b3ba73fce3495794713241f4` |
+| `input/yarp/BadLogHive1/BadLogHive.LOG2` | msuhanov/yarp | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `input/yarp/BadLogHive2/BadLogHive` | msuhanov/yarp | 524288 | `192deb61258c28599181255b96739939d384cdc7b531e6730ac4abbe317fa622` |
+| `input/yarp/BadLogHive2/BadLogHive.LOG1` | msuhanov/yarp | 33792 | `1f8d271ac99836f1c81af75887aa44a83510ec30887373846ffff7c4adeb75df` |
+| `input/yarp/BadLogHive2/BadLogHive.LOG2` | msuhanov/yarp | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `input/yarp/BadLogHive3/BadLogHive` | msuhanov/yarp | 262144 | `1249ab3e9eb0612e83215ab5777d7d57abf6e3eb036917e825c948941b9581f6` |
+| `input/yarp/BadLogHive3/BadLogHive.LOG1` | msuhanov/yarp | 24576 | `77ee4e42ca901414b997538a1f0bfc75047e8bf744bb8563e0396b0fb8441811` |
+| `input/yarp/BadLogHive3/BadLogHive.LOG2` | msuhanov/yarp | 65536 | `c7f28d85f707bfa9798693d6b03d4a5459b1551815e642dc0697417ec7f3e5e8` |
+| `input/yarp/BadBaseBlockHive/BadBaseBlockHive` | msuhanov/yarp | 524288 | `11be1810142cf0bbc6064148bd0ccf211d56b8f57de98f0fb414f3fa41fa8e35` |
+| `input/yarp/BadBaseBlockHive/BadBaseBlockHive.LOG1` | msuhanov/yarp | 33792 | `62a8abbd4aa26479699e6655de7670eea5a390c5ddacab3808f7316143a62131` |
+| `input/yarp/BadBaseBlockHive/BadBaseBlockHive.LOG2` | msuhanov/yarp | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
+| `reference/yarp/NewDirtyHive1/RecoveredHive_Windows10` | msuhanov/yarp | 262144 | `3f726f06d800b416a6c9bc857066e47aadb1c3afd296e872fc1b20ca811dcdcf` |
+| `reference/yarp/OldDirtyHive/RecoveredHive_Windows7` | msuhanov/yarp | 524288 | `a61df37665372e4fcd96bc220f2eafe80f5a10df5d22d64063f961c40493abab` |
+| `input/yarp/single/UnicodeHive` | msuhanov/yarp | 262144 | `020577484426d9a7e69993152db7cffbcd0291bda75985504ebbb720e098275d` |
+| `input/yarp/single/ExtendedASCIIHive` | msuhanov/yarp | 262144 | `b532d19bb1b72f624ea2ad823d2f1862b66412420a42a4ee55fe1418d1548311` |
+| `input/yarp/single/BigDataHive` | msuhanov/yarp | 262144 | `e8cdd62bd816aaede3404314ce5f6710c03c4538b1481da597462d01539e0617` |
+| `input/yarp/single/ManySubkeysHive` | msuhanov/yarp | 524288 | `8598e634e6934cd8486860de2a8e0cc31132f899374fe8f6d02b7b9dd285850f` |
+| `input/yarp/single/MultiSzHive` | msuhanov/yarp | 262144 | `660056c457d89fa0109d9b0eba125e30cb9d03c16794fe1673dd23048c66bca9` |
+| `input/yarp/single/StringValuesHive` | msuhanov/yarp | 262144 | `711f6a66b304ce6b4ae6424d861d54f26657cfda91746ed8494a64924fa24747` |
+| `input/yarp/single/EmptyHive` | msuhanov/yarp | 262144 | `9714bb29885b77cc3c7286b867f338d517acc426d590bbca1ccdffcd8a274e73` |
+| `input/yarp/single/CompHive` | msuhanov/yarp | 262144 | `6d23f86f801645deca2cbf66fb77b1e381975da0d0fa04510c3013ea1cb9f31c` |
+| `input/yarp/single/DuplicateSubkeysHive` | msuhanov/yarp | 524288 | `81746396e2ff8f1738476c3aed6aecb87b673950991ae639ccaef7d9faa99a46` |
+| `input/yarp/single/ValuesOrderHive` | msuhanov/yarp | 262144 | `dddba9323ab15a4ad1fd5cb9e7da8aa2ed3cf92da37c5205ef632a088783eba5` |
+| `input/yarp/single/UpcaseHive` | msuhanov/yarp | 262144 | `9a05313b482a6edd595db0c750c81a6bdad9c8a7a38ce3b122bae64c071fad52` |
+| `input/yarp/single/NewFlagsHive` | msuhanov/yarp | 262144 | `bd06cf7618eb6bfb0ed47a77bce3318ee399b37ca2161d657ee1d19a987a2f14` |
+| `input/yarp/single/SlackHive` | msuhanov/yarp | 524288 | `db9fbd3309b079c101546e5cf01817c894ecdccf6a646bdcfd70e3bb0c359a3f` |
+| `input/yarp/single/EffectiveSizeHive` | msuhanov/yarp | 524288 | `a7d147bfc493ee43e3cc8b91a2c08c264e468a123c2ac81fc1fad34743df327c` |
+| `input/yarp/single/BogusKeyNamesHive` | msuhanov/yarp | 262144 | `0e6f3792fb017b0d74e7d10a0a0d7052309cc29f8a24c86f63b7f3c1a6c1f067` |
+| `input/yarp/single/WrongOrderHive` | msuhanov/yarp | 262144 | `47f80762721dab5aedb1697b98b2d7de112d29d72b8cf1c6e772cce4e44a7318` |
+| `input/yarp/single/InvalidParentHive` | msuhanov/yarp | 524288 | `6487ba47324083b2dc5b9b0865c2feca5460c8e52627f59c21470097367e9a6d` |
+| `input/yarp/single/TruncatedHive` | msuhanov/yarp | 12288 | `6e49635bce227b80cda80b7b0d6c42e767b215f7616fd66b5599b7eac30e9add` |
+| `input/yarp/single/TruncatedHiveBin` | msuhanov/yarp | 1024 | `27730b22507bf1c051f696bb1102ff5d4fe32081e4ed1598dcf74fb094ef3fd5` |
+| `input/yarp/single/TruncatedNameHive` | msuhanov/yarp | 262144 | `67ea96a8ee54ff774d1dc7230bb9ffd3911c8eef56cc75575f96401df0b5d723` |
+| `input/yarp/single/GarbageHive` | msuhanov/yarp | 262151 | `0cb342d27fbb5b3c799822694d185da7b310b86915529e2ef358a8d700bda926` |
+| `input/yarp/single/BadListHive` | msuhanov/yarp | 262144 | `a3d14e1808623186aaab6e624d59bfcb7422f2d57c3954ffbe0471ad9287793b` |
+| `input/yarp/single/BadSubkeyHive` | msuhanov/yarp | 262144 | `fc3c4cce94ce428e6f6466527bcd760d3e178d6d55d5829273ed6517a3b3dcb1` |
+| `input/yarp/single/TruncatedDirtyHive` | msuhanov/yarp | 12288 | `5e3500a4f046e9b9d808d3a2fe3708fd711044814fc7a96a430773a354abad5f` |
+| `input/regipy/transactions/transactions_NTUSER.DAT` | mkorman90/regipy | 230880 (`.xz` upstream) | `e47f18fb696e4f18ff7432348561e4393f20336b80d0dd88e9c134e5575ecae1` |
+| `input/regipy/transactions/transactions_ntuser.dat.log1` | mkorman90/regipy | 108092 (`.xz` upstream) | `da74b301d70d460a901b533410409143e0fbb71b9f9ed50a1b18f80f6163896b` |
+| `input/regipy/transactions/transactions_ntuser.dat.log2` | mkorman90/regipy | 13620 (`.xz` upstream) | `46104b07952e0b31146cb383f3d4e127e182c4bc375ca647385a58674fd3be53` |
+| `input/regipy/SYSTEM_B/SYSTEM_B` | mkorman90/regipy | 1362040 (`.xz` upstream) | `9154e260abdc4ac206ef9d872dd4e1add0150b869bda5b112944af2ff5ec39b4` |
+| `input/regipy/SYSTEM_B/SYSTEM_B.LOG1` | mkorman90/regipy | 130512 (`.xz` upstream) | `9bc4bd3324313b689e0cda9275494d93c714dcb03b434a69927bae8ac7ebc065` |
+| `input/regipy/SYSTEM_B/SYSTEM_B.LOG2` | mkorman90/regipy | 253180 (`.xz` upstream) | `fc1c4b211d19ca3ec1c6c402f602c4f67d287a4fb9664069c3e0172898940652` |
+| `input/regipy/UsrClass/UsrClass.dat` | mkorman90/regipy | 344708 (`.xz` upstream) | `d8e1aca997c137fa2d14160c6c0f50dd13b0b277e65331de5cd8acca6152ba7a` |
+| `input/regipy/UsrClass/UsrClass.dat.LOG1` | mkorman90/regipy | 46864 (`.xz` upstream) | `b4c4930d57aed25472bb139fa12fcf3709d3b00852b897342edbf121d29df122` |
+| `input/regipy/UsrClass/UsrClass.dat.LOG2` | mkorman90/regipy | 44664 (`.xz` upstream) | `5eddc08d39518ca58f0650c80ab8000bda8568e6a6ccf3a0baabd954ea6f26ae` |
+| `input/regipy/single/corrupted_system_hive` | mkorman90/regipy | 358788 (`.xz` upstream) | `ec35435f882ccd14610d7a15ba1f6ddd9af6d3fe1e8200c1a95652c1b6bb558e` |
+| `input/regipy/single/NTUSER.DAT` | mkorman90/regipy | 126532 (`.xz` upstream) | `6a38fcea924113963e4931725cc4c2f4f10e1240234cb1867d101a1cd92cd439` |
+| `input/regipy/single/SYSTEM` | mkorman90/regipy | 958644 (`.xz` upstream) | `e178813e4643e8ccf4d1ccc505ddc128041b6135277417b98219dfe3167450c3` |
+| `input/regipy/single/SYSTEM_2` | mkorman90/regipy | 916420 (`.xz` upstream) | `b9e8845e957aeb7919a89bb75b3fcde4c353e5a3335081a4825d676e55e58fb4` |
+| `input/regipy/single/SYSTEM_WIN_10_1709` | mkorman90/regipy | 1739960 (`.xz` upstream) | `327b5f8ef6aac317d5ab35ddec2aa3fb4fba008559768353347a5ca4d660f058` |
+| `input/regipy/single/SOFTWARE` | mkorman90/regipy | 4573096 (`.xz` upstream) | `c2e1a391d6be9740e79da7944e012ad9ac878902db38ec7fc225a2a68d262a1b` |
+| `input/notatin/system` | strozfriedberg/notatin | 16777216 | `1510398cdd8d544ca3f9b587c9ca5486cb77fa90a8efe514d5f3e04dccb29df7` |
+| `input/notatin/system.log1` | strozfriedberg/notatin | 2097152 | `76b48bb63877c6c7d8c8f47a0ef80ece25d4f7a74cc1f15f5689d1717f83a493` |
+| `input/notatin/system.log2` | strozfriedberg/notatin | 4066304 | `dd2907fdbacf9458becb61d4dcc32dd6aff886794dc7fc01113a191804e8ab2f` |

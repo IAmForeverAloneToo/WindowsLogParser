@@ -1,5 +1,8 @@
 # Verification of the first slice (`wlp timeline`, EVTX)
 
+Registry hives, transaction-log replay and the evidence time zone are verified in
+[registry.md](registry.md#verification).
+
 This records what was checked, the commands, the results, and what is not verified. Everything
 under "Run on Linux" was run on Linux x86_64 with Rust 1.97.0 during development. The CI workflow
 (`.github/workflows/ci.yml`) repeats it on every pull request, and adds the native Windows run.

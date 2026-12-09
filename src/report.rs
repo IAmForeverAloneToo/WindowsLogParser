@@ -19,6 +19,8 @@ pub struct ReportInput<'a> {
     pub error_codes: &'a BTreeMap<(String, String), u64>,
     pub problems: &'a [String],
     pub run_level_errors: &'a [DiscoverError],
+    /// Artifact-specific sections (Markdown), placed before "Outputs".
+    pub extra_sections: &'a [String],
 }
 
 fn md(s: &str) -> String {
@@ -31,6 +33,12 @@ pub fn render(r: &ReportInput) -> String {
     let _ = writeln!(o, "- Evidence instance: `{}`", md(r.evidence_instance));
     let _ = writeln!(o, "- WLP version: {}", r.tool_version);
     let _ = writeln!(o, "- EVTX decoder: {} (`{}`)", r.decoder, r.decoder_source);
+    let _ = writeln!(
+        o,
+        "- Registry decoder: {} (`{}`)",
+        crate::registry::DECODER,
+        crate::registry::DECODER_SOURCE
+    );
     let _ = writeln!(
         o,
         "- Output verification: {}",
@@ -136,6 +144,10 @@ pub fn render(r: &ReportInput) -> String {
         let _ = writeln!(o);
     }
 
+    for sec in r.extra_sections {
+        o.push_str(sec);
+    }
+
     let _ = writeln!(o, "## Outputs\n");
     let _ = writeln!(o, "| File | Lines | SHA-256 |");
     let _ = writeln!(o, "|---|---:|---|");
@@ -159,8 +171,9 @@ pub fn render(r: &ReportInput) -> String {
     }
 
     let _ = writeln!(o, "## Scope and limits of this release\n");
-    let _ = writeln!(o, "- Only Windows XML Event Logs (EVTX) are decoded. Every other file is listed as `unsupported`; nothing in it is in the timeline.");
-    let _ = writeln!(o, "- Times are UTC as recorded in the logs. No time zone of the analysis host or of the evidence is applied.");
+    let _ = writeln!(o, "- Decoded: Windows XML Event Logs (EVTX) and registry hives with their transaction logs (one `key_last_write` event per key). Every other file is listed as `unsupported`; nothing in it is in the timeline.");
+    let _ = writeln!(o, "- Times are UTC as recorded in the artifacts. No time zone of the analysis host or of the evidence is applied; the evidence's own time-zone settings are only reported (see above).");
+    let _ = writeln!(o, "- Registry: transaction logs are replayed in memory only (inputs are never modified). Old-format logs (Windows XP to 8.0) are not replayed. Deleted keys and values are not recovered. Security descriptors and class names are not output.");
     let _ = writeln!(o, "- `time` is the event's `System/TimeCreated/@SystemTime`; `written_time` is the record header's FILETIME. Events whose `time` is missing or invalid are placed after all timed events and keep `status` `missing` or `invalid`.");
     let _ = writeln!(o, "- Message strings are not resolved (no provider DLLs or MTA archives are read). Records carved from unallocated chunk space are not recovered.");
     let _ = writeln!(

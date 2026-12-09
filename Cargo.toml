@@ -14,6 +14,9 @@ path = "src/main.rs"
 # EVTX decoder, pinned to an exact upstream commit (see docs/decoder-evaluation.md).
 # default-features = false drops evtx_dump, its CLI dependencies and rayon.
 evtx = { git = "https://github.com/omerbenamram/evtx", rev = "b8f839c0e655d7b8235c846ca2e442c48e346abe", default-features = false }
+# Registry hive and transaction-log (.LOG1/.LOG2) decoder, pinned to an exact upstream commit:
+# the crates.io 1.0.1 release does not build (see docs/dependency-proof-mft-registry.md).
+notatin = { git = "https://github.com/strozfriedberg/notatin", rev = "ae3a70611bc37b2ca04637671ceb14ccab9d5a87" }
 jiff = "0.2"
 quick-xml = "0.38"
 serde = { version = "1", features = ["derive"] }

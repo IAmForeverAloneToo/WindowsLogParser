@@ -8,10 +8,14 @@ input files and checks:
   - per-file event / error / warning counts in the exports equal the manifest's
   - dispositions agree with the counts
   - every event and error carries source_id, relative_path, evidence_instance
-  - every event's record locator points at a whole record in the input file
+  - every EVTX event's record locator points at a whole record in the input file
     (header magic, and the trailing copy of its size unless the event carries
     WLP's note that the copy does not match) whose record number and header
     FILETIME equal the event's
+  - every registry key event read from the primary file (locator image
+    "primary") points at an allocated nk cell whose last-write FILETIME and
+    name equal the event's; events from a replayed image are counted, since
+    their bytes may come from a transaction log
   - every valid time's text equals its FILETIME computed here with integer arithmetic
   - the timeline is in order
   - output SHA-256s and line counts equal the manifest's
@@ -42,6 +46,34 @@ def sha256(p):
     return h.hexdigest()
 
 
+def check_key(o, h, n, f, problems, counts):
+    loc = o["locator"]
+    if loc.get("image") != "primary":
+        counts["recovered_image_not_checked"] += 1
+        return
+    if loc["file_offset"] != loc["cell_offset"] + 4096:
+        problems.append("event line %d: file_offset is not 4096 + cell_offset" % n)
+    h.seek(loc["file_offset"])
+    cell = h.read(4 + 76)
+    if len(cell) < 80:
+        problems.append("event line %d: no key cell at %s:%d" % (n, f["relative_path"], loc["file_offset"]))
+        return
+    size, sig, flags, lw = struct.unpack("<i2sHQ", cell[:16])
+    if size >= 0 or sig != b"nk":
+        problems.append("event line %d: no allocated nk cell at %s:%d" % (n, f["relative_path"], loc["file_offset"]))
+        return
+    t = o["time"]
+    got = t.get("filetime") if t["status"] == "valid" else int(t.get("raw") or 0)
+    if got != lw:
+        problems.append("event line %d: nk last-write %d, event says %s" % (n, lw, got))
+    name_len = struct.unpack("<H", cell[4 + 72:4 + 74])[0]
+    raw = h.read(name_len)
+    name = raw.decode("latin-1") if flags & 0x20 else raw.decode("utf-16-le", "replace")
+    if name != o["registry"]["key_name"]:
+        problems.append("event line %d: nk name %r, event says %r" % (n, name, o["registry"]["key_name"]))
+    counts["checked_against_primary_file"] += 1
+
+
 def main(out, inp):
     problems = []
     m = json.load(open(os.path.join(out, "manifest.json"), encoding="utf-8"))
@@ -67,6 +99,7 @@ def main(out, inp):
         if data is not None and (data.count(b"\n") != rec["lines"] or len(data) != rec["bytes"]):
             problems.append(name + ": line or byte count differs from manifest")
     ev = collections.Counter()
+    reg_counts = collections.Counter()
     handles = {}
     prev = None
     n = 0
@@ -89,9 +122,16 @@ def main(out, inp):
             if sid not in handles:
                 handles[sid] = open(p, "rb")
             h = handles[sid]
+            if s.get("artifact") == "registry_hive":
+                check_key(o, h, n, f, problems, reg_counts)
+                times = ("time",)
+            else:
+                times = ("time", "written_time")
             h.seek(loc["file_offset"])
             hdr = h.read(24)
-            if len(hdr) < 24 or hdr[:4] != b"**\x00\x00":
+            if s.get("artifact") == "registry_hive":
+                pass
+            elif len(hdr) < 24 or hdr[:4] != b"**\x00\x00":
                 problems.append("event line %d: no record header at %s:%d" % (n, f["relative_path"], loc["file_offset"]))
             else:
                 _, size, recno, ft = struct.unpack("<4sIQQ", hdr)
@@ -106,7 +146,7 @@ def main(out, inp):
                     problems.append("event line %d: record number %d at offset, event says %d" % (n, recno, loc["record_number"]))
                 if ft != o["written_time"].get("filetime") and o["written_time"]["status"] == "valid":
                     problems.append("event line %d: header FILETIME %d, event says %s" % (n, ft, o["written_time"].get("filetime")))
-            for tk in ("time", "written_time"):
+            for tk in times:
                 t = o[tk]
                 if t["status"] == "valid":
                     if t["value"] != ft_text(t["filetime"]):
@@ -169,6 +209,7 @@ def main(out, inp):
         "error_lines": e_lines,
         "files": len(files),
         "by_disposition": dict(sorted(disp.items())),
+        "registry_key_events": dict(sorted(reg_counts.items())),
         "problems": problems[:50],
         "problem_count": len(problems),
     }

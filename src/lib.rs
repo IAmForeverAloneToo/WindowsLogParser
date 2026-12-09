@@ -7,6 +7,7 @@ pub mod evtx_source;
 pub mod guard;
 pub mod model;
 pub mod output;
+pub mod registry;
 pub mod render;
 pub mod report;
 pub mod run;
