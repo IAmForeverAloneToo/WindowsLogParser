@@ -34,10 +34,12 @@ fn real_main(args: Vec<String>) -> i32 {
     }
     if args.iter().any(|a| a == "-V" || a == "--version") {
         println!(
-            "wlp {} (EVTX decoder: {} {})",
+            "wlp {} (EVTX decoder: {} {}; $MFT decoder: {} {})",
             run::TOOL_VERSION,
             run::DECODER,
-            run::DECODER_SOURCE
+            run::DECODER_SOURCE,
+            wlp::mft_source::DECODER,
+            wlp::mft_source::DECODER_SOURCE
         );
         return 0;
     }

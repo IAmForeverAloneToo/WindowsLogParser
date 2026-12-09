@@ -37,6 +37,13 @@ pub struct Locator {
     /// The record number from the record header.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record_number: Option<u64>,
+    /// $MFT: the file's base record number (for an attribute held in an
+    /// extension record, the base record it belongs to).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mft_entry: Option<u64>,
+    /// $MFT: the sequence number of that base record reference.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mft_sequence: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]

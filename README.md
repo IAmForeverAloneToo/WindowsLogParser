@@ -6,8 +6,8 @@ coverage report. WLP never collects evidence and never reads live host logs, hiv
 disks or shadow copies. It is one `wlp.exe` file: no installation, admin rights, Python, Docker or
 WSL.
 
-This first slice decodes Windows event logs (`.evtx`). Other artifacts are discovered and reported
-as `unsupported`.
+This release decodes Windows event logs (`.evtx`) and collected `$MFT` files
+([docs/mft.md](docs/mft.md)). Other artifacts are discovered and reported as `unsupported`.
 
 ## Usage
 
@@ -59,15 +59,18 @@ All four files are written to a temporary name, flushed to disk and then renamed
 ### Identity and location of every event and error
 
 Every event and error carries `source.source_id`, `source.relative_path` (with `/` separators),
-`source.evidence_instance` and `source.artifact`. The source ID is `wlp-src-` followed by 16 hex
+`source.evidence_instance` and `source.artifact` (`evtx` or `mft`). The source ID is `wlp-src-` followed by 16 hex
 digits of SHA-256 over the relative path and the file's SHA-256, so it is stable across runs and
-machines and changes when the content does. Events carry `locator.chunk_number`,
-`locator.file_offset` (the byte offset of the record in the file) and `locator.record_number`.
-Errors carry whatever part of that is known.
+machines and changes when the content does. EVTX events carry `locator.chunk_number`,
+`locator.file_offset` (the byte offset of the record in the file) and `locator.record_number`;
+`$MFT` events carry `locator.file_offset`, `locator.mft_entry` and `locator.mft_sequence` (the
+file's base record reference). Errors carry whatever part of that is known.
 
 ### Times
 
-`time` comes from `System/TimeCreated/@SystemTime` and `written_time` from the record header.
+For EVTX, `time` comes from `System/TimeCreated/@SystemTime` and `written_time` from the record
+header. For `$MFT`, each event is one distinct time of a `$STANDARD_INFORMATION` or `$FILE_NAME`
+attribute, with MACB flags ([docs/mft.md](docs/mft.md)).
 Both keep the full 100 ns FILETIME precision, as text (`2019-03-08T20:26:17.2354058Z`, always
 UTC) and as the raw FILETIME integer. `status` is `valid`, `missing` (no such field) or `invalid`
 (present but not a usable time; a zero FILETIME counts as invalid, with `reason: "unset"`), so a
@@ -78,14 +81,14 @@ missing time is never shown as a real one. The analysis host's time zone is neve
 | Disposition | Meaning |
 |---|---|
 | `parsed_with_events` | Decoded without errors, events written. |
-| `parsed_no_events` | Decoded without errors, no records in it. |
+| `parsed_no_events` | Decoded without errors, no records in it (for `$MFT`: no `$SI` or `$FN` attribute). |
 | `partial` | Decoded, events written, but some chunks or records could not be read (see errors). |
-| `failed` | Recognised as EVTX but nothing could be decoded. |
+| `failed` | Recognised as EVTX or `$MFT` but nothing could be decoded. |
 | `unsupported` | Not an artifact type this version decodes. |
 | `excluded` | Symbolic link or special file; not read. |
 | `not_run` | Not processed because the run stopped early. |
 
-### Event fields
+### Event fields (EVTX)
 
 `event` holds the `System` fields (`provider`, `event_id`, `level`, `channel`, `computer`,
 `event_record_id`, ...), `payload` (every `EventData`/`UserData` value in order, as
@@ -119,5 +122,6 @@ WLP_SAMPLES=.samples cargo test -- --include-ignored
 ## Documents
 
 - [docs/decoder-evaluation.md](docs/decoder-evaluation.md): why the EVTX decoder is the Rust `evtx` crate.
+- [docs/mft.md](docs/mft.md): `$MFT` input: detection, events, times, paths, damage handling, memory.
 - [docs/samples.md](docs/samples.md): sample provenance, hashes and redistribution terms.
 - [docs/verification.md](docs/verification.md): what was checked, how, the results, and what is not verified.

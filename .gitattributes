@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.evtx binary
+*.MFT binary
+*.mft binary
