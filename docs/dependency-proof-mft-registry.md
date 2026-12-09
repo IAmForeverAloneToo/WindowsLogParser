@@ -6,6 +6,8 @@ stay in Go or needs Rust, before the language is locked in.
 
 ## Result
 
+**Decision (Brenda, 2026-12-09): WLP is written in Rust**, covering EVTX, `$MFT` and registry. She made it after the EVTX evaluation, where the Go decoder also failed.
+
 | Need | Go candidate | Rust candidate | Verdict |
 |---|---|---|---|
 | Standalone `$MFT` | `go-ntfs`: correct on ordinary records, but wrong on 3 kinds of input (below) | `mft`: matched every reference we had | Go usable only with workarounds; Rust passes as is |
