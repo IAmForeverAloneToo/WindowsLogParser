@@ -267,6 +267,13 @@ jobs:
           l2t registry winreg "$PWD/.samples-registry/input"
           compare registry "$RUNNER_TEMP/out-reg-linux/timeline.l2t.csv" "$R/registry.l2t.csv" "$PWD/.samples-registry/input"
 
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: plaso-comparison
+          path: ${{ runner.temp }}/plaso-ref/*-compare.json
+          retention-days: 7
+
       - name: Cross-build static Windows x64 binary (MinGW-w64)
         env:
           CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc

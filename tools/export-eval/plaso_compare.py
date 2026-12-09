@@ -213,6 +213,12 @@ def compare(wlp_path, plaso_path, root):
                  or re.match(r"\[(.*?)\]", r["desc"]))
             if m:
                 idx[(rel_of(r["filename"], root), r["date"], r["time"])].append([m.group(1), r, False])
+        # Plaso's row order within one second differs between runs (its
+        # workers run in parallel), so put each second's rows in a fixed
+        # order before matching: the default plugin's key rows first (they
+        # are the keys' own last-write times), then by plugin and text.
+        for lst in idx.values():
+            lst.sort(key=lambda c: (c[1]["format"] != "winreg/winreg_default", c[1]["format"], c[0], c[1]["desc"]))
         plugin_keys = collections.defaultdict(set)
         for (rel, _d, _t), lst in idx.items():
             for path, r, _u in lst:
@@ -229,7 +235,7 @@ def compare(wlp_path, plaso_path, root):
             # path ending in WLP's key path (Plaso adds only a mount point)
             cands = [c for c in idx.get((r["filename"], r["date"], r["time"]), [])
                      if not c[2] and (c[0].endswith("\\" + kp) if kp else c[0].count("\\") <= 1)]
-            found = min(cands, key=lambda c: c[0].count("\\")) if cands else None
+            found = min(cands, key=lambda c: (c[0].count("\\"), len(c[0]))) if cands else None
             if found:
                 found[2] = True
                 note("registry_key_equal" + ("" if image == "primary" else "_" + image))
