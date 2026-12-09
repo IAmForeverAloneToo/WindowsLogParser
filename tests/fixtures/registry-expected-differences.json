@@ -1,0 +1,82 @@
+{
+ "_about": "Differences between WLP's registry output and yarp (and the hives Windows recovered), by hive. tools/registry-eval/yarp_check.py fails if the measured counts differ from these, or if any hive not listed here differs at all. Change an entry only with the difference explained.",
+ "hives": {
+  "regipy/single/corrupted_system_hive": {
+   "differences": {
+    "keys_extra_in_wlp": 1687
+   },
+   "explanation": "yarp refuses the file (an hbin signature is zero); WLP reads what notatin can and reports registry.hive_bin_invalid, 38 registry.subkeys_unreadable and 38 registry.values_unreadable errors (disposition partial). Not a decoding difference: the reference has no output to compare."
+  },
+  "yarp/BadBaseBlockHive/BadBaseBlockHive": {
+   "differences": {
+    "keys_extra_in_wlp": 1,
+    "keys_missing_in_wlp": 1,
+    "last_write_differs": 3,
+    "values_differ": 1
+   },
+   "explanation": "Old-format (Windows XP to 8.0) log: yarp replays it, WLP does not (no Rust decoder replays the old format). WLP reports registry.dirty_hive_not_recovered (partial) and the log as unsupported. The 6 differences are exactly the changes held only in the log (same as OldDirtyHive)."
+  },
+  "yarp/OldDirtyHive/OldDirtyHive": {
+   "differences": {
+    "keys_extra_in_wlp": 1,
+    "keys_missing_in_wlp": 1,
+    "last_write_differs": 3,
+    "values_differ": 1
+   },
+   "explanation": "Old-format log not replayed by WLP (see BadBaseBlockHive); reported as registry.dirty_hive_not_recovered. yarp's recovered tree equals the Windows 7-recovered hive."
+  },
+  "yarp/OldDirtyHive/OldDirtyHive vs windows7_recovered": {
+   "differences": {
+    "keys_extra_in_wlp": 1,
+    "keys_missing_in_wlp": 1,
+    "last_write_differs": 3,
+    "values_differ": 1
+   },
+   "explanation": "Same 6 differences as against yarp: WLP shows the primary file as collected because the old-format log is not replayed, and says so."
+  },
+  "yarp/single/BadListHive": {
+   "differences": {
+    "keys_extra_in_wlp": 1,
+    "keys_missing_in_wlp": 1
+   },
+   "explanation": "A subkey of key 3 is listed under key 2 by a corrupted subkey list. yarp stops walking key 2 (WalkException) and reports 3\\subkey; notatin follows the list and yields 2\\subkey. WLP reports registry.parent_mismatch (warning) for 2\\subkey and registry.subkeys_unreadable (error) for key 3."
+  },
+  "yarp/single/BadSubkeyHive": {
+   "differences": {
+    "keys_extra_in_wlp": 1,
+    "keys_missing_in_wlp": 1
+   },
+   "explanation": "Same corruption and same WLP reports as BadListHive."
+  },
+  "yarp/single/DuplicateSubkeysHive": {
+   "differences": {
+    "keys_extra_in_wlp": 1108
+   },
+   "explanation": "yarp stops walking at the first duplicate subkey (4500) and drops the 1,108 keys after it; notatin reads them all. WLP reports registry.duplicate_subkey."
+  },
+  "yarp/single/InvalidParentHive": {
+   "differences": {
+    "keys_extra_in_wlp": 665
+   },
+   "explanation": "yarp stops walking at the key whose parent pointer is wrong (4900) and drops the 665 keys after it; notatin reads them all. WLP reports registry.parent_mismatch."
+  },
+  "yarp/single/TruncatedHive": {
+   "differences": {
+    "keys_extra_in_wlp": 2
+   },
+   "explanation": "yarp cannot open the hive; notatin reads the root and one key. WLP reports registry.hive_truncated and registry.subkeys_unreadable (partial)."
+  },
+  "yarp/single/TruncatedNameHive": {
+   "differences": {
+    "keys_extra_in_wlp": 1
+   },
+   "explanation": "yarp refuses the key whose name runs past its cell; notatin returns it with a garbled name. WLP reports registry.key_name_past_cell (error)."
+  },
+  "yarp/single/WrongOrderHive": {
+   "differences": {
+    "keys_extra_in_wlp": 4
+   },
+   "explanation": "yarp stops walking subkey lists that are out of order and drops 4 keys; notatin reads them. WLP reports registry.subkey_order."
+  }
+ }
+}

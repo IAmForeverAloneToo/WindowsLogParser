@@ -19,6 +19,10 @@ input files and checks:
   - every USN event's locator points at a USN record in the journal whose
     length, version, USN, raw FILETIME, references, reason/source/attribute
     bits and name equal the event's (read here from the bytes, with struct)
+  - every registry key event read from the primary file (locator image
+    "primary") points at an allocated nk cell whose last-write FILETIME and
+    name equal the event's; events from a replayed image are counted, since
+    their bytes may come from a transaction log
   - every valid time's text equals its FILETIME computed here with integer arithmetic
   - the timeline is in order
   - output SHA-256s and line counts equal the manifest's
@@ -113,6 +117,34 @@ def sha256(p):
     return h.hexdigest()
 
 
+def check_key(o, h, n, f, problems, counts):
+    loc = o["locator"]
+    if loc.get("image") != "primary":
+        counts["recovered_image_not_checked"] += 1
+        return
+    if loc["file_offset"] != loc["cell_offset"] + 4096:
+        problems.append("event line %d: file_offset is not 4096 + cell_offset" % n)
+    h.seek(loc["file_offset"])
+    cell = h.read(4 + 76)
+    if len(cell) < 80:
+        problems.append("event line %d: no key cell at %s:%d" % (n, f["relative_path"], loc["file_offset"]))
+        return
+    size, sig, flags, lw = struct.unpack("<i2sHQ", cell[:16])
+    if size >= 0 or sig != b"nk":
+        problems.append("event line %d: no allocated nk cell at %s:%d" % (n, f["relative_path"], loc["file_offset"]))
+        return
+    t = o["time"]
+    got = t.get("filetime") if t["status"] == "valid" else int(t.get("raw") or 0)
+    if got != lw:
+        problems.append("event line %d: nk last-write %d, event says %s" % (n, lw, got))
+    name_len = struct.unpack("<H", cell[4 + 72:4 + 74])[0]
+    raw = h.read(name_len)
+    name = raw.decode("latin-1") if flags & 0x20 else raw.decode("utf-16-le", "replace")
+    if name != o["registry"]["key_name"]:
+        problems.append("event line %d: nk name %r, event says %r" % (n, name, o["registry"]["key_name"]))
+    counts["checked_against_primary_file"] += 1
+
+
 TIME_POS = {"created": 0, "modified": 1, "entry_modified": 2, "accessed": 3}
 
 
@@ -190,6 +222,7 @@ def main(out, inp):
         if data is not None and (data.count(b"\n") != rec["lines"] or len(data) != rec["bytes"]):
             problems.append(name + ": line or byte count differs from manifest")
     ev = collections.Counter()
+    reg_counts = collections.Counter()
     handles = {}
     prev = None
     n = 0
@@ -212,7 +245,9 @@ def main(out, inp):
             if sid not in handles:
                 handles[sid] = open(p, "rb")
             h = handles[sid]
-            if s.get("artifact") == "mft":
+            if s.get("artifact") == "registry_hive":
+                check_key(o, h, n, f, problems, reg_counts)
+            elif s.get("artifact") == "mft":
                 problems.extend("event line %d: %s" % (n, p) for p in check_mft_event(h, o, f))
             elif s.get("artifact") == "usn":
                 problems.extend(check_usn_record(h, n, f["relative_path"], o))
@@ -235,7 +270,7 @@ def main(out, inp):
                     if ft != o["written_time"].get("filetime") and o["written_time"]["status"] == "valid":
                         problems.append("event line %d: header FILETIME %d, event says %s" % (n, ft, o["written_time"].get("filetime")))
             for tk in ("time", "written_time"):
-                if tk not in o and s.get("artifact") in ("mft", "usn"):
+                if tk not in o and s.get("artifact") in ("mft", "usn", "registry_hive"):
                     continue
                 t = o[tk]
                 if t["status"] == "valid":
@@ -299,6 +334,7 @@ def main(out, inp):
         "error_lines": e_lines,
         "files": len(files),
         "by_disposition": dict(sorted(disp.items())),
+        "registry_key_events": dict(sorted(reg_counts.items())),
         "problems": problems[:50],
         "problem_count": len(problems),
     }
