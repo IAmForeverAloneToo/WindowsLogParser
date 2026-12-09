@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Download the pinned public samples listed in a lock file into a directory and
-# verify every SHA-256.
-#   scripts/fetch-samples.sh [dest] [lock]
-# dest defaults to .samples/ and lock to tests/fixtures/samples.lock (EVTX).
+# Download the pinned public samples listed in a lock file (default:
+# tests/fixtures/samples.lock, the EVTX and $MFT samples) into a directory
+# (default: .samples/) and verify every SHA-256.
+# usage: scripts/fetch-samples.sh [dest] [lock-file]
 # For registry samples: scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
 # A lock row with a 7th column is an .xz file upstream: the download is checked
 # against column 6, decompressed (Python's lzma module), and the result checked
@@ -27,7 +27,8 @@ while IFS=$'\t' read -r local repo commit path bytes want unxz; do
   mkdir -p "$(dirname "$out")"
   final="${unxz:-$want}"
   if [[ -f "$out" && "$(sha "$out")" == "$final" ]]; then continue; fi
-  url="https://raw.githubusercontent.com/$repo/$commit/${path//%/%25}"
+  enc="${path//%/%25}"; enc="${enc//\$/%24}"
+  url="https://raw.githubusercontent.com/$repo/$commit/$enc"
   for attempt in 1 2 3 4; do
     if curl -fsSL --retry 2 -o "$out.tmp" "$url"; then break; fi
     sleep $((attempt * 2))

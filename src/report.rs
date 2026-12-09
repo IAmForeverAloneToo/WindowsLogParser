@@ -41,6 +41,13 @@ pub fn render(r: &ReportInput) -> String {
     );
     let _ = writeln!(
         o,
+        "- USN journal decoder: {} (`{}`); paths from a collected $MFT with {}",
+        crate::usn_source::DECODER,
+        crate::usn_source::DECODER_SOURCE,
+        crate::usn_source::PATH_RESOLVER
+    );
+    let _ = writeln!(
+        o,
         "- Registry decoder: {} (`{}`)",
         crate::registry::DECODER,
         crate::registry::DECODER_SOURCE
@@ -123,6 +130,56 @@ pub fn render(r: &ReportInput) -> String {
         let _ = writeln!(o);
     }
 
+    let usn: Vec<&FileEntry> = r.files.iter().filter(|f| f.usn.is_some()).collect();
+    if !usn.is_empty() {
+        let _ = writeln!(o, "## USN journals\n");
+        let _ = writeln!(o, "| Journal | Records (V2/V3/V4) | Unreadable bytes | Truncated | Invalid times | $MFT for paths | Paths resolved | Unresolved |");
+        let _ = writeln!(o, "|---|---|---:|---:|---:|---|---:|---:|");
+        for f in &usn {
+            let u = f.usn.as_ref().unwrap();
+            let resolved = u.path_status.get("resolved").copied().unwrap_or(0);
+            let unresolved: Vec<String> = u
+                .path_status
+                .iter()
+                .filter(|(k, _)| **k != "resolved")
+                .map(|(k, v)| format!("{k}: {v}"))
+                .collect();
+            let mft = match (u.mft.status, &u.mft.relative_path) {
+                ("paired", Some(p)) => format!("`{}`", md(p)),
+                (s, Some(p)) => format!("{s} (`{}`)", md(p)),
+                ("ambiguous", None) => format!(
+                    "ambiguous ({})",
+                    u.mft
+                        .candidates
+                        .iter()
+                        .map(|c| format!("`{}`", md(c)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                (s, None) => s.to_string(),
+            };
+            let _ = writeln!(
+                o,
+                "| `{}` | {}/{}/{} | {} | {} | {} | {} | {} | {} |",
+                md(&f.relative_path),
+                u.records_v2,
+                u.records_v3,
+                u.records_v4,
+                u.unreadable_bytes,
+                u.truncated_records,
+                u.invalid_times,
+                mft,
+                resolved,
+                if unresolved.is_empty() {
+                    "-".to_string()
+                } else {
+                    unresolved.join(", ")
+                }
+            );
+        }
+        let _ = writeln!(o, "\nA journal is paired with the one `$MFT` in the nearest directory at or above it (a final `$Extend` is skipped). Paths are the parent directory's location when the `$MFT` was collected, joined with the name in the USN record; an unresolved path names the reference it stopped at (`<unresolved:ENTRY-SEQ>`).\n");
+    }
+
     let _ = writeln!(o, "## Errors and warnings\n");
     if r.error_codes.is_empty() {
         let _ = writeln!(o, "None.\n");
@@ -177,11 +234,12 @@ pub fn render(r: &ReportInput) -> String {
     }
 
     let _ = writeln!(o, "## Scope and limits of this release\n");
-    let _ = writeln!(o, "- Decoded: Windows XML Event Logs (EVTX), collected `$MFT` files, and registry hives with their transaction logs (one `key_last_write` event per key). Every other file is listed as `unsupported`; nothing in it is in the timeline. `$MFTMirr` is listed as `unsupported` so its records are not duplicated.");
+    let _ = writeln!(o, "- Windows XML Event Logs (EVTX), collected `$MFT` files, USN change journals (`$J`, recognised by name) and registry hives with their transaction logs (one `key_last_write` event per key) are decoded. Every other file is listed as `unsupported`; nothing in it is in the timeline. `$MFTMirr` is listed as `unsupported` so its records are not duplicated.");
     let _ = writeln!(o, "- Times are UTC as recorded in the artifacts. No time zone of the analysis host or of the evidence is applied; the evidence's own time-zone settings are only reported (see above).");
     let _ = writeln!(o, "- Registry: transaction logs are replayed in memory only (inputs are never modified). Old-format logs (Windows XP to 8.0) are not replayed. Deleted keys and values are not recovered. Security descriptors and class names are not output.");
     let _ = writeln!(o, "- `time` is the event's `System/TimeCreated/@SystemTime`; `written_time` is the record header's FILETIME. Events whose `time` is missing or invalid are placed after all timed events and keep `status` `missing` or `invalid`.");
-    let _ = writeln!(o, "- `$MFT`: one event per distinct time of each `$STANDARD_INFORMATION` and `$FILE_NAME` attribute of every `FILE` record, in use or not, with MACB flags. A zero FILETIME, one above the signed 64-bit range or one past year 9999 has `status` `invalid` and its raw value, never a date. Paths are rebuilt from the `$MFT` alone; one that cannot reach the root says why in `path_status`. `$ATTRIBUTE_LIST` data that is non-resident, `$DATA` runs, `$I30` index entries, `$LogFile` and `$UsnJrnl` are not read.");
+    let _ = writeln!(o, "- `$MFT`: one event per distinct time of each `$STANDARD_INFORMATION` and `$FILE_NAME` attribute of every `FILE` record, in use or not, with MACB flags. A zero FILETIME, one above the signed 64-bit range or one past year 9999 has `status` `invalid` and its raw value, never a date. Paths are rebuilt from the `$MFT` alone; one that cannot reach the root says why in `path_status`. `$ATTRIBUTE_LIST` data that is non-resident, `$DATA` runs, `$I30` index entries and `$LogFile` are not read.");
+    let _ = writeln!(o, "- USN events: `time` is the record's FILETIME. V4 (range tracking) records have no time and keep `status` `missing`. USN records are read from the 8-byte boundaries of the file as collected; a `$J` whose collector shifted it off that alignment is not supported. Records in unallocated space or slack are not carved. Paths come from the `$MFT` collected with the journal and show where each parent directory was when that `$MFT` was collected.");
     let _ = writeln!(o, "- Message strings are not resolved (no provider DLLs or MTA archives are read). Records carved from unallocated chunk space are not recovered.");
     let _ = writeln!(
         o,

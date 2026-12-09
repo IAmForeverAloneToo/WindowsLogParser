@@ -200,7 +200,7 @@ scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
 | Key-by-key comparison with yarp | `python -I tools/registry-eval/yarp_check.py .samples-registry out tests/fixtures/registry-expected-differences.json` | ok: 40 hives compared, every difference equals an explained entry |
 | Windows' own recovery | (same tool) | NewDirtyHive1 after WLP's in-memory replay is identical, key by key, to the hive Windows 10 recovered |
 | Time zone | (same tool) | 5 SYSTEM hives: key name, bias and both offsets equal yarp's reading of the same values; regipy's SYSTEM also equals the values regipy publishes. `corrupted_system_hive` could not be checked (yarp cannot open it) |
-| Synthetic tests | `cargo test --test registry` | 8 tests (below) |
+| Synthetic tests | `cargo test --test registry` | 9 tests (below) |
 | Sample tests | `WLP_SAMPLES=.samples WLP_REGISTRY_SAMPLES=.samples-registry cargo test -- --include-ignored` | 3 registry sample tests (below) |
 
 yarp ([msuhanov/yarp](https://github.com/msuhanov/yarp) at `125729d`, GPL-3.0, by the author of
@@ -261,6 +261,8 @@ specification; no samples needed):
 - A truncated hive, a 9-byte `regf` file, a bad base-block checksum, a subkey list pointing past
   the hive bins, and a log with no hive: each with its code and disposition.
 - Byte-identical outputs with 1 and 8 workers from different working directories.
+- A hive named `$MFT`, `copy.mft`, `$J` or `$UsnJrnl_$J` is still decoded as a hive: the `regf`
+  signature is checked before the name rules of the `$MFT` and USN inputs.
 
 `tests/registry_samples.rs` (pinned samples): WLP's replay of NewDirtyHive1 equals the hive
 Windows 10 recovered, and differs from the hive read without its logs; a mixed tree of EVTX,

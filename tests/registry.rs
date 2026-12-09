@@ -678,3 +678,26 @@ fn output_is_identical_across_workers_and_working_directories() {
     assert_eq!(snapshot_text(&out1), snapshot_text(&out2));
     fs::remove_dir_all(&base).unwrap();
 }
+
+/// A hive is recognised by its `regf` signature before any name-based rule,
+/// so names that other inputs use ($MFT, *.mft, $J) do not misroute it.
+#[test]
+fn hive_signature_wins_over_other_artifact_names() {
+    let base = tmp("reg-names");
+    let inp = base.join("in");
+    let h = hive(&system_root(eastern(T0)), (1, 1), "SYSTEM");
+    for name in ["$MFT", "copy.mft", "$J", "$UsnJrnl_$J"] {
+        write(&inp.join(name), &h);
+    }
+    let out = base.join("out");
+    let o = run(&inp, &out, &[]);
+    assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stderr));
+    let m = manifest(&out);
+    for name in ["$MFT", "copy.mft", "$J", "$UsnJrnl_$J"] {
+        let f = file(&m, name);
+        assert_eq!(f["artifact"], "registry_hive", "{name}: {f}");
+        assert_eq!(f["disposition"], "parsed_with_events", "{name}");
+    }
+    assert_eq!(reg_events(&out).len(), 4 * 7);
+    fs::remove_dir_all(&base).unwrap();
+}

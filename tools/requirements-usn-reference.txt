@@ -1,0 +1,4 @@
+# Test-only reference for USN journal decoding (tools/usn_reference.py). Never shipped or run by WLP.
+dissect.ntfs==3.16
+dissect.cstruct==4.7
+dissect.util==3.24
