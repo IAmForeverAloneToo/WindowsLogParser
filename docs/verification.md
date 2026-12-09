@@ -194,9 +194,13 @@ resolver, whose sequence rule WLP adopts.
 ### `$MFT`: not verified
 
 - **4 KiB records**: no public sample and no generator; untested.
-- **Native Windows**: the `$MFT` tests and the full run with `verify_output.py` and the
-  Windows-equals-Linux comparison are in the Windows CI job; see the pull request's CI run for
-  the result. libfsntfs is not built on Windows, so the libfsntfs comparison runs on Linux only.
+- **Native Windows: verified in CI only.** CI run
+  [48265249756](https://github.com/IAmForeverAloneToo/WindowsLogParser/actions/runs/48265249756)
+  on `windows-2025` passed 4 of the 5 `$MFT` tests (the `ulimit` write-failure test is Unix-only)
+  and both sample tests. `wlp.exe` on all 68 pinned files gave 166,444 events, and
+  `verify_output.py` passed, reading the raw `$MFT` bytes. `timeline.jsonl`, `errors.jsonl`,
+  `report.md` and `manifest.json` (run metadata excluded) were byte-identical to the Linux run.
+  libfsntfs is not built on Windows, so the libfsntfs comparison runs on Linux only.
 - **Large real MFTs**: the largest real input is 13 MB; the 128 MB one is that sample repeated,
   which exercises memory but not a real volume's directory structure.
 - **Non-resident `$ATTRIBUTE_LIST`** with a primary name only in an extension record: the code path
