@@ -97,6 +97,8 @@ pub struct FileEntry {
     pub mft: Option<MftStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usn: Option<UsnStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registry: Option<crate::registry::FileStats>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub path_not_unicode: bool,
 }
@@ -246,6 +248,7 @@ fn tool_meta() -> Value {
                 "source": usn_source::DECODER_SOURCE,
                 "path_resolver": usn_source::PATH_RESOLVER,
             },
+            "registry": {"decoder": crate::registry::DECODER, "source": crate::registry::DECODER_SOURCE},
         },
     })
 }
@@ -266,7 +269,11 @@ fn run_meta(started: jiff::Timestamp, opts: &Options) -> Value {
 }
 
 struct Job<'a> {
+    /// Index in discovery order.
+    i: usize,
     d: &'a Discovered,
+    /// Registry transaction logs paired with this file by name (see `registry::pair_logs`).
+    logs: Vec<usize>,
 }
 
 struct JobResult {
@@ -283,7 +290,18 @@ fn run_inner(
     started: jiff::Timestamp,
 ) -> Result<i32, String> {
     let (found, walk_errors) = discover::walk(input);
-    let jobs: Vec<Job> = found.iter().map(|d| Job { d }).collect();
+    let paired = crate::registry::pair_logs(&found);
+    let claimed: std::collections::BTreeSet<usize> = paired.values().flatten().copied().collect();
+    let jobs: Vec<Job> = found
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !claimed.contains(i))
+        .map(|(i, d)| Job {
+            i,
+            d,
+            logs: paired.get(&i).cloned().unwrap_or_default(),
+        })
+        .collect();
     // Every regular file named like a $MFT, for pairing USN journals with
     // their volume's MFT (see usn_source::choose_mft).
     let mfts: Vec<(String, PathBuf)> = found
@@ -297,7 +315,7 @@ fn run_inner(
     let next = AtomicUsize::new(0);
     let abort = AtomicBool::new(false);
     let results: Mutex<Vec<Option<JobResult>>> =
-        Mutex::new((0..jobs.len()).map(|_| None).collect());
+        Mutex::new((0..found.len()).map(|_| None).collect());
     let fatal_err: Mutex<Option<String>> = Mutex::new(None);
     let mut runs_events = Vec::new();
     let mut runs_errors = Vec::new();
@@ -305,8 +323,8 @@ fn run_inner(
     std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for w in 0..workers {
-            let (next, abort, results, fatal_err, jobs, mfts) =
-                (&next, &abort, &results, &fatal_err, &jobs, &mfts);
+            let (next, abort, results, fatal_err, jobs, found, mfts) =
+                (&next, &abort, &results, &fatal_err, &jobs, &found, &mfts);
             handles.push(
                 scope.spawn(move || -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
                     let mut sink = WorkerSink {
@@ -324,8 +342,13 @@ fn run_inner(
                         if i >= jobs.len() {
                             break;
                         }
-                        match process_one(jobs[i].d, ev, mfts, &mut sink) {
-                            Ok(r) => results.lock().unwrap()[i] = Some(r),
+                        match process_job(&jobs[i], found, ev, mfts, &mut sink) {
+                            Ok(rs) => {
+                                let mut g = results.lock().unwrap();
+                                for (k, r) in rs {
+                                    g[k] = Some(r);
+                                }
+                            }
                             Err(e) => {
                                 abort.store(true, Ordering::SeqCst);
                                 fatal_err
@@ -380,7 +403,7 @@ fn run_inner(
                 files.push(r.entry);
             }
             None => {
-                let d = jobs[i].d;
+                let d = &found[i];
                 files.push(FileEntry {
                     source_id: discover::source_id(&d.rel, "not-run"),
                     relative_path: d.rel.clone(),
@@ -398,6 +421,7 @@ fn run_inner(
                     evtx: None,
                     mft: None,
                     usn: None,
+                    registry: None,
                     path_not_unicode: d.lossy_name,
                 });
             }
@@ -467,6 +491,8 @@ fn run_inner(
         "run_level_errors": run_level_errors,
     });
 
+    let time_zone = crate::registry::time_zone_summary(ev, &files);
+
     // ---- report.md, then manifest.json last ----
     let report_text = report::render(&report::ReportInput {
         evidence_instance: ev,
@@ -479,6 +505,7 @@ fn run_inner(
         error_codes: &verification.codes,
         problems: &problems,
         run_level_errors: &walk_errors,
+        extra_sections: &[crate::registry::report::section(&files, &time_zone)],
     });
     let mut rp = OutFile::create(out, "report.md").map_err(|e| format!("report.md: {e}"))?;
     rp.write_all(report_text.as_bytes())
@@ -490,7 +517,8 @@ fn run_inner(
         "status": status,
         "tool": tool_meta(),
         "evidence_instance": ev,
-        "artifact_types_decoded": ["evtx", "mft", "usn"],
+        "artifact_types_decoded": ["evtx", "mft", "usn", crate::registry::ARTIFACT_HIVE, crate::registry::ARTIFACT_LOG],
+        "time_zone": &time_zone,
         "totals": totals,
         "files": files,
         "outputs": {
@@ -539,6 +567,41 @@ fn run_inner(
     })
 }
 
+fn process_job(
+    job: &Job,
+    found: &[Discovered],
+    ev: &str,
+    mfts: &[(String, PathBuf)],
+    sink: &mut WorkerSink,
+) -> io::Result<Vec<(usize, JobResult)>> {
+    if !job.logs.is_empty() {
+        let logs: Vec<&Discovered> = job.logs.iter().map(|&k| &found[k]).collect();
+        sink.reset();
+        if let Some(done) = crate::registry::process(job.d, &logs, ev, sink)? {
+            let idx = std::iter::once(job.i).chain(job.logs.iter().copied());
+            return Ok(idx
+                .zip(done)
+                .map(|(k, d)| {
+                    (
+                        k,
+                        JobResult {
+                            entry: d.entry,
+                            input_changed: d.input_changed,
+                        },
+                    )
+                })
+                .collect());
+        }
+        // not a registry hive: every file on its own
+        let mut out = vec![(job.i, process_one(job.d, ev, mfts, sink)?)];
+        for &k in &job.logs {
+            out.push((k, process_one(&found[k], ev, mfts, sink)?));
+        }
+        return Ok(out);
+    }
+    Ok(vec![(job.i, process_one(job.d, ev, mfts, sink)?)])
+}
+
 /// Per-artifact decoder statistics.
 enum Stats {
     Evtx(FileStats),
@@ -571,6 +634,7 @@ fn process_one(
             evtx: None,
             mft: None,
             usn: None,
+            registry: None,
             path_not_unicode: d.lossy_name,
         };
     match d.kind {
@@ -636,6 +700,16 @@ fn process_one(
         }
     };
     let source_id = discover::source_id(&d.rel, &sha_before);
+    if crate::registry::has_regf_magic(&d.abs) {
+        if let Some(mut done) = crate::registry::process(d, &[], ev, sink)? {
+            let d = done.remove(0);
+            let changed = d.input_changed || d.entry.sha256.as_deref() != Some(&sha_before);
+            return Ok(JobResult {
+                entry: d.entry,
+                input_changed: changed,
+            });
+        }
+    }
     let is_evtx =
         discover::has_evtx_magic(&d.abs).unwrap_or(false) || discover::has_evtx_extension(&d.rel);
     let artifact = if is_evtx {
@@ -648,7 +722,7 @@ fn process_one(
     {
         Ok("mft")
     } else {
-        Err("not a recognised artifact (no EVTX or $MFT signature, and not named like a USN journal); this release decodes EVTX, $MFT and USN journals only")
+        Err("not a recognised artifact (no EVTX, $MFT or registry signature, and not named like a USN journal); this release decodes EVTX, $MFT, USN journals and registry hives with their transaction logs")
     };
     let artifact = match artifact {
         Ok(a) => a,
@@ -867,6 +941,9 @@ fn reconcile(
             "evtx" => loc["record_number"].as_u64().is_some(),
             "usn" => loc["usn"].as_u64().is_some(),
             "mft" => loc["mft_entry"].as_u64().is_some() && loc["mft_sequence"].as_u64().is_some(),
+            "registry_hive" => {
+                loc["cell_offset"].as_u64().is_some() && loc["image"].as_str().is_some()
+            }
             _ => {
                 return Err(format!(
                     "timeline.jsonl line {n}: unknown artifact {artifact:?}"

@@ -15,6 +15,8 @@ env:
   PYTHON_EVTX: "git+https://github.com/williballenthin/python-evtx@5427ea2321a452bae7ec51bd9eeb5de1e276ed3c"
   # libfsntfs (pyfsntfs) is the independent $MFT reference; test-only, never linked.
   LIBFSNTFS_PYTHON: "libfsntfs-python==20260827 --hash=sha256:1603c9c842157ea963e149312c93f4fe011f840a8edb3f7446f03ee5fef21eca"
+  # yarp (GPL-3.0) is a registry test reference only; WLP never runs or links it.
+  YARP: "git+https://github.com/msuhanov/yarp@125729d78cc1a72cda47e8e5d8ead260ee46a46c"
 
 jobs:
   linux:
@@ -32,8 +34,12 @@ jobs:
           git init -q --object-format=sha256 .
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
-          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_REF"
+          # Fetch the exact commit this run is for, not the ref: a PR's merge ref
+          # moves when the base or head changes, and both jobs (whose outputs are
+          # compared) must build the same commit.
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_SHA"
           git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git log -1 --format='checked out %H %s'
 
       - name: Install the pinned Rust toolchain (rust-toolchain.toml), MinGW-w64 and the USN sample tools
@@ -53,17 +59,20 @@ jobs:
         run: cargo test --locked --release
 
       - name: Fetch pinned public samples (verified by SHA-256)
-        run: bash scripts/fetch-samples.sh .samples
+        run: |
+          bash scripts/fetch-samples.sh .samples
+          bash scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
 
       - name: Fetch pinned public USN journal samples and build their evidence tree (verified by SHA-256)
         run: |
           bash scripts/fetch-samples.sh .usn-samples/fetched tests/fixtures/usn-samples.lock
           FSNTFSINFO_OUT="$RUNNER_TEMP/fsntfsinfo-plaso.txt" bash scripts/prepare-usn-samples.sh .usn-samples/fetched .usn-samples/tree
 
-      - name: Sample tests (EVTX mixed tree, determinism, write failure; USN sample journals and damage)
+      - name: Sample tests (EVTX mixed tree, determinism, write failure; USN sample journals and damage; registry Windows-recovered hive, mixed tree, determinism)
         env:
           WLP_SAMPLES: ${{ github.workspace }}/.samples
           WLP_USN_SAMPLES: ${{ github.workspace }}/.usn-samples/tree
+          WLP_REGISTRY_SAMPLES: ${{ github.workspace }}/.samples-registry
         run: cargo test --locked --release -- --include-ignored
 
       - name: Build release binary
@@ -143,6 +152,29 @@ jobs:
           python3 -I tools/peak_rss.py 64 -- ./target/release/wlp timeline "$RUNNER_TEMP/usnbig" --out "$RUNNER_TEMP/out-usnbig" --sort-memory-mb 8
           wc -l "$RUNNER_TEMP/out-usnbig/timeline.jsonl"
 
+      - name: Run wlp on every registry sample (expect exit 3) and check the output independently
+        run: |
+          set +e
+          ./target/release/wlp timeline .samples-registry/input --out "$RUNNER_TEMP/out-reg-linux" --evidence-instance registry-samples
+          rc=$?
+          set -e
+          echo "wlp exit status: $rc"
+          test "$rc" -eq 3
+          cat "$RUNNER_TEMP/out-reg-linux/report.md"
+          python3 -I tools/verify_output.py "$RUNNER_TEMP/out-reg-linux" .samples-registry/input
+
+      - name: Compare with yarp key by key, Windows-recovered hives and published time-zone values
+        run: |
+          python3 -m venv "$RUNNER_TEMP/yarp-venv"
+          "$RUNNER_TEMP/yarp-venv/bin/python" -m pip install -q "$YARP"
+          "$RUNNER_TEMP/yarp-venv/bin/python" -I tools/registry-eval/yarp_check.py .samples-registry "$RUNNER_TEMP/out-reg-linux" tests/fixtures/registry-expected-differences.json
+
+      - name: Bounded memory, registry (4 copies of the 36 MiB SOFTWARE sample, 4 workers, 8 MiB sort budget)
+        run: |
+          mkdir -p "$RUNNER_TEMP/bigreg"
+          for i in 1 2 3 4; do cp .samples-registry/input/regipy/single/SOFTWARE "$RUNNER_TEMP/bigreg/SOFTWARE-$i"; done
+          python3 -I tools/peak_rss.py 400 -- ./target/release/wlp timeline "$RUNNER_TEMP/bigreg" --out "$RUNNER_TEMP/out-bigreg" --workers 4 --sort-memory-mb 8
+
       - name: Bounded memory (3 copies of the 186k-record sample, 8 MiB sort budget)
         run: |
           mkdir -p "$RUNNER_TEMP/big/a" "$RUNNER_TEMP/big/b" "$RUNNER_TEMP/big/c"
@@ -177,6 +209,16 @@ jobs:
             ${{ runner.temp }}/out-linux/errors.jsonl
             ${{ runner.temp }}/out-linux/report.md
             ${{ runner.temp }}/out-linux/manifest.json
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-registry-outputs
+          path: |
+            ${{ runner.temp }}/out-reg-linux/timeline.jsonl
+            ${{ runner.temp }}/out-reg-linux/errors.jsonl
+            ${{ runner.temp }}/out-reg-linux/report.md
+            ${{ runner.temp }}/out-reg-linux/manifest.json
           retention-days: 7
 
       - uses: actions/upload-artifact@v4
@@ -220,8 +262,12 @@ jobs:
           git init -q --object-format=sha256 .
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
-          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_REF"
+          # Fetch the exact commit this run is for, not the ref: a PR's merge ref
+          # moves when the base or head changes, and both jobs (whose outputs are
+          # compared) must build the same commit.
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_SHA"
           git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git log -1 --format='checked out %H %s'
 
       - name: Install the pinned Rust toolchain (rust-toolchain.toml)
@@ -233,7 +279,9 @@ jobs:
         run: cargo test --locked --release
 
       - name: Fetch pinned public samples (verified by SHA-256)
-        run: bash scripts/fetch-samples.sh .samples
+        run: |
+          bash scripts/fetch-samples.sh .samples
+          bash scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
 
       - uses: actions/download-artifact@v4
         with:
@@ -247,6 +295,7 @@ jobs:
         run: |
           export WLP_SAMPLES="$(cygpath -w "$PWD/.samples")"
           export WLP_USN_SAMPLES="$(cygpath -w "$PWD/.usn-samples/tree")"
+          export WLP_REGISTRY_SAMPLES="$(cygpath -w "$PWD/.samples-registry")"
           cargo test --locked --release -- --include-ignored
 
       - name: Build release binary (MSVC, static CRT)
@@ -268,6 +317,16 @@ jobs:
       - name: Independent output check (Windows)
         run: python -I tools/verify_output.py "$RUNNER_TEMP/out-win" .samples
 
+      - name: Smoke run of wlp.exe on every registry sample (expect exit 3) and output check
+        run: |
+          set +e
+          ./target/release/wlp.exe timeline .samples-registry/input --out "$RUNNER_TEMP/out-reg-win" --evidence-instance registry-samples
+          rc=$?
+          set -e
+          echo "wlp.exe exit status: $rc"
+          test "$rc" -eq 3
+          python -I tools/verify_output.py "$RUNNER_TEMP/out-reg-win" .samples-registry/input
+
       - name: Compare with Windows' own rendering (Windows)
         run: python -I tools/decoder-eval/windows_check.py "$RUNNER_TEMP/out-win" .samples tests/fixtures/windows-rendering-expected.json
 
@@ -278,6 +337,14 @@ jobs:
 
       - name: Windows output equals Linux output (run metadata excluded)
         run: python -I tools/compare_runs.py linux-outputs "$RUNNER_TEMP/out-win"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-registry-outputs
+          path: linux-registry-outputs
+
+      - name: Windows registry output equals Linux registry output (run metadata excluded)
+        run: python -I tools/compare_runs.py linux-registry-outputs "$RUNNER_TEMP/out-reg-win"
 
       - uses: actions/download-artifact@v4
         with:
@@ -294,6 +361,24 @@ jobs:
           echo "wlp-gnu.exe exit status: $rc"
           test "$rc" -eq 3
           python -I tools/compare_runs.py "$RUNNER_TEMP/out-win" "$RUNNER_TEMP/out-gnu"
+          set +e
+          ./winbin/wlp-gnu.exe timeline .samples-registry/input --out "$RUNNER_TEMP/out-reg-gnu" --evidence-instance registry-samples
+          rc=$?
+          set -e
+          echo "wlp-gnu.exe exit status (registry): $rc"
+          test "$rc" -eq 3
+          python -I tools/compare_runs.py "$RUNNER_TEMP/out-reg-win" "$RUNNER_TEMP/out-reg-gnu"
+
+      - name: Refuses the live registry hive directory without reading it
+        run: |
+          out="$RUNNER_TEMP/out-live-reg"
+          set +e
+          ./target/release/wlp.exe timeline 'C:\Windows\System32\config' --out "$out"
+          rc=$?
+          set -e
+          echo "wlp.exe exit status: $rc"
+          test "$rc" -eq 64
+          test ! -e "$out"
 
       - uses: actions/download-artifact@v4
         with:

@@ -19,6 +19,8 @@ pub struct ReportInput<'a> {
     pub error_codes: &'a BTreeMap<(String, String), u64>,
     pub problems: &'a [String],
     pub run_level_errors: &'a [DiscoverError],
+    /// Artifact-specific sections (Markdown), placed before "Outputs".
+    pub extra_sections: &'a [String],
 }
 
 fn md(s: &str) -> String {
@@ -43,6 +45,12 @@ pub fn render(r: &ReportInput) -> String {
         crate::usn_source::DECODER,
         crate::usn_source::DECODER_SOURCE,
         crate::usn_source::PATH_RESOLVER
+    );
+    let _ = writeln!(
+        o,
+        "- Registry decoder: {} (`{}`)",
+        crate::registry::DECODER,
+        crate::registry::DECODER_SOURCE
     );
     let _ = writeln!(
         o,
@@ -199,6 +207,10 @@ pub fn render(r: &ReportInput) -> String {
         let _ = writeln!(o);
     }
 
+    for sec in r.extra_sections {
+        o.push_str(sec);
+    }
+
     let _ = writeln!(o, "## Outputs\n");
     let _ = writeln!(o, "| File | Lines | SHA-256 |");
     let _ = writeln!(o, "|---|---:|---|");
@@ -222,8 +234,9 @@ pub fn render(r: &ReportInput) -> String {
     }
 
     let _ = writeln!(o, "## Scope and limits of this release\n");
-    let _ = writeln!(o, "- Windows XML Event Logs (EVTX), collected `$MFT` files and USN change journals (`$J`, recognised by name) are decoded. Every other file is listed as `unsupported`; nothing in it is in the timeline. `$MFTMirr` is listed as `unsupported` so its records are not duplicated.");
-    let _ = writeln!(o, "- Times are UTC as recorded in the logs. No time zone of the analysis host or of the evidence is applied.");
+    let _ = writeln!(o, "- Windows XML Event Logs (EVTX), collected `$MFT` files, USN change journals (`$J`, recognised by name) and registry hives with their transaction logs (one `key_last_write` event per key) are decoded. Every other file is listed as `unsupported`; nothing in it is in the timeline. `$MFTMirr` is listed as `unsupported` so its records are not duplicated.");
+    let _ = writeln!(o, "- Times are UTC as recorded in the artifacts. No time zone of the analysis host or of the evidence is applied; the evidence's own time-zone settings are only reported (see above).");
+    let _ = writeln!(o, "- Registry: transaction logs are replayed in memory only (inputs are never modified). Old-format logs (Windows XP to 8.0) are not replayed. Deleted keys and values are not recovered. Security descriptors and class names are not output.");
     let _ = writeln!(o, "- `time` is the event's `System/TimeCreated/@SystemTime`; `written_time` is the record header's FILETIME. Events whose `time` is missing or invalid are placed after all timed events and keep `status` `missing` or `invalid`.");
     let _ = writeln!(o, "- `$MFT`: one event per distinct time of each `$STANDARD_INFORMATION` and `$FILE_NAME` attribute of every `FILE` record, in use or not, with MACB flags. A zero FILETIME, one above the signed 64-bit range or one past year 9999 has `status` `invalid` and its raw value, never a date. Paths are rebuilt from the `$MFT` alone; one that cannot reach the root says why in `path_status`. `$ATTRIBUTE_LIST` data that is non-resident, `$DATA` runs, `$I30` index entries and `$LogFile` are not read.");
     let _ = writeln!(o, "- USN events: `time` is the record's FILETIME. V4 (range tracking) records have no time and keep `status` `missing`. USN records are read from the 8-byte boundaries of the file as collected; a `$J` whose collector shifted it off that alignment is not supported. Records in unallocated space or slack are not carved. Paths come from the `$MFT` collected with the journal and show where each parent directory was when that `$MFT` was collected.");

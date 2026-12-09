@@ -7,9 +7,12 @@ disks or shadow copies. It is one `wlp.exe` file: no installation, admin rights,
 WSL.
 
 This release decodes Windows event logs (`.evtx`), collected `$MFT` files
-([docs/mft.md](docs/mft.md)) and NTFS USN change journals (`$Extend\$UsnJrnl:$J`, collected as a
-file). A journal's records get full paths from the `$MFT` collected with it. Other artifacts are
-discovered and reported as `unsupported`.
+([docs/mft.md](docs/mft.md)), NTFS USN change journals (`$Extend\$UsnJrnl:$J`, collected as a
+file; a journal's records get full paths from the `$MFT` collected with it), and registry hives
+(`regf` files such as SYSTEM, SOFTWARE, NTUSER.DAT) with their `.LOG1`/`.LOG2` transaction logs,
+which are replayed in memory only ([docs/registry.md](docs/registry.md)). It records the time zone
+that the collected SYSTEM hive was set to, without ever applying it or the analysis host's zone.
+Other artifacts are discovered and reported as `unsupported`.
 
 ## Usage
 
@@ -53,7 +56,10 @@ All four files are written to a temporary name, flushed to disk and then renamed
 - **`report.md`**: coverage by disposition, every file with its counts and time range, every
   error, and the scope and limits of the run.
 - **`manifest.json`**: tool and decoder versions, totals, and every input file with its source ID,
-  size, SHA-256, disposition, counts and first and last event times. Everything that changes from
+  size, SHA-256, disposition, counts and first and last event times (for registry files also the
+  base block, dirty state and log replay). `time_zone` holds the evidence instance's time-zone
+  settings derived from collected SYSTEM hives (`derived`, `conflicting`, `incomplete` or
+  `not_found`), with the hive, control set and raw values each came from. Everything that changes from
   one run to another (start and finish time, worker count, arguments, working directory, host)
   is under the `run` key; the rest is identical across runs, machines, working directories and
   worker counts.
@@ -67,7 +73,8 @@ machines and changes when the content does. EVTX events carry `locator.chunk_num
 `locator.file_offset` (the byte offset of the record in the file) and `locator.record_number`;
 `$MFT` events carry `locator.file_offset`, `locator.mft_entry` and `locator.mft_sequence` (the
 file's base record reference). USN events carry `locator.file_offset` and `locator.usn` (the
-record's USN). Errors carry whatever part of that is known.
+record's USN). Registry events carry `locator.file_offset` and `cell_offset` of the key and
+`image` (`primary`, or `recovered` after log replay). Errors carry whatever part of that is known.
 
 ### Times
 
@@ -87,10 +94,10 @@ host's time zone is never used.
 | Disposition | Meaning |
 |---|---|
 | `parsed_with_events` | Decoded without errors, events written. |
-| `parsed_no_events` | Decoded without errors, no records in it (for `$MFT`: no `$SI` or `$FN` attribute). |
+| `parsed_no_events` | Decoded without errors, no records in it (for `$MFT`: no `$SI` or `$FN` attribute; registry transaction logs add no events of their own). |
 | `partial` | Decoded, events written, but some chunks or records could not be read (see errors). |
-| `failed` | Recognised as EVTX, `$MFT` or a USN journal, but nothing could be decoded. |
-| `unsupported` | Not an artifact type this version decodes. |
+| `failed` | Recognised as EVTX, `$MFT`, a USN journal or a registry file, but nothing could be decoded (for a registry transaction log: its base block is invalid). |
+| `unsupported` | Not an artifact type this version decodes, or an old-format (Windows XP to 8.0) or orphan registry transaction log. |
 | `excluded` | Symbolic link or special file; not read. |
 | `not_run` | Not processed because the run stopped early. |
 
@@ -161,6 +168,8 @@ WLP_SAMPLES=.samples cargo test -- --include-ignored
 scripts/fetch-samples.sh .usn-samples/fetched tests/fixtures/usn-samples.lock
 scripts/prepare-usn-samples.sh .usn-samples/fetched .usn-samples/tree   # needs qemu-img and icat
 WLP_USN_SAMPLES=.usn-samples/tree cargo test --test usn_samples -- --include-ignored
+scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
+WLP_SAMPLES=.samples WLP_REGISTRY_SAMPLES=.samples-registry cargo test --test registry_samples -- --include-ignored
 ```
 
 `.github/workflows/ci.yml` runs these on Linux and natively on Windows, plus the comparisons in
@@ -171,5 +180,6 @@ WLP_USN_SAMPLES=.usn-samples/tree cargo test --test usn_samples -- --include-ign
 - [docs/decoder-evaluation.md](docs/decoder-evaluation.md): why the EVTX decoder is the Rust `evtx` crate.
 - [docs/mft.md](docs/mft.md): `$MFT` input: detection, events, times, paths, damage handling, memory.
 - [docs/usn-decoder-evaluation.md](docs/usn-decoder-evaluation.md): why the USN decoder is `sootmark-usn`.
+- [docs/registry.md](docs/registry.md): registry hives, log replay, the evidence time zone, and their verification.
 - [docs/samples.md](docs/samples.md): sample provenance, hashes and redistribution terms.
 - [docs/verification.md](docs/verification.md): what was checked, how, the results, and what is not verified.

@@ -95,3 +95,4 @@ pub fn comparable_outputs(out: &Path) -> BTreeMap<String, Vec<u8>> {
     }
     m
 }
+pub mod hive;
