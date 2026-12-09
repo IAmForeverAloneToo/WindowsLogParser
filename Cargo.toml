@@ -1,0 +1,27 @@
+[package]
+name = "wlp"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Windows Log Parser: offline forensic timeline from collected Windows artifacts"
+publish = false
+
+[[bin]]
+name = "wlp"
+path = "src/main.rs"
+
+[dependencies]
+# EVTX decoder, pinned to an exact upstream commit (see docs/decoder-evaluation.md).
+# default-features = false drops evtx_dump, its CLI dependencies and rayon.
+evtx = { git = "https://github.com/omerbenamram/evtx", rev = "b8f839c0e655d7b8235c846ca2e442c48e346abe", default-features = false }
+jiff = "0.2"
+quick-xml = "0.38"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"

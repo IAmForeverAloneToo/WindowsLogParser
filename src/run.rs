@@ -1,0 +1,854 @@
+//! `wlp timeline`: discover, decode in parallel, sort, write, read back and
+//! reconcile, then write the report and (last) the manifest.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::discover::{self, Discovered, Kind};
+use crate::evtx_source::{self, FileStats, Sink};
+use crate::model::*;
+use crate::output::{self, OutFile, Written};
+use crate::report;
+use crate::sorter::{self, SpillSorter};
+use crate::timefmt::{format_ticks, TimeStatus};
+
+pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const DECODER: &str = "evtx 0.16.1";
+pub const DECODER_SOURCE: &str =
+    "git+https://github.com/omerbenamram/evtx?rev=b8f839c0e655d7b8235c846ca2e442c48e346abe";
+
+pub const EXIT_OK: i32 = 0;
+pub const EXIT_FATAL: i32 = 2;
+pub const EXIT_INPUT_PROBLEMS: i32 = 3;
+pub const EXIT_USAGE: i32 = 64;
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub input: PathBuf,
+    pub out: PathBuf,
+    pub workers: usize,
+    pub evidence_instance: Option<String>,
+    pub sort_memory_bytes: usize,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Disposition {
+    ParsedWithEvents,
+    ParsedNoEvents,
+    Partial,
+    Failed,
+    Unsupported,
+    Excluded,
+    NotRun,
+}
+
+impl Disposition {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Disposition::ParsedWithEvents => "parsed_with_events",
+            Disposition::ParsedNoEvents => "parsed_no_events",
+            Disposition::Partial => "partial",
+            Disposition::Failed => "failed",
+            Disposition::Unsupported => "unsupported",
+            Disposition::Excluded => "excluded",
+            Disposition::NotRun => "not_run",
+        }
+    }
+    pub const ALL: [Disposition; 7] = [
+        Disposition::ParsedWithEvents,
+        Disposition::ParsedNoEvents,
+        Disposition::Partial,
+        Disposition::Failed,
+        Disposition::Unsupported,
+        Disposition::Excluded,
+        Disposition::NotRun,
+    ];
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FileEntry {
+    pub source_id: String,
+    pub relative_path: String,
+    pub evidence_instance: String,
+    pub size: Option<u64>,
+    pub sha256: Option<String>,
+    pub artifact: Option<&'static str>,
+    pub disposition: Disposition,
+    pub reason: String,
+    pub events: u64,
+    pub errors: u64,
+    pub warnings: u64,
+    pub first_event_time: Option<String>,
+    pub last_event_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evtx: Option<FileStats>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub path_not_unicode: bool,
+}
+
+/// Per-worker sink: two spill sorters plus per-file counters kept by the sink
+/// itself, so counts stay right even if the decoder panics mid-file.
+struct WorkerSink {
+    events: SpillSorter,
+    errors: SpillSorter,
+    n_events: u64,
+    n_errors: u64,
+    n_warnings: u64,
+}
+
+impl Sink for WorkerSink {
+    fn event(&mut self, key: Vec<u8>, line: Vec<u8>) -> io::Result<()> {
+        self.n_events += 1;
+        self.events.push(key, line)
+    }
+    fn error(&mut self, severity: Severity, key: Vec<u8>, line: Vec<u8>) -> io::Result<()> {
+        match severity {
+            Severity::Error => self.n_errors += 1,
+            Severity::Warning => self.n_warnings += 1,
+        }
+        self.errors.push(key, line)
+    }
+}
+
+impl WorkerSink {
+    fn reset(&mut self) {
+        self.n_events = 0;
+        self.n_errors = 0;
+        self.n_warnings = 0;
+    }
+}
+
+fn fatal(msg: impl std::fmt::Display) -> i32 {
+    eprintln!("wlp: FAILED: {msg}");
+    eprintln!("wlp: the output directory is incomplete and must not be used as a result");
+    EXIT_FATAL
+}
+
+/// Entry point for `wlp timeline`. Returns the process exit code.
+pub fn timeline(opts: &Options) -> i32 {
+    let started = jiff::Timestamp::now();
+    // ---- locations ----
+    let input = match opts.input.canonicalize() {
+        Ok(p) if p.is_dir() => p,
+        Ok(p) => {
+            eprintln!("wlp: input {} is not a directory", p.display());
+            return EXIT_USAGE;
+        }
+        Err(e) => {
+            eprintln!("wlp: cannot open input {}: {e}", opts.input.display());
+            return EXIT_USAGE;
+        }
+    };
+    if let Some(why) = crate::guard::live_source_reason(&input) {
+        eprintln!("wlp: refusing input {}: {why}", input.display());
+        return EXIT_USAGE;
+    }
+    let out = match crate::guard::canonical_future(&opts.out) {
+        Ok(p) => p,
+        Err(e) => return fatal(format!("cannot resolve output {}: {e}", opts.out.display())),
+    };
+    if let Some(why) = crate::guard::overlap_reason(&input, &out) {
+        eprintln!("wlp: refusing: {why}");
+        return EXIT_USAGE;
+    }
+    if out.exists() {
+        match fs::read_dir(&out) {
+            Ok(mut rd) => {
+                if rd.next().is_some() {
+                    eprintln!("wlp: output directory {} is not empty; WLP never overwrites earlier results", out.display());
+                    return EXIT_USAGE;
+                }
+            }
+            Err(e) => {
+                return fatal(format!(
+                    "output {} is not a usable directory: {e}",
+                    out.display()
+                ))
+            }
+        }
+    } else if let Err(e) = fs::create_dir_all(&out) {
+        return fatal(format!(
+            "cannot create output directory {}: {e}",
+            out.display()
+        ));
+    }
+    let work = out.join(".wlp-work");
+    if let Err(e) = fs::create_dir(&work) {
+        return fatal(format!(
+            "cannot create work directory {}: {e}",
+            work.display()
+        ));
+    }
+    let evidence_instance = opts.evidence_instance.clone().unwrap_or_else(|| {
+        input
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "input".into())
+    });
+
+    match run_inner(opts, &input, &out, &work, &evidence_instance, started) {
+        Ok(code) => code,
+        Err(e) => {
+            // best effort: leave a manifest that says the run failed
+            let _ = write_failed_manifest(&out, &evidence_instance, &e, started, opts);
+            fatal(e)
+        }
+    }
+}
+
+fn write_failed_manifest(
+    out: &Path,
+    ev: &str,
+    err: &str,
+    started: jiff::Timestamp,
+    opts: &Options,
+) -> io::Result<()> {
+    let _ = fs::remove_file(out.join("manifest.json.partial"));
+    let v = serde_json::json!({
+        "wlp_schema": "wlp.manifest/1",
+        "status": "failed",
+        "failure": err,
+        "evidence_instance": ev,
+        "tool": {"name": "wlp", "version": TOOL_VERSION, "decoder": DECODER, "decoder_source": DECODER_SOURCE},
+        "run": run_meta(started, opts),
+    });
+    let mut f = OutFile::create(out, "manifest.json")?;
+    f.write_all(&serde_json::to_vec_pretty(&v).map_err(io::Error::other)?)?;
+    f.write_all(b"\n")?;
+    f.finish().map(|_| ())
+}
+
+fn run_meta(started: jiff::Timestamp, opts: &Options) -> Value {
+    serde_json::json!({
+        "note": "run metadata; differs between runs and is excluded from output comparisons",
+        "started_utc": format!("{started:.7}"),
+        "finished_utc": format!("{:.7}", jiff::Timestamp::now()),
+        "workers": opts.workers,
+        "sort_memory_bytes": opts.sort_memory_bytes,
+        "input_argument": opts.input.to_string_lossy(),
+        "output_argument": opts.out.to_string_lossy(),
+        "working_directory": std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        "host_os": std::env::consts::OS,
+        "host_arch": std::env::consts::ARCH,
+    })
+}
+
+struct Job<'a> {
+    d: &'a Discovered,
+}
+
+struct JobResult {
+    entry: FileEntry,
+    input_changed: bool,
+}
+
+fn run_inner(
+    opts: &Options,
+    input: &Path,
+    out: &Path,
+    work: &Path,
+    ev: &str,
+    started: jiff::Timestamp,
+) -> Result<i32, String> {
+    let (found, walk_errors) = discover::walk(input);
+    let jobs: Vec<Job> = found.iter().map(|d| Job { d }).collect();
+    let workers = opts.workers.max(1).min(jobs.len().max(1));
+    let per_worker = (opts.sort_memory_bytes / (2 * workers)).max(64 * 1024);
+
+    let next = AtomicUsize::new(0);
+    let abort = AtomicBool::new(false);
+    let results: Mutex<Vec<Option<JobResult>>> =
+        Mutex::new((0..jobs.len()).map(|_| None).collect());
+    let fatal_err: Mutex<Option<String>> = Mutex::new(None);
+    let mut runs_events = Vec::new();
+    let mut runs_errors = Vec::new();
+
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for w in 0..workers {
+            let (next, abort, results, fatal_err, jobs) =
+                (&next, &abort, &results, &fatal_err, &jobs);
+            handles.push(
+                scope.spawn(move || -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+                    let mut sink = WorkerSink {
+                        events: SpillSorter::new(work, &format!("w{w}-ev"), per_worker),
+                        errors: SpillSorter::new(work, &format!("w{w}-er"), per_worker),
+                        n_events: 0,
+                        n_errors: 0,
+                        n_warnings: 0,
+                    };
+                    loop {
+                        if abort.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let i = next.fetch_add(1, Ordering::SeqCst);
+                        if i >= jobs.len() {
+                            break;
+                        }
+                        match process_one(jobs[i].d, ev, &mut sink) {
+                            Ok(r) => results.lock().unwrap()[i] = Some(r),
+                            Err(e) => {
+                                abort.store(true, Ordering::SeqCst);
+                                fatal_err
+                                    .lock()
+                                    .unwrap()
+                                    .get_or_insert(format!("writing intermediate data: {e}"));
+                                break;
+                            }
+                        }
+                    }
+                    let ev_runs = sink.events.finish().map_err(|e| e.to_string())?;
+                    let er_runs = sink.errors.finish().map_err(|e| e.to_string())?;
+                    Ok((ev_runs, er_runs))
+                }),
+            );
+        }
+        for h in handles {
+            match h.join() {
+                Ok(Ok((a, b))) => {
+                    runs_events.extend(a);
+                    runs_errors.extend(b);
+                }
+                Ok(Err(e)) => {
+                    fatal_err
+                        .lock()
+                        .unwrap()
+                        .get_or_insert(format!("writing intermediate data: {e}"));
+                }
+                Err(_) => {
+                    fatal_err
+                        .lock()
+                        .unwrap()
+                        .get_or_insert("a worker thread panicked".into());
+                }
+            }
+        }
+    });
+    if let Some(e) = fatal_err.into_inner().unwrap() {
+        return Err(e);
+    }
+
+    // ---- per-file entries (in discovery order, which is sorted by path) ----
+    let results = results.into_inner().unwrap();
+    let mut files: Vec<FileEntry> = Vec::with_capacity(jobs.len());
+    let mut input_changed = Vec::new();
+    for (i, r) in results.into_iter().enumerate() {
+        match r {
+            Some(r) => {
+                if r.input_changed {
+                    input_changed.push(r.entry.relative_path.clone());
+                }
+                files.push(r.entry);
+            }
+            None => {
+                let d = jobs[i].d;
+                files.push(FileEntry {
+                    source_id: discover::source_id(&d.rel, "not-run"),
+                    relative_path: d.rel.clone(),
+                    evidence_instance: ev.to_string(),
+                    size: d.size,
+                    sha256: None,
+                    artifact: None,
+                    disposition: Disposition::NotRun,
+                    reason: "run stopped before this file was processed".into(),
+                    events: 0,
+                    errors: 0,
+                    warnings: 0,
+                    first_event_time: None,
+                    last_event_time: None,
+                    evtx: None,
+                    path_not_unicode: d.lossy_name,
+                });
+            }
+        }
+    }
+
+    // ---- run-level errors (discovery) go through their own sorter ----
+    let mut top = SpillSorter::new(work, "top-er", 1 << 20);
+    let mut run_level_errors = 0u64;
+    for de in &walk_errors {
+        let loc = Locator::default();
+        let line = ErrorLine {
+            wlp_schema: ERROR_SCHEMA,
+            severity: Severity::Error,
+            stage: "discover",
+            code: "discover.unreadable",
+            message: format!(
+                "{}: {}",
+                if de.rel.is_empty() { "." } else { &de.rel },
+                de.message
+            ),
+            source: None,
+            locator: loc,
+        };
+        let key = error_sort_key(None, &loc, line.code, &line.message);
+        top.push(key, serde_json::to_vec(&line).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        run_level_errors += 1;
+    }
+    runs_errors.extend(top.finish().map_err(|e| e.to_string())?);
+
+    // ---- write timeline.jsonl and errors.jsonl ----
+    let mut tl =
+        OutFile::create(out, "timeline.jsonl").map_err(|e| format!("timeline.jsonl: {e}"))?;
+    sorter::merge_runs(work, "m-ev", runs_events, &mut |l| tl.line(l))
+        .map_err(|e| format!("timeline.jsonl: {e}"))?;
+    let tl_w = tl.finish().map_err(|e| format!("timeline.jsonl: {e}"))?;
+    let mut er = OutFile::create(out, "errors.jsonl").map_err(|e| format!("errors.jsonl: {e}"))?;
+    sorter::merge_runs(work, "m-er", runs_errors, &mut |l| er.line(l))
+        .map_err(|e| format!("errors.jsonl: {e}"))?;
+    let er_w = er.finish().map_err(|e| format!("errors.jsonl: {e}"))?;
+    fs::remove_dir(work).map_err(|e| format!("removing work directory: {e}"))?;
+
+    // ---- independent read-back and reconciliation ----
+    let verification = reconcile(out, &files, &tl_w, &er_w, run_level_errors);
+    let mut problems = verification.problems.clone();
+    for p in &input_changed {
+        problems.push(format!("input file changed while WLP was reading it: {p}"));
+    }
+
+    let status = if problems.is_empty() {
+        "complete"
+    } else {
+        "failed"
+    };
+    let mut by_disp: BTreeMap<&'static str, u64> =
+        Disposition::ALL.iter().map(|d| (d.as_str(), 0)).collect();
+    for f in &files {
+        *by_disp.get_mut(f.disposition.as_str()).unwrap() += 1;
+    }
+    let totals = serde_json::json!({
+        "files_discovered": files.len(),
+        "by_disposition": by_disp,
+        "events": tl_w.lines,
+        "error_lines": verification.error_lines,
+        "warning_lines": verification.warning_lines,
+        "run_level_errors": run_level_errors,
+    });
+
+    // ---- report.md, then manifest.json last ----
+    let report_text = report::render(&report::ReportInput {
+        evidence_instance: ev,
+        tool_version: TOOL_VERSION,
+        decoder: DECODER,
+        decoder_source: DECODER_SOURCE,
+        files: &files,
+        timeline: &tl_w,
+        errors: &er_w,
+        error_codes: &verification.codes,
+        problems: &problems,
+        run_level_errors: &walk_errors,
+    });
+    let mut rp = OutFile::create(out, "report.md").map_err(|e| format!("report.md: {e}"))?;
+    rp.write_all(report_text.as_bytes())
+        .map_err(|e| format!("report.md: {e}"))?;
+    let rp_w = rp.finish().map_err(|e| format!("report.md: {e}"))?;
+
+    let manifest = serde_json::json!({
+        "wlp_schema": "wlp.manifest/1",
+        "status": status,
+        "tool": {"name": "wlp", "version": TOOL_VERSION, "decoder": DECODER, "decoder_source": DECODER_SOURCE},
+        "evidence_instance": ev,
+        "artifact_types_decoded": ["evtx"],
+        "totals": totals,
+        "files": files,
+        "outputs": {
+            "timeline.jsonl": tl_w,
+            "errors.jsonl": er_w,
+            "report.md": rp_w,
+        },
+        "verification": {
+            "readback": if verification.problems.is_empty() { "passed" } else { "failed" },
+            "inputs_unchanged": input_changed.is_empty(),
+            "problems": problems,
+        },
+        "run": run_meta(started, opts),
+    });
+    let mut mf =
+        OutFile::create(out, "manifest.json").map_err(|e| format!("manifest.json: {e}"))?;
+    mf.write_all(&serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?)
+        .and_then(|_| mf.write_all(b"\n"))
+        .map_err(|e| format!("manifest.json: {e}"))?;
+    mf.finish().map_err(|e| format!("manifest.json: {e}"))?;
+
+    if !problems.is_empty() {
+        for p in &problems {
+            eprintln!("wlp: verification: {p}");
+        }
+        return Ok(fatal(
+            "output verification failed (see manifest.json verification.problems)",
+        ));
+    }
+    let bad = files
+        .iter()
+        .filter(|f| matches!(f.disposition, Disposition::Failed | Disposition::Partial))
+        .count();
+    eprintln!(
+        "wlp: complete: {} file(s), {} event(s), {} error line(s), {} warning line(s); {} file(s) failed or partial",
+        files.len(),
+        tl_w.lines,
+        verification.error_lines,
+        verification.warning_lines,
+        bad
+    );
+    Ok(if bad > 0 || run_level_errors > 0 {
+        EXIT_INPUT_PROBLEMS
+    } else {
+        EXIT_OK
+    })
+}
+
+fn process_one(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<JobResult> {
+    sink.reset();
+    let base =
+        |source_id: String, disposition, reason: String, sha: Option<String>, artifact| FileEntry {
+            source_id,
+            relative_path: d.rel.clone(),
+            evidence_instance: ev.to_string(),
+            size: d.size,
+            sha256: sha,
+            artifact,
+            disposition,
+            reason,
+            events: 0,
+            errors: 0,
+            warnings: 0,
+            first_event_time: None,
+            last_event_time: None,
+            evtx: None,
+            path_not_unicode: d.lossy_name,
+        };
+    match d.kind {
+        Kind::Symlink => {
+            return Ok(JobResult {
+                entry: base(
+                    discover::source_id(&d.rel, "symlink"),
+                    Disposition::Excluded,
+                    "symbolic link; not followed".into(),
+                    None,
+                    None,
+                ),
+                input_changed: false,
+            })
+        }
+        Kind::Other => {
+            return Ok(JobResult {
+                entry: base(
+                    discover::source_id(&d.rel, "special"),
+                    Disposition::Excluded,
+                    "not a regular file".into(),
+                    None,
+                    None,
+                ),
+                input_changed: false,
+            })
+        }
+        Kind::File => {}
+    }
+    let sha_before = match discover::sha256_file(&d.abs) {
+        Ok(h) => h,
+        Err(e) => {
+            let src = SourceRef {
+                source_id: discover::source_id(&d.rel, "unreadable"),
+                relative_path: d.rel.clone(),
+                evidence_instance: ev.to_string(),
+                artifact: "unknown",
+            };
+            let mut ctx = evtx_source::Ctx {
+                src: &src,
+                sink,
+                stats: FileStats::default(),
+            };
+            ctx.emit_error(
+                Severity::Error,
+                "read",
+                "read.failed",
+                format!("cannot read file: {e}"),
+                Locator::default(),
+            )?;
+            let mut entry = base(
+                src.source_id.clone(),
+                Disposition::Failed,
+                format!("cannot read file: {e}"),
+                None,
+                None,
+            );
+            entry.errors = 1;
+            return Ok(JobResult {
+                entry,
+                input_changed: false,
+            });
+        }
+    };
+    let source_id = discover::source_id(&d.rel, &sha_before);
+    let is_evtx =
+        discover::has_evtx_magic(&d.abs).unwrap_or(false) || discover::has_evtx_extension(&d.rel);
+    if !is_evtx {
+        let changed = discover::sha256_file(&d.abs)
+            .map(|h| h != sha_before)
+            .unwrap_or(true);
+        return Ok(JobResult {
+            entry: base(
+                source_id,
+                Disposition::Unsupported,
+                "no EVTX signature and no .evtx extension; this release decodes EVTX only".into(),
+                Some(sha_before),
+                None,
+            ),
+            input_changed: changed,
+        });
+    }
+    let src = SourceRef {
+        source_id: source_id.clone(),
+        relative_path: d.rel.clone(),
+        evidence_instance: ev.to_string(),
+        artifact: "evtx",
+    };
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        evtx_source::process(&d.abs, &src, sink)
+    }));
+    let stats = match res {
+        Ok(Ok(s)) => Some(s),
+        Ok(Err(e)) => return Err(e),
+        Err(p) => {
+            let msg = p
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "unknown panic".into());
+            let mut ctx = evtx_source::Ctx {
+                src: &src,
+                sink,
+                stats: FileStats::default(),
+            };
+            ctx.emit_error(
+                Severity::Error,
+                "decode",
+                "wlp.decoder_panic",
+                format!("decoder panicked; file abandoned at this point: {msg}"),
+                Locator::default(),
+            )?;
+            None
+        }
+    };
+    let (events, errors, warnings) = (sink.n_events, sink.n_errors, sink.n_warnings);
+    let changed = discover::sha256_file(&d.abs)
+        .map(|h| h != sha_before)
+        .unwrap_or(true);
+    let unreadable = stats.as_ref().is_some_and(|s| s.unreadable);
+    let (disposition, reason) = match (errors > 0, events > 0) {
+        (false, true) => (Disposition::ParsedWithEvents, "decoded".to_string()),
+        (false, false) => (
+            Disposition::ParsedNoEvents,
+            "decoded; the file holds no records".to_string(),
+        ),
+        (true, true) => (
+            Disposition::Partial,
+            format!("decoded with {errors} error(s); see errors.jsonl"),
+        ),
+        (true, false) if unreadable => (
+            Disposition::Failed,
+            "EVTX file header could not be read".to_string(),
+        ),
+        (true, false) => (
+            Disposition::Failed,
+            format!("no record could be decoded; {errors} error(s)"),
+        ),
+    };
+    let mut entry = base(
+        source_id,
+        disposition,
+        reason,
+        Some(sha_before),
+        Some("evtx"),
+    );
+    entry.events = events;
+    entry.errors = errors;
+    entry.warnings = warnings;
+    if let Some(s) = &stats {
+        entry.first_event_time = s.first_time.and_then(format_ticks);
+        entry.last_event_time = s.last_time.and_then(format_ticks);
+    }
+    entry.evtx = stats;
+    Ok(JobResult {
+        entry,
+        input_changed: changed,
+    })
+}
+
+pub struct Verification {
+    pub problems: Vec<String>,
+    pub error_lines: u64,
+    pub warning_lines: u64,
+    /// (code, severity) -> count
+    pub codes: BTreeMap<(String, String), u64>,
+}
+
+/// Read both exports back from disk, independently of the code that wrote
+/// them, and reconcile them with the per-file counts.
+fn reconcile(
+    out: &Path,
+    files: &[FileEntry],
+    tl: &Written,
+    er: &Written,
+    run_level_errors: u64,
+) -> Verification {
+    let mut problems = Vec::new();
+    let mut ev_count: BTreeMap<String, u64> = BTreeMap::new();
+    let mut prev_key: Option<Vec<u8>> = None;
+    let known: BTreeMap<&str, &FileEntry> =
+        files.iter().map(|f| (f.source_id.as_str(), f)).collect();
+    let r = output::read_lines(&out.join("timeline.jsonl"), |n, line| {
+        let v: Value = serde_json::from_slice(line)
+            .map_err(|e| format!("timeline.jsonl line {n}: not JSON: {e}"))?;
+        if v["wlp_schema"] != EVENT_SCHEMA {
+            return Err(format!("timeline.jsonl line {n}: wrong schema"));
+        }
+        let sid = v["source"]["source_id"]
+            .as_str()
+            .ok_or(format!("timeline.jsonl line {n}: no source_id"))?;
+        let rel = v["source"]["relative_path"]
+            .as_str()
+            .ok_or(format!("timeline.jsonl line {n}: no relative_path"))?;
+        if v["source"]["evidence_instance"].as_str().is_none() {
+            return Err(format!("timeline.jsonl line {n}: no evidence_instance"));
+        }
+        let f = known
+            .get(sid)
+            .ok_or(format!("timeline.jsonl line {n}: unknown source_id {sid}"))?;
+        if f.relative_path != rel {
+            return Err(format!(
+                "timeline.jsonl line {n}: source_id/relative_path mismatch"
+            ));
+        }
+        let off = v["locator"]["file_offset"].as_u64();
+        if off.is_none() || v["locator"]["record_number"].as_u64().is_none() {
+            return Err(format!(
+                "timeline.jsonl line {n}: incomplete record locator"
+            ));
+        }
+        let status = v["time"]["status"].as_str().unwrap_or("");
+        let tf = crate::timefmt::TimeField {
+            status: if status == "valid" {
+                TimeStatus::Valid
+            } else {
+                TimeStatus::Invalid
+            },
+            value: None,
+            filetime: v["time"]["filetime"].as_i64(),
+            raw: None,
+            reason: None,
+            field: "",
+        };
+        if status == "valid" && (tf.filetime.is_none() || v["time"]["value"].as_str().is_none()) {
+            return Err(format!("timeline.jsonl line {n}: valid time without value"));
+        }
+        let key = event_sort_key(&tf, rel, off.unwrap());
+        if let Some(p) = &prev_key {
+            if &key < p {
+                return Err(format!("timeline.jsonl line {n}: out of order"));
+            }
+        }
+        prev_key = Some(key);
+        *ev_count.entry(sid.to_string()).or_default() += 1;
+        Ok(())
+    });
+    match r {
+        Ok(w) => {
+            if w.lines != tl.lines || w.sha256 != tl.sha256 {
+                problems.push("timeline.jsonl on disk differs from what was written".into());
+            }
+        }
+        Err(e) => problems.push(e),
+    }
+
+    let mut er_count: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    let mut codes: BTreeMap<(String, String), u64> = BTreeMap::new();
+    let (mut error_lines, mut warning_lines, mut sourceless) = (0u64, 0u64, 0u64);
+    let r = output::read_lines(&out.join("errors.jsonl"), |n, line| {
+        let v: Value = serde_json::from_slice(line)
+            .map_err(|e| format!("errors.jsonl line {n}: not JSON: {e}"))?;
+        if v["wlp_schema"] != ERROR_SCHEMA {
+            return Err(format!("errors.jsonl line {n}: wrong schema"));
+        }
+        let sev = v["severity"].as_str().unwrap_or("").to_string();
+        let code = v["code"].as_str().unwrap_or("").to_string();
+        *codes.entry((code, sev.clone())).or_default() += 1;
+        match sev.as_str() {
+            "error" => error_lines += 1,
+            "warning" => warning_lines += 1,
+            _ => return Err(format!("errors.jsonl line {n}: bad severity")),
+        }
+        match v["source"]["source_id"].as_str() {
+            Some(sid) => {
+                if !known.contains_key(sid) {
+                    return Err(format!("errors.jsonl line {n}: unknown source_id {sid}"));
+                }
+                if v["source"]["relative_path"].as_str().is_none()
+                    || v["source"]["evidence_instance"].as_str().is_none()
+                {
+                    return Err(format!("errors.jsonl line {n}: incomplete source"));
+                }
+                let e = er_count.entry(sid.to_string()).or_default();
+                if sev == "error" {
+                    e.0 += 1
+                } else {
+                    e.1 += 1
+                }
+            }
+            None => sourceless += 1,
+        }
+        Ok(())
+    });
+    match r {
+        Ok(w) => {
+            if w.lines != er.lines || w.sha256 != er.sha256 {
+                problems.push("errors.jsonl on disk differs from what was written".into());
+            }
+        }
+        Err(e) => problems.push(e),
+    }
+    if sourceless != run_level_errors {
+        problems.push(format!(
+            "errors.jsonl: {sourceless} run-level error line(s), expected {run_level_errors}"
+        ));
+    }
+    for f in files {
+        let got = ev_count.get(&f.source_id).copied().unwrap_or(0);
+        if got != f.events {
+            problems.push(format!(
+                "{}: {} event line(s) in timeline.jsonl, manifest says {}",
+                f.relative_path, got, f.events
+            ));
+        }
+        let (e, w) = er_count.get(&f.source_id).copied().unwrap_or((0, 0));
+        if e != f.errors || w != f.warnings {
+            problems.push(format!(
+                "{}: {e} error / {w} warning line(s) in errors.jsonl, manifest says {} / {}",
+                f.relative_path, f.errors, f.warnings
+            ));
+        }
+    }
+    let total: u64 = files.iter().map(|f| f.events).sum();
+    if total != tl.lines {
+        problems.push(format!(
+            "timeline.jsonl has {} lines, files account for {total}",
+            tl.lines
+        ));
+    }
+    Verification {
+        problems,
+        error_lines,
+        warning_lines,
+        codes,
+    }
+}

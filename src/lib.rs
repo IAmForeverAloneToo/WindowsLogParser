@@ -1,0 +1,14 @@
+//! Windows Log Parser (WLP): builds one forensic timeline, structured errors and
+//! a coverage report from a directory of already-collected Windows artifacts.
+//! It reads copies only; see `guard` for the locations it refuses.
+
+pub mod discover;
+pub mod evtx_source;
+pub mod guard;
+pub mod model;
+pub mod output;
+pub mod render;
+pub mod report;
+pub mod run;
+pub mod sorter;
+pub mod timefmt;

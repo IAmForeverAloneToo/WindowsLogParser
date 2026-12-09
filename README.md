@@ -1,8 +1,123 @@
 # Windows Log Parser (WLP)
 
 A portable, offline Windows x64 command-line tool for incident responders. It reads a directory of
-already-collected Windows artifacts and produces one forensic timeline, structured errors, and a
-coverage report. WLP never collects evidence and never reads live host logs, hives, profiles, disks
-or shadow copies.
+already-collected Windows artifacts and produces one forensic timeline, structured errors and a
+coverage report. WLP never collects evidence and never reads live host logs, hives, profiles,
+disks or shadow copies. It is one `wlp.exe` file: no installation, admin rights, Python, Docker or
+WSL.
 
-Work in progress: the first slice (`wlp timeline` for EVTX) is developed on a feature branch.
+This first slice decodes Windows event logs (`.evtx`). Other artifacts are discovered and reported
+as `unsupported`.
+
+## Usage
+
+```
+wlp timeline <input-directory> --out <output-directory> [options]
+
+  --out <dir>                  output directory (required; must not exist yet or be empty)
+  --workers <n>                files decoded in parallel (default: CPU count, max 16)
+  --evidence-instance <label>  label stored on every event and error
+                               (default: the input directory's name)
+  --sort-memory-mb <n>         memory for sorting before spilling to disk (default 256)
+  -h, --help / -V, --version
+```
+
+WLP refuses (exit 64, nothing written) when the output directory is inside the input or the
+other way round, when the output directory is not empty, and when the input is a live system
+location: the Windows directory (`%SystemRoot%`, which holds the live logs and hives), a drive
+root, a shadow-copy or device path, or the user profile root. On Linux and macOS it refuses `/`,
+`/proc`, `/sys` and `/dev`. Symbolic links and other special files are recorded as `excluded` and
+never followed.
+
+### Exit status
+
+| Status | Meaning |
+|---:|---|
+| 0 | Complete. Every file was decoded or classified without errors. |
+| 3 | Complete, and the outputs are valid, but at least one input file failed or was only partly decoded, or a directory could not be read. See `errors.jsonl` and `report.md`. |
+| 2 | Failed. The outputs are not usable; `manifest.json` says `"status": "failed"` when it could be written. |
+| 64 | Usage error or refused location. Nothing was written. |
+
+## Outputs
+
+All four files are written to a temporary name, flushed to disk and then renamed, and
+`manifest.json` is written last. Before the manifest is written, WLP reads `timeline.jsonl` and
+`errors.jsonl` back from disk and reconciles every file's counts; a mismatch fails the run.
+
+- **`timeline.jsonl`**: one event per line (schema `wlp.timeline.event/1`), sorted by time, with
+  events whose time is missing or invalid last, then by file and record offset.
+- **`errors.jsonl`**: one problem per line (schema `wlp.error/1`), with `severity` `error` or
+  `warning`, a stable `code` such as `evtx.chunk_unreadable`, a message, and where it happened.
+- **`report.md`**: coverage by disposition, every file with its counts and time range, every
+  error, and the scope and limits of the run.
+- **`manifest.json`**: tool and decoder versions, totals, and every input file with its source ID,
+  size, SHA-256, disposition, counts and first and last event times. Everything that changes from
+  one run to another (start and finish time, worker count, arguments, working directory, host)
+  is under the `run` key; the rest is identical across runs, machines, working directories and
+  worker counts.
+
+### Identity and location of every event and error
+
+Every event and error carries `source.source_id`, `source.relative_path` (with `/` separators),
+`source.evidence_instance` and `source.artifact`. The source ID is `wlp-src-` followed by 16 hex
+digits of SHA-256 over the relative path and the file's SHA-256, so it is stable across runs and
+machines and changes when the content does. Events carry `locator.chunk_number`,
+`locator.file_offset` (the byte offset of the record in the file) and `locator.record_number`.
+Errors carry whatever part of that is known.
+
+### Times
+
+`time` comes from `System/TimeCreated/@SystemTime` and `written_time` from the record header.
+Both keep the full 100 ns FILETIME precision, as text (`2019-03-08T20:26:17.2354058Z`, always
+UTC) and as the raw FILETIME integer. `status` is `valid`, `missing` (no such field) or `invalid`
+(present but not a usable time; a zero FILETIME counts as invalid, with `reason: "unset"`), so a
+missing time is never shown as a real one. The analysis host's time zone is never used.
+
+### File dispositions
+
+| Disposition | Meaning |
+|---|---|
+| `parsed_with_events` | Decoded without errors, events written. |
+| `parsed_no_events` | Decoded without errors, no records in it. |
+| `partial` | Decoded, events written, but some chunks or records could not be read (see errors). |
+| `failed` | Recognised as EVTX but nothing could be decoded. |
+| `unsupported` | Not an artifact type this version decodes. |
+| `excluded` | Symbolic link or special file; not read. |
+| `not_run` | Not processed because the run stopped early. |
+
+### Event fields
+
+`event` holds the `System` fields (`provider`, `event_id`, `level`, `channel`, `computer`,
+`event_record_id`, ...), `payload` (every `EventData`/`UserData` value in order, as
+`{path, name, value}`, so repeated and unnamed values are kept), and `elements`, the whole event
+XML as `[path, {attributes}, text]` triples. `notes` lists anything WLP noticed about the record,
+such as a chunk checksum mismatch.
+
+## Building
+
+Rust 1.97.0 (pinned in `rust-toolchain.toml`).
+
+```
+cargo build --release                                       # host
+cargo build --release --target x86_64-pc-windows-msvc       # on Windows
+cargo build --release --target x86_64-pc-windows-gnu        # cross-build from Linux (MinGW-w64)
+```
+
+Windows builds link the C runtime statically, so `wlp.exe` imports only Windows system DLLs.
+
+## Testing
+
+```
+cargo test                                        # unit tests and synthetic CLI tests
+scripts/fetch-samples.sh .samples                 # pinned public samples, SHA-256 checked
+WLP_SAMPLES=.samples cargo test -- --include-ignored
+```
+
+`.github/workflows/ci.yml` runs these on Linux and natively on Windows, plus the comparisons in
+[docs/verification.md](docs/verification.md).
+
+## Documents
+
+- [docs/decoder-evaluation.md](docs/decoder-evaluation.md): why the EVTX decoder is the Rust `evtx` crate.
+- [docs/samples.md](docs/samples.md): sample provenance, hashes and redistribution terms.
+- [docs/verification.md](docs/verification.md): what was checked, how, the results, and what is not verified.
