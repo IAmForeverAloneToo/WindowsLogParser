@@ -241,6 +241,15 @@ fn outputs_identical_across_workers_memory_and_working_directory() {
         &s.join("omerbenamram-evtx/sysmon.evtx"),
         &inp.join("WKS04/Sysmon.evtx"),
     );
+    // collected $MFT files alongside the logs
+    copy(
+        &s.join("omerbenamram-mft/samples/MFT"),
+        &inp.join("WKS05/C/$MFT"),
+    );
+    copy(
+        &s.join("omerbenamram-mft/samples/ntfs1-gen2.MFT"),
+        &inp.join("WKS06/C/$MFT"),
+    );
 
     let mut results = Vec::new();
     // (working directory, input arg, output arg, extra args)

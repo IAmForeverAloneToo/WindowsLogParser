@@ -70,6 +70,8 @@ def main():
     with open(os.path.join(out, "timeline.jsonl"), encoding="utf-8") as f:
         for line in f:
             o = json.loads(line)
+            if o["source"].get("artifact") != "evtx":
+                continue
             wlp[(o["source"]["relative_path"], o["locator"]["record_number"])].append(o)
     refs = []
     base = os.path.join(samples, "omerbenamram-evtx", "windows")

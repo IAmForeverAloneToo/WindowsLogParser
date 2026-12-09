@@ -114,14 +114,14 @@ fn locate(e: &EvtxError, chunk_hint: Option<u64>) -> Locator {
         EvtxError::FailedToParseChunk { chunk_id, .. } => Locator {
             chunk_number: Some(*chunk_id),
             file_offset: Some(chunk_file_offset(*chunk_id)),
-            record_number: None,
+            ..Default::default()
         },
         EvtxError::FailedToReadRecordAt { chunk, offset, .. } => {
             let c = chunk.or(chunk_hint);
             Locator {
                 chunk_number: c,
                 file_offset: c.map(|c| chunk_file_offset(c) + offset),
-                record_number: None,
+                ..Default::default()
             }
         }
         EvtxError::FailedToParseRecord { record_id, source } => {
@@ -230,7 +230,7 @@ pub fn process<S: Sink>(path: &Path, src: &SourceRef, sink: &mut S) -> io::Resul
         let chunk_loc = Locator {
             chunk_number: chunk_no,
             file_offset: chunk_no.map(chunk_file_offset),
-            record_number: None,
+            ..Default::default()
         };
         let header_ok = chunk_data.validate_header_checksum();
         let data_ok = chunk_data.validate_data_checksum();
@@ -295,6 +295,7 @@ fn record<S: Sink>(
         chunk_number: chunk_no,
         file_offset,
         record_number: Some(r.event_record_id),
+        ..Default::default()
     };
     let written =
         TimeField::from_ticks(ticks_from_timestamp(r.timestamp), "record header FILETIME");
