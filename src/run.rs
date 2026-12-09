@@ -644,9 +644,16 @@ fn process_one(
         Ok("usn")
     } else if mft_source::has_mft_mirror_name(&d.rel) {
         Err("$MFTMirr holds copies of the first $MFT records; not decoded, so they are not duplicated")
-    } else if mft_source::has_mft_magic(&d.abs).unwrap_or(false) || mft_source::has_mft_name(&d.rel)
+    } else if mft_source::has_mft_magic(&d.abs).unwrap_or(false)
+        || mft_source::has_exact_mft_name(&d.rel)
     {
         Ok("mft")
+    } else if mft_source::has_mft_name(&d.rel) {
+        if mft_source::has_mft_record_near_start(&d.abs).unwrap_or(false) {
+            Ok("mft")
+        } else {
+            Err("named like an $MFT export (MFT or *.mft) but no FILE record header in its first 64 KiB; not decoded")
+        }
     } else {
         Err("not a recognised artifact (no EVTX or $MFT signature, and not named like a USN journal); this release decodes EVTX, $MFT and USN journals only")
     };

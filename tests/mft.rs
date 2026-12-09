@@ -125,6 +125,11 @@ fn build_tree(root: &Path) -> BTreeMap<&'static str, Vec<u64>> {
     let mut b = s.clone();
     b[d * RS..d * RS + 4].copy_from_slice(b"XXXX");
     put(&root.join("damaged/baddir.mft"), &b);
+    // the first records wiped: still found by a FILE header further in
+    let mut b = s.clone();
+    b[..4 * RS].fill(0);
+    put(&root.join("damaged/wiped.mft"), &b);
+    touched.insert("damaged/wiped.mft", vec![0, 1, 2, 3]);
     // whole-file failures and look-alikes
     put(&root.join("failed/zeros/$MFT"), &vec![0u8; 1 << 20]);
     let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -136,7 +141,8 @@ fn build_tree(root: &Path) -> BTreeMap<&'static str, Vec<u64>> {
             x as u8
         })
         .collect();
-    put(&root.join("failed/random.mft"), &rnd);
+    // named like an export but holds no record header: not an MFT
+    put(&root.join("other/random.mft"), &rnd);
     put(&root.join("failed/empty/$MFT"), b"");
     put(&root.join("failed/short/$MFT"), &s[..100]);
     put(
@@ -180,11 +186,12 @@ fn mft_tree_healthy_complete_damage_located() {
         ("damaged/badsig.mft", "partial"),
         ("damaged/baddir.mft", "partial"),
         ("failed/zeros/$MFT", "failed"),
-        ("failed/random.mft", "failed"),
+        ("damaged/wiped.mft", "parsed_with_events"),
         ("failed/empty/$MFT", "failed"),
         ("failed/short/$MFT", "failed"),
         ("other/FILE-LIST.txt", "unsupported"),
         ("other/$MFTMirr", "unsupported"),
+        ("other/random.mft", "unsupported"),
     ] {
         assert_eq!(disposition_of(&m, rel), disp, "{rel}");
     }
@@ -252,7 +259,6 @@ fn mft_tree_healthy_complete_damage_located() {
     );
     for rel in [
         "failed/zeros/$MFT",
-        "failed/random.mft",
         "failed/empty/$MFT",
         "failed/short/$MFT",
     ] {
@@ -537,4 +543,64 @@ fn mft_random_damage_never_panics() {
     let errs = fs::read_to_string(out.join("errors.jsonl")).unwrap();
     assert!(!errs.contains("wlp.decoder_panic"));
     fs::remove_dir_all(&base).unwrap();
+}
+
+/// Directories whose parent references form one long cycle: every event on
+/// them says `loop`, the run finishes quickly (loop results are not cached, so
+/// each walk goes round the cycle, but parsed directory records are), and a
+/// one-worker run gives the same bytes.
+#[test]
+fn mft_directory_cycle_is_reported_and_bounded() {
+    const N: usize = 300;
+    let s = synth();
+    let d = inode("Users");
+    let tpl = s[d * RS..(d + 1) * RS].to_vec();
+    let seq = u16::from_le_bytes([tpl[0x10], tpl[0x11]]);
+    // the $FILE_NAME attribute's value
+    let mut off = u16::from_le_bytes([tpl[0x14], tpl[0x15]]) as usize;
+    let fnv = loop {
+        let t = u32::from_le_bytes(tpl[off..off + 4].try_into().unwrap());
+        let l = u32::from_le_bytes(tpl[off + 4..off + 8].try_into().unwrap()) as usize;
+        assert_ne!(t, 0xFFFF_FFFF, "template has no $FILE_NAME");
+        if t == 0x30 {
+            break off + u16::from_le_bytes([tpl[off + 0x14], tpl[off + 0x15]]) as usize;
+        }
+        off += l;
+    };
+    let n0 = s.len() / RS;
+    let mut b = s.clone();
+    for i in 0..N {
+        let mut r = tpl.clone();
+        let e = n0 + i;
+        let parent = if i == 0 { n0 + N - 1 } else { e - 1 } as u64;
+        r[fnv..fnv + 6].copy_from_slice(&parent.to_le_bytes()[..6]);
+        r[fnv + 6..fnv + 8].copy_from_slice(&seq.to_le_bytes());
+        r[0x2C..0x30].copy_from_slice(&(e as u32).to_le_bytes());
+        b.extend_from_slice(&r);
+    }
+    let root = tmp("mft-cycle");
+    let inp = root.join("in");
+    fs::create_dir_all(inp.join("C")).unwrap();
+    fs::write(inp.join("C/$MFT"), &b).unwrap();
+    let out = root.join("out");
+    let started = std::time::Instant::now();
+    let o = run(&inp, &out, &[]);
+    assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(started.elapsed().as_secs() < 60);
+    let cyc: Vec<Value> = lines(&out.join("timeline.jsonl"))
+        .into_iter()
+        .filter(|v| rec(v) as usize >= n0)
+        .collect();
+    assert!(cyc.len() >= N);
+    for v in &cyc {
+        assert_eq!(v["event"]["path_status"], "loop", "{v}");
+        assert!(v["event"]["path"]
+            .as_str()
+            .unwrap()
+            .starts_with("<unresolved:"));
+    }
+    let out1 = root.join("out1");
+    let o = run(&inp, &out1, &["--workers", "1"]);
+    assert_eq!(code(&o), 0);
+    assert_eq!(comparable_outputs(&out), comparable_outputs(&out1));
 }
