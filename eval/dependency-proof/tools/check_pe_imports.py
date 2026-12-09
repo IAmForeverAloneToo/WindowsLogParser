@@ -1,17 +1,61 @@
 #!/usr/bin/env python3
-"""Fail unless every DLL a PE imports is a Windows system DLL (no MinGW/GCC/
-VC++ redistributable runtime). Uses x86_64-w64-mingw32-objdump.
+"""Fail unless each file is a PE32+ x86-64 image whose import table lists only
+Windows system DLLs (no MinGW/GCC/VC++ redistributable runtime). Reads the
+import directory itself (binutils objdump misreads unstripped Go binaries).
+An image with no readable imports fails, so the check cannot pass vacuously.
 usage: check_pe_imports.py <exe>..."""
-import sys, subprocess, re
+import sys, struct
+
 SYSTEM = {"kernel32.dll", "ntdll.dll", "userenv.dll", "ws2_32.dll", "bcryptprimitives.dll", "msvcrt.dll",
-          "user32.dll", "advapi32.dll", "bcrypt.dll", "shell32.dll", "ole32.dll", "secur32.dll", "crypt32.dll"}
+          "user32.dll", "advapi32.dll", "bcrypt.dll", "shell32.dll", "ole32.dll", "secur32.dll", "crypt32.dll",
+          "winmm.dll"}
+
+
+def imports(path):
+    b = open(path, "rb").read()
+    if b[:2] != b"MZ":
+        raise ValueError("no MZ header")
+    pe = struct.unpack_from("<I", b, 0x3C)[0]
+    if b[pe:pe + 4] != b"PE\0\0":
+        raise ValueError("no PE signature")
+    machine, nsec = struct.unpack_from("<HH", b, pe + 4)
+    optsize = struct.unpack_from("<H", b, pe + 20)[0]
+    opt = pe + 24
+    if machine != 0x8664 or struct.unpack_from("<H", b, opt)[0] != 0x20B:
+        raise ValueError("not PE32+ x86-64 (machine %#x)" % machine)
+    imp_rva = struct.unpack_from("<I", b, opt + 112 + 8)[0]  # data directory 1
+    secs = []
+    for i in range(nsec):
+        s = opt + optsize + 40 * i
+        vsize, va, rsize, rptr = struct.unpack_from("<IIII", b, s + 8)
+        secs.append((va, max(vsize, rsize), rptr))
+
+    def off(rva):
+        for va, size, rptr in secs:
+            if va <= rva < va + size:
+                return rptr + rva - va
+        raise ValueError("RVA %#x outside sections" % rva)
+
+    names, d = [], off(imp_rva)
+    while True:
+        desc = struct.unpack_from("<5I", b, d)
+        if desc == (0, 0, 0, 0, 0):
+            break
+        o = off(desc[3])
+        names.append(b[o:b.index(b"\0", o)].decode("ascii").lower())
+        d += 20
+    return names
+
+
 bad = 0
 for exe in sys.argv[1:]:
-    out = subprocess.run(["x86_64-w64-mingw32-objdump", "-p", exe], capture_output=True, text=True, check=True).stdout
-    if "PE32+" not in out and "pei-x86-64" not in out:
-        print(exe, "is not a PE32+ x86-64 image"); bad += 1
-    dlls = sorted({m.lower() for m in re.findall(r"DLL Name: (\S+)", out)})
-    other = [d for d in dlls if d not in SYSTEM and not d.startswith("api-ms-win-")]
-    print(exe, "imports:", ", ".join(dlls), "-> NON-SYSTEM: %s" % other if other else "-> system DLLs only")
-    bad += bool(other)
+    try:
+        dlls = sorted(set(imports(exe)))
+    except Exception as e:
+        print(exe, "FAIL:", e); bad += 1; continue
+    other = [x for x in dlls if x not in SYSTEM and not x.startswith("api-ms-win-")]
+    ok = dlls and not other
+    print(exe, "PE32+ x86-64 imports:", ", ".join(dlls) or "(none)",
+          "-> system DLLs only" if ok else "-> FAIL %s" % (other or "no imports found"))
+    bad += not ok
 sys.exit(1 if bad else 0)

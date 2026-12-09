@@ -184,10 +184,24 @@ MinGW, GCC or VC++ runtime to ship:
 - Go: `kernel32.dll`.
 - Rust: `kernel32`, `ntdll`, `msvcrt`, `userenv`, `ws2_32`, `bcryptprimitives` and `api-ms-win-core-synch-l1-2-0`; `notatin` adds `user32`.
 
-The workflow `.github/workflows/dependency-proof.yml` runs the same cases on a native
-`windows-2022` runner, once with binaries built there and once with the Linux cross-built ones. It
-compares data digests with `expected/digests.txt`. **Windows execution is claimed only from that
-workflow's results**, recorded in the pull request.
+**Native Windows run (GitHub Actions, `windows-2022` runner, Windows Server 2022 Datacenter
+10.0.20348, x64).** The workflow `.github/workflows/dependency-proof.yml` builds the four
+harnesses natively there (Go, and Rust on the MSVC target with `+crt-static`). It runs 10 cases,
+each through both languages, so 20 outputs:
+- 4 `$MFT` samples;
+- NewDirtyHive1 with its logs, and the Windows-recovered hive;
+- the Unicode, MULTI_SZ and big-data hives;
+- the regipy NTUSER hive with its logs.
+
+It then runs the **Linux cross-built** `.exe` files on the same runner. In run 48254034727 (PR #1,
+commit 6f1fe6f) all 20 data digests matched the Linux results, for both the native builds and the
+cross-built binaries. The digests cover every record and field except run metadata. So the
+libraries behave the same on Windows, including the Go defects. Scope of that claim:
+- Windows Server 2022 only. Windows 10 and 11 client editions were not run.
+- The damaged-input and 37-case registry suites ran on Linux only.
+
+Note: `actions/checkout` cannot fetch this SHA-256 repository, so the workflow checks out with
+plain git (`git init --object-format=sha256`).
 
 ## Gaps and what remains unverified
 
