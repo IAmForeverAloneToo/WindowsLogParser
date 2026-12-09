@@ -311,6 +311,12 @@ fn outputs_identical_across_workers_memory_and_working_directory() {
         [
             "errors.jsonl",
             "manifest.json",
+            "pivots/execution.jsonl",
+            "pivots/lateral_movement.jsonl",
+            "pivots/logon.jsonl",
+            "pivots/network.jsonl",
+            "pivots/persistence.jsonl",
+            "pivots/powershell.jsonl",
             "report.md",
             "timeline.jsonl"
         ]

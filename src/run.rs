@@ -472,6 +472,11 @@ fn run_inner(
         problems.push(format!("input file changed while WLP was reading it: {p}"));
     }
 
+    // ---- analyst pivots: filtered views of the timeline on disk, read back ----
+    let pivots = crate::pivots::build(out, &tl_w).map_err(|e| format!("pivots: {e}"))?;
+    let pivot_problems = crate::pivots::reconcile(out, &pivots);
+    problems.extend(pivot_problems.iter().cloned());
+
     let status = if problems.is_empty() {
         "complete"
     } else {
@@ -505,13 +510,24 @@ fn run_inner(
         error_codes: &verification.codes,
         problems: &problems,
         run_level_errors: &walk_errors,
-        extra_sections: &[crate::registry::report::section(&files, &time_zone)],
+        extra_sections: &[
+            crate::registry::report::section(&files, &time_zone),
+            crate::pivots::report_section(&pivots),
+        ],
     });
     let mut rp = OutFile::create(out, "report.md").map_err(|e| format!("report.md: {e}"))?;
     rp.write_all(report_text.as_bytes())
         .map_err(|e| format!("report.md: {e}"))?;
     let rp_w = rp.finish().map_err(|e| format!("report.md: {e}"))?;
 
+    let mut outputs = serde_json::json!({
+        "timeline.jsonl": tl_w,
+        "errors.jsonl": er_w,
+        "report.md": rp_w,
+    });
+    for (name, w) in pivots.outputs() {
+        outputs[name] = serde_json::to_value(w).map_err(|e| e.to_string())?;
+    }
     let manifest = serde_json::json!({
         "wlp_schema": "wlp.manifest/1",
         "status": status,
@@ -521,13 +537,11 @@ fn run_inner(
         "time_zone": &time_zone,
         "totals": totals,
         "files": files,
-        "outputs": {
-            "timeline.jsonl": tl_w,
-            "errors.jsonl": er_w,
-            "report.md": rp_w,
-        },
+        "pivots": pivots.manifest(),
+        "outputs": outputs,
         "verification": {
             "readback": if verification.problems.is_empty() { "passed" } else { "failed" },
+            "pivot_readback": if pivot_problems.is_empty() { "passed" } else { "failed" },
             "inputs_unchanged": input_changed.is_empty(),
             "problems": problems,
         },

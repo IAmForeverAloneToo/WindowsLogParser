@@ -85,6 +85,14 @@ pub fn comparable_outputs(out: &Path) -> BTreeMap<String, Vec<u8>> {
     for e in fs::read_dir(out).unwrap() {
         let e = e.unwrap();
         let name = e.file_name().to_string_lossy().into_owned();
+        if name == "pivots" {
+            for p in fs::read_dir(e.path()).unwrap() {
+                let p = p.unwrap();
+                let n = format!("pivots/{}", p.file_name().to_string_lossy());
+                m.insert(n, fs::read(p.path()).unwrap());
+            }
+            continue;
+        }
         let mut b = fs::read(e.path()).unwrap();
         if name == "manifest.json" {
             let mut v: serde_json::Value = serde_json::from_slice(&b).unwrap();

@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 .samples-registry/
 .usn-samples/
+.samples-pivots/
