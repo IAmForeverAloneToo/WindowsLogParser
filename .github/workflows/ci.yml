@@ -47,8 +47,16 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustc --version
           # qemu-utils and sleuthkit extract plaso's USN test volume; libfsntfs-utils is a
-          # second independent USN reader (tests only)
-          sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64 qemu-utils sleuthkit libfsntfs-utils
+          # second independent USN reader (tests only), pinned by version and by the
+          # SHA-256 of its .deb files (Ubuntu noble universe Packages index)
+          sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64 qemu-utils sleuthkit
+          mkdir -p "$RUNNER_TEMP/debs" && cd "$RUNNER_TEMP/debs"
+          apt-get download libfsntfs-utils=20200921-2.1build1 libfsntfs1t64=20200921-2.1build1
+          printf '%s  %s\n' \
+            14b37e7b7992edb3f3b004338395fd8ea59b61a9ff9d265bcc23d5aa6cbfb87c libfsntfs-utils_20200921-2.1build1_amd64.deb \
+            691837f160c4f7b0366879322aa17dae2c01606a4f02109e73aa4c6a9742998c libfsntfs1t64_20200921-2.1build1_amd64.deb \
+            | sha256sum -c -
+          sudo apt-get install -y -q ./libfsntfs-utils_20200921-2.1build1_amd64.deb ./libfsntfs1t64_20200921-2.1build1_amd64.deb
 
       - name: Format and lint
         run: |

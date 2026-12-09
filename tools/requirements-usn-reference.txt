@@ -1,4 +1,15 @@
 # Test-only reference for USN journal decoding (tools/usn_reference.py). Never shipped or run by WLP.
-dissect.ntfs==3.16
-dissect.cstruct==4.7
-dissect.util==3.24
+# Pinned by version and SHA-256 (hashes from PyPI), so pip runs in hash-checking mode and refuses
+# any other file. dissect.util ships compiled wheels: the abi3 wheels for Linux x86_64 and
+# Windows x64, its pure-Python wheel and its sdist are listed.
+dissect.ntfs==3.16 \
+    --hash=sha256:35625b3adae0ce6b0db16bbbd04179b92537816fa7e7135bb7d4ddd2fc530243 \
+    --hash=sha256:ce93136796aa9471f3aa28855b4b3c3e8132f9f97bc17a2f5494e0a660c190dd
+dissect.cstruct==4.7 \
+    --hash=sha256:0427621ce67baa3106df2dc63a320d0a7f5c2da88ba3faf2ef5886a1a6b458fd \
+    --hash=sha256:4bf821a381312b9b2fdefea307f7e33548158d39d7d154f1b3007472c51a1fc4
+dissect.util==3.24 \
+    --hash=sha256:edca81239873a3bd6b5f0a702fc0fde453e9b3c2cce37f2c166cdd5e235ccd20 \
+    --hash=sha256:5bc368d495afeb867b8bf5711f752bd023ae22334b474b375f5ac9a326fea89c \
+    --hash=sha256:031f91d7523818a3aced4d17594996bcc39bc4d93ffacc0b15a7b718c9b437cb \
+    --hash=sha256:56ae08decaf4112d7fa9b9a575e5203b6dc85d9efe9a56d74ba34e0c2878c575
