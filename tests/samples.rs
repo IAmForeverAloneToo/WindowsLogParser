@@ -312,7 +312,8 @@ fn outputs_identical_across_workers_memory_and_working_directory() {
             "errors.jsonl",
             "manifest.json",
             "report.md",
-            "timeline.jsonl"
+            "timeline.jsonl",
+            "timeline.l2t.csv"
         ]
     );
     for (i, r) in &results[1..] {
