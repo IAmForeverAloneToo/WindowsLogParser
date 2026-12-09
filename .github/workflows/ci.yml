@@ -34,8 +34,12 @@ jobs:
           git init -q --object-format=sha256 .
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
-          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_REF"
+          # Fetch the exact commit this run is for, not the ref: a PR's merge ref
+          # moves when the base or head changes, and both jobs (whose outputs are
+          # compared) must build the same commit.
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_SHA"
           git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git log -1 --format='checked out %H %s'
 
       - name: Install the pinned Rust toolchain (rust-toolchain.toml) and MinGW-w64
@@ -204,8 +208,12 @@ jobs:
           git init -q --object-format=sha256 .
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
-          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_REF"
+          # Fetch the exact commit this run is for, not the ref: a PR's merge ref
+          # moves when the base or head changes, and both jobs (whose outputs are
+          # compared) must build the same commit.
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_SHA"
           git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git log -1 --format='checked out %H %s'
 
       - name: Install the pinned Rust toolchain (rust-toolchain.toml)
