@@ -2,9 +2,10 @@
 
 usage: python -I tools/compare_runs.py <output-dir-a> <output-dir-b>
 
-timeline.jsonl, errors.jsonl and report.md must be byte-identical, and so
-must the exports timeline.l2t.csv and timeline.body when either run wrote
-them (a file only one run has is a difference), and
+timeline.jsonl, errors.jsonl, report.md, every pivot file the manifest
+lists (pivots/<name>.jsonl) and the exports timeline.l2t.csv and
+timeline.body when either run wrote them must be byte-identical (a file only
+one run has is a difference), and
 manifest.json must be equal once its documented run metadata ("run": start and
 finish time, worker count, arguments, working directory, host) is removed. Used
 to compare runs on different operating systems, binaries and settings.
@@ -27,25 +28,30 @@ def digest(path):
 def main():
     a, b = sys.argv[1:3]
     bad = []
-    names = ["timeline.jsonl", "errors.jsonl", "report.md"]
-    for name in ("timeline.l2t.csv", "timeline.body"):
-        ea, eb = os.path.exists(os.path.join(a, name)), os.path.exists(os.path.join(b, name))
-        if ea != eb:
-            print("%-16s only in %s" % (name, a if ea else b))
-            bad.append(name)
-        elif ea:
-            names.append(name)
-    for name in names:
-        da, db = digest(os.path.join(a, name)), digest(os.path.join(b, name))
-        print("%-16s %s %s" % (name, da[:16], "same" if da == db else "DIFFERENT " + db[:16]))
-        if da != db:
-            bad.append(name)
     ma = json.load(open(os.path.join(a, "manifest.json"), encoding="utf-8"))
     mb = json.load(open(os.path.join(b, "manifest.json"), encoding="utf-8"))
+    names = ["timeline.jsonl", "errors.jsonl", "report.md"]
+    for m in (ma, mb):
+        for p in (m.get("pivots") or {}).get("pivots", {}).values():
+            if p["file"] not in names:
+                names.append(p["file"])
+    for name in ("timeline.l2t.csv", "timeline.body"):
+        if os.path.exists(os.path.join(a, name)) or os.path.exists(os.path.join(b, name)):
+            names.append(name)
+    for name in names:
+        pa, pb = os.path.join(a, *name.split("/")), os.path.join(b, *name.split("/"))
+        if not (os.path.isfile(pa) and os.path.isfile(pb)):
+            print("%-30s MISSING in %s" % (name, a if not os.path.isfile(pa) else b))
+            bad.append(name)
+            continue
+        da, db = digest(pa), digest(pb)
+        print("%-30s %s %s" % (name, da[:16], "same" if da == db else "DIFFERENT " + db[:16]))
+        if da != db:
+            bad.append(name)
     ma.pop("run", None)
     mb.pop("run", None)
     same = ma == mb
-    print("%-16s %s" % ("manifest.json", "same (run metadata excluded)" if same else "DIFFERENT"))
+    print("%-30s %s" % ("manifest.json", "same (run metadata excluded)" if same else "DIFFERENT"))
     if not same:
         bad.append("manifest.json")
         for k in sorted(set(ma) | set(mb)):

@@ -481,6 +481,11 @@ fn run_inner(
         problems.push(format!("input file changed while WLP was reading it: {p}"));
     }
 
+    // ---- analyst pivots: filtered views of the timeline on disk, read back ----
+    let pivots = crate::pivots::build(out, &tl_w).map_err(|e| format!("pivots: {e}"))?;
+    let pivot_problems = crate::pivots::reconcile(out, &pivots);
+    problems.extend(pivot_problems.iter().cloned());
+
     let status = if problems.is_empty() {
         "complete"
     } else {
@@ -517,6 +522,7 @@ fn run_inner(
         extra_sections: &[
             crate::registry::report::section(&files, &time_zone),
             crate::export::report_section(&exported),
+            crate::pivots::report_section(&pivots),
         ],
     });
     let mut rp = OutFile::create(out, "report.md").map_err(|e| format!("report.md: {e}"))?;
@@ -532,6 +538,9 @@ fn run_inner(
     for ex in &exported {
         outputs[ex.file] = serde_json::to_value(&ex.written).map_err(|e| e.to_string())?;
     }
+    for (name, w) in pivots.outputs() {
+        outputs[name] = serde_json::to_value(w).map_err(|e| e.to_string())?;
+    }
     let manifest = serde_json::json!({
         "wlp_schema": "wlp.manifest/1",
         "status": status,
@@ -541,10 +550,12 @@ fn run_inner(
         "time_zone": &time_zone,
         "totals": totals,
         "files": files,
+        "pivots": pivots.manifest(),
         "outputs": outputs,
         "exports": crate::export::manifest(&exported, &files),
         "verification": {
             "readback": if verification.problems.is_empty() { "passed" } else { "failed" },
+            "pivot_readback": if pivot_problems.is_empty() { "passed" } else { "failed" },
             "inputs_unchanged": input_changed.is_empty(),
             "problems": problems,
         },

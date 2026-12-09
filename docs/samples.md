@@ -232,3 +232,14 @@ are `.xz` upstream are checked before and after decompression (7th column). None
 | `input/notatin/system` | strozfriedberg/notatin | 16777216 | `1510398cdd8d544ca3f9b587c9ca5486cb77fa90a8efe514d5f3e04dccb29df7` |
 | `input/notatin/system.log1` | strozfriedberg/notatin | 2097152 | `76b48bb63877c6c7d8c8f47a0ef80ece25d4f7a74cc1f15f5689d1717f83a493` |
 | `input/notatin/system.log2` | strozfriedberg/notatin | 4066304 | `dd2907fdbacf9458becb61d4dcc32dd6aff886794dc7fc01113a191804e8ab2f` |
+
+## Analyst pivot samples
+
+`tests/fixtures/pivot-samples.lock` pins 36 EVTX files from
+[sbousseaden/EVTX-ATTACK-SAMPLES](https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES) at commit
+`4ceed2f4706daf601c212a8f91c113dd85349a2c` (local paths `eas/<folder>/<file>`, with spaces in the
+upstream folder names replaced by `_`). That repository is licensed GPL-3.0 (`LICENSE.GPL`), so
+the files are not committed here; `bash scripts/fetch-samples.sh .samples-pivots
+tests/fixtures/pivot-samples.lock` downloads them from that commit and refuses any whose SHA-256
+differs. What each file is used to prove is in [pivots.md](pivots.md).
+

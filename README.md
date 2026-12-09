@@ -74,6 +74,16 @@ the run.
   is under the `run` key; the rest is identical across runs, machines, working directories and
   worker counts.
 
+### Analyst pivots
+
+Each run also writes `pivots/execution.jsonl`, `logon.jsonl`, `persistence.jsonl`,
+`lateral_movement.jsonl`, `powershell.jsonl` and `network.jsonl`: filtered views of the timeline,
+one row per matching event, each with the timeline line it came from (number and SHA-256), its
+source ID, path and locator, the rules that matched and their chosen fields. `report.md` gets a
+summary and `manifest.json` the counts per rule and source. The rows are leads for an analyst,
+not detections. Every rule, its public sources and the evidence it was tested on are in
+[docs/pivots.md](docs/pivots.md).
+
 ### Identity and location of every event and error
 
 Every event and error carries `source.source_id`, `source.relative_path` (with `/` separators),

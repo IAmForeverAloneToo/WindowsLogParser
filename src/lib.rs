@@ -9,6 +9,7 @@ pub mod guard;
 pub mod mft_source;
 pub mod model;
 pub mod output;
+pub mod pivots;
 pub mod registry;
 pub mod render;
 pub mod report;

@@ -72,15 +72,17 @@ jobs:
         run: |
           bash scripts/fetch-samples.sh .samples
           bash scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
+          bash scripts/fetch-samples.sh .samples-pivots tests/fixtures/pivot-samples.lock
 
       - name: Fetch pinned public USN journal samples and build their evidence tree (verified by SHA-256)
         run: |
           bash scripts/fetch-samples.sh .usn-samples/fetched tests/fixtures/usn-samples.lock
           FSNTFSINFO_OUT="$RUNNER_TEMP/fsntfsinfo-plaso.txt" bash scripts/prepare-usn-samples.sh .usn-samples/fetched .usn-samples/tree
 
-      - name: Sample tests (EVTX mixed tree, determinism, write failure; USN sample journals and damage; registry Windows-recovered hive, mixed tree, determinism)
+      - name: Sample tests (EVTX mixed tree, determinism, write failure; USN sample journals and damage; registry Windows-recovered hive, mixed tree, determinism; analyst pivots on attack and benign samples)
         env:
           WLP_SAMPLES: ${{ github.workspace }}/.samples
+          WLP_PIVOT_SAMPLES: ${{ github.workspace }}/.samples-pivots
           WLP_USN_SAMPLES: ${{ github.workspace }}/.usn-samples/tree
           WLP_REGISTRY_SAMPLES: ${{ github.workspace }}/.samples-registry
         run: cargo test --locked --release -- --include-ignored
@@ -100,6 +102,19 @@ jobs:
 
       - name: Independent output check
         run: python3 -I tools/verify_output.py "$RUNNER_TEMP/out-linux" .samples
+
+      - name: Independent pivot check (every row and count recomputed in Python), synthetic cases
+        run: |
+          python3 -I tools/verify_pivots.py "$RUNNER_TEMP/out-linux" src/pivots/rules.json
+          python3 -I tools/verify_pivots.py --cases tests/fixtures/pivots/cases.jsonl src/pivots/rules.json
+
+      - name: Run wlp on the pinned attack samples (expect exit 0) and check output and pivots independently
+        run: |
+          ./target/release/wlp timeline .samples-pivots --out "$RUNNER_TEMP/out-pivots-linux" --evidence-instance pivot-samples
+          sed -n '/^## Analyst pivots/,$p' "$RUNNER_TEMP/out-pivots-linux/report.md"
+          python3 -I tools/verify_output.py "$RUNNER_TEMP/out-pivots-linux" .samples-pivots
+          python3 -I tools/verify_pivots.py "$RUNNER_TEMP/out-pivots-linux" src/pivots/rules.json
+          python3 -I tools/verify_exports.py "$RUNNER_TEMP/out-pivots-linux" --require l2tcsv > "$RUNNER_TEMP/out-pivots-linux-exports.json" || { cat "$RUNNER_TEMP/out-pivots-linux-exports.json"; exit 1; }
 
       # A virtual environment, because the tools run with python -I, which ignores
       # the user site-packages that pip install --user writes to.
@@ -138,6 +153,7 @@ jobs:
           ./target/release/wlp timeline .usn-samples/tree --out "$RUNNER_TEMP/out-usn-linux" --evidence-instance usn-samples --bodyfile
           cat "$RUNNER_TEMP/out-usn-linux/report.md"
           python3 -I tools/verify_output.py "$RUNNER_TEMP/out-usn-linux" .usn-samples/tree
+          python3 -I tools/verify_pivots.py "$RUNNER_TEMP/out-usn-linux" src/pivots/rules.json
 
       - name: Compare USN events with dissect.ntfs and libfsntfs, every record, field and path accounted for
         run: |
@@ -172,6 +188,7 @@ jobs:
           test "$rc" -eq 3
           cat "$RUNNER_TEMP/out-reg-linux/report.md"
           python3 -I tools/verify_output.py "$RUNNER_TEMP/out-reg-linux" .samples-registry/input
+          python3 -I tools/verify_pivots.py "$RUNNER_TEMP/out-reg-linux" src/pivots/rules.json
 
       - name: Compare with yarp key by key, Windows-recovered hives and published time-zone values
         run: |
@@ -272,6 +289,7 @@ jobs:
             ${{ runner.temp }}/out-linux/manifest.json
             ${{ runner.temp }}/out-linux/timeline.l2t.csv
             ${{ runner.temp }}/out-linux/timeline.body
+            ${{ runner.temp }}/out-linux/pivots/
           retention-days: 7
 
       - uses: actions/upload-artifact@v4
@@ -284,6 +302,7 @@ jobs:
             ${{ runner.temp }}/out-reg-linux/manifest.json
             ${{ runner.temp }}/out-reg-linux/timeline.l2t.csv
             ${{ runner.temp }}/out-reg-linux/timeline.body
+            ${{ runner.temp }}/out-reg-linux/pivots/
           retention-days: 7
 
       - uses: actions/upload-artifact@v4
@@ -296,6 +315,19 @@ jobs:
             ${{ runner.temp }}/out-usn-linux/manifest.json
             ${{ runner.temp }}/out-usn-linux/timeline.l2t.csv
             ${{ runner.temp }}/out-usn-linux/timeline.body
+            ${{ runner.temp }}/out-usn-linux/pivots/
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-pivot-sample-outputs
+          path: |
+            ${{ runner.temp }}/out-pivots-linux/timeline.jsonl
+            ${{ runner.temp }}/out-pivots-linux/errors.jsonl
+            ${{ runner.temp }}/out-pivots-linux/report.md
+            ${{ runner.temp }}/out-pivots-linux/manifest.json
+            ${{ runner.temp }}/out-pivots-linux/timeline.l2t.csv
+            ${{ runner.temp }}/out-pivots-linux/pivots/
           retention-days: 7
 
       # The Windows job has no qemu-img or Sleuth Kit to extract plaso's volume, so it
@@ -349,6 +381,7 @@ jobs:
         run: |
           bash scripts/fetch-samples.sh .samples
           bash scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
+          bash scripts/fetch-samples.sh .samples-pivots tests/fixtures/pivot-samples.lock
 
       - uses: actions/download-artifact@v4
         with:
@@ -363,6 +396,7 @@ jobs:
           export WLP_SAMPLES="$(cygpath -w "$PWD/.samples")"
           export WLP_USN_SAMPLES="$(cygpath -w "$PWD/.usn-samples/tree")"
           export WLP_REGISTRY_SAMPLES="$(cygpath -w "$PWD/.samples-registry")"
+          export WLP_PIVOT_SAMPLES="$(cygpath -w "$PWD/.samples-pivots")"
           cargo test --locked --release -- --include-ignored
 
       - name: Build release binary (MSVC, static CRT)
@@ -381,9 +415,11 @@ jobs:
           echo "wlp.exe exit status: $rc"
           test "$rc" -eq 3
 
-      - name: Independent output check (Windows)
+      - name: Independent output and pivot checks (Windows)
         run: |
           python -I tools/verify_output.py "$RUNNER_TEMP/out-win" .samples
+          python -I tools/verify_pivots.py "$RUNNER_TEMP/out-win" src/pivots/rules.json
+          python -I tools/verify_pivots.py --cases tests/fixtures/pivots/cases.jsonl src/pivots/rules.json
           python -I tools/verify_exports.py "$RUNNER_TEMP/out-win" --require l2tcsv,bodyfile > "$RUNNER_TEMP/out-win-exports.json" || { cat "$RUNNER_TEMP/out-win-exports.json"; exit 1; }
 
       - name: Smoke run of wlp.exe on every registry sample (expect exit 3) and output check
@@ -396,6 +432,7 @@ jobs:
           test "$rc" -eq 3
           python -I tools/verify_output.py "$RUNNER_TEMP/out-reg-win" .samples-registry/input
           python -I tools/verify_exports.py "$RUNNER_TEMP/out-reg-win" --require l2tcsv,bodyfile > "$RUNNER_TEMP/out-reg-win-exports.json" || { cat "$RUNNER_TEMP/out-reg-win-exports.json"; exit 1; }
+          python -I tools/verify_pivots.py "$RUNNER_TEMP/out-reg-win" src/pivots/rules.json
 
       - name: Compare with Windows' own rendering (Windows)
         run: python -I tools/decoder-eval/windows_check.py "$RUNNER_TEMP/out-win" .samples tests/fixtures/windows-rendering-expected.json
@@ -460,9 +497,24 @@ jobs:
           ./target/release/wlp.exe timeline .usn-samples/tree --out "$RUNNER_TEMP/out-usn-win" --evidence-instance usn-samples --bodyfile
           python -I tools/verify_output.py "$RUNNER_TEMP/out-usn-win" .usn-samples/tree
           python -I tools/verify_exports.py "$RUNNER_TEMP/out-usn-win" --require l2tcsv,bodyfile > "$RUNNER_TEMP/out-usn-win-exports.json" || { cat "$RUNNER_TEMP/out-usn-win-exports.json"; exit 1; }
+          python -I tools/verify_pivots.py "$RUNNER_TEMP/out-usn-win" src/pivots/rules.json
           python -I tools/compare_runs.py usn-linux-outputs "$RUNNER_TEMP/out-usn-win"
           ./winbin/wlp-gnu.exe timeline .usn-samples/tree --out "$RUNNER_TEMP/out-usn-gnu" --evidence-instance usn-samples --bodyfile
           python -I tools/compare_runs.py "$RUNNER_TEMP/out-usn-win" "$RUNNER_TEMP/out-usn-gnu"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-pivot-sample-outputs
+          path: linux-pivot-sample-outputs
+
+      - name: Analyst pivots natively on Windows (MSVC and cross-built exe) on the attack samples, equal to Linux output
+        run: |
+          ./target/release/wlp.exe timeline .samples-pivots --out "$RUNNER_TEMP/out-pivots-win" --evidence-instance pivot-samples
+          python -I tools/verify_output.py "$RUNNER_TEMP/out-pivots-win" .samples-pivots
+          python -I tools/verify_pivots.py "$RUNNER_TEMP/out-pivots-win" src/pivots/rules.json
+          python -I tools/compare_runs.py linux-pivot-sample-outputs "$RUNNER_TEMP/out-pivots-win"
+          ./winbin/wlp-gnu.exe timeline .samples-pivots --out "$RUNNER_TEMP/out-pivots-gnu" --evidence-instance pivot-samples
+          python -I tools/compare_runs.py "$RUNNER_TEMP/out-pivots-win" "$RUNNER_TEMP/out-pivots-gnu"
 
       - name: Refuses the live event log directory without reading it
         run: |

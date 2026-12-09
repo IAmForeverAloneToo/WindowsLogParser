@@ -6,6 +6,9 @@ Registry hives, transaction-log replay and the evidence time zone are verified i
 [registry.md](registry.md#verification). The l2tcsv and body file exports are verified in
 [exports.md](exports.md#verification).
 
+The analyst pivots are verified in [pivots.md](pivots.md#verification) (method) and
+[below](#pivots) (results).
+
 This records what was checked, the commands, the results, and what is not verified. Everything
 under "Run on Linux" was run on Linux x86_64 with Rust 1.97.0 during development. The CI workflow
 (`.github/workflows/ci.yml`) repeats it on every pull request, and adds the native Windows run.
@@ -288,3 +291,26 @@ and on any change in these counts.
   a reader can see when the start was trimmed.
 - **Very large journals.** Memory was measured on 74 MB of journal (8 × 9.2 MB); memory for paths
   grows with the number of `$MFT` extension records, which are few in practice.
+
+<a id="pivots"></a>
+## Analyst pivots
+
+Run on Linux x86_64 (Rust 1.97.0) during development; CI repeats every step on Linux and natively
+on Windows x64. The method and every rule's evidence are in [pivots.md](pivots.md).
+
+- `cargo test --release -- --include-ignored` with every sample set fetched: 90 tests passed, 0
+  ignored, including 13 pivot tests (170 synthetic cases, 36 labelled attack samples, benign EVTX
+  and `$MFT` samples, regipy hives, the USN sample tree, a pivot write failure, and tampering
+  with rows, hashes and counts).
+- `tools/verify_pivots.py` (independent Python reimplementation of the rules) recomputed every row
+  and count with 0 problems on: all EVTX and `$MFT` samples (166,444 timeline lines; rows:
+  execution 1,573, logon 20,519, persistence 188, lateral movement 8,135, PowerShell 6, network
+  30,985), the 36 attack samples, all registry samples and the USN sample tree; and
+  `--cases` agreed with the Rust rules on all 170 synthetic cases. It was also run on all 278
+  files of EVTX-ATTACK-SAMPLES at the pinned commit (not only the 36 pinned) with 0 problems.
+- Memory, with pivots built (peak RSS from `tools/peak_rss.py`, 8 MiB sort budget): 3 copies of
+  security_big_sample.evtx 16.9 MiB; 10 copies of the `$MFT` sample 16.3 MiB; 8 copies of the
+  SZECHUAN USN journal 25.1 MiB; 4 copies of the SOFTWARE hive with 4 workers 218.8 MiB (limit
+  400, as before). All samples with the default 256 MiB budget: 190.7 MiB.
+- Not verified: the rules on real incident evidence or private logs (none used, by design), and
+  15 rules have no labelled public sample (listed in [pivots.md](pivots.md#verification)).
