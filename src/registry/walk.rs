@@ -78,6 +78,14 @@ struct KeyBody {
     /// Full path from the hive's root key, `\`-separated, without the root key's own name ("" is the root).
     key_path: String,
     key_name: String,
+    /// `valid`, or `past_cell`: the name runs past the end of the key's cell
+    /// (error `registry.key_name_past_cell` at the same offset), so the bytes
+    /// shown as `key_name` are not a reliable name.
+    name_status: &'static str,
+    /// `valid`; `name_past_cell` when this key's own name is unreliable; or
+    /// `ancestor_name_past_cell` when a key above it has an unreliable name,
+    /// so `key_path` contains that name.
+    path_status: &'static str,
     root_key_name: String,
     /// The hive's file name as recorded in its base block (a partial path written by Windows).
     hive_file_name: String,
@@ -200,6 +208,8 @@ struct Frame {
     names: HashSet<String>,
     last_name: Option<String>,
     depth: u64,
+    /// This key's name, or an ancestor's, runs past its cell, so the path is unreliable.
+    path_unreliable: bool,
 }
 
 fn ascii_upper_cmp(a: &str, b: &str) -> Option<std::cmp::Ordering> {
@@ -335,7 +345,7 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
                 }
             };
             self.stats.max_depth = self.stats.max_depth.max(depth);
-            self.key(&key, &key_path, &root_name, off, &mut stack)?;
+            let path_unreliable = self.key(&key, &key_path, &root_name, off, &mut stack)?;
             stack.push(Frame {
                 path: key_path,
                 offset: off,
@@ -344,6 +354,7 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
                 names: HashSet::new(),
                 last_name: None,
                 depth,
+                path_unreliable,
             });
         }
         while let Some(f) = stack.pop() {
@@ -366,7 +377,7 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
         root_name: &str,
         off: u64,
         stack: &mut [Frame],
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let disp = display_path(key_path);
         // structure: relation to the parent frame
         if let Some(parent) = stack.last_mut() {
@@ -411,7 +422,9 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
         // the name must fit in the key's cell (4-byte size + 76-byte nk header)
         let cell_len = key.detail.size().unsigned_abs() as u64;
         let name_end = 80 + key.detail.key_name_size() as u64;
-        if name_end > cell_len {
+        let name_past_cell = name_end > cell_len;
+        let ancestor_unreliable = stack.last().is_some_and(|f| f.path_unreliable);
+        if name_past_cell {
             self.stats.names_past_cell += 1;
             self.err(
                 "registry.key_name_past_cell",
@@ -505,6 +518,14 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
                 event_type: "key_last_write",
                 key_path: key_path.to_string(),
                 key_name: key.key_name.clone(),
+                name_status: if name_past_cell { "past_cell" } else { "valid" },
+                path_status: if ancestor_unreliable {
+                    "ancestor_name_past_cell"
+                } else if name_past_cell {
+                    "name_past_cell"
+                } else {
+                    "valid"
+                },
                 root_key_name: root_name.to_string(),
                 hive_file_name: self.hive_file_name.clone(),
                 subkey_count: key.detail.number_of_sub_keys(),
@@ -516,7 +537,8 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
             time,
         };
         self.stats.keys += 1;
-        self.out.event(self.acc, &line.time, off, &line)
+        self.out.event(self.acc, &line.time, off, &line)?;
+        Ok(name_past_cell || ancestor_unreliable)
     }
 }
 
