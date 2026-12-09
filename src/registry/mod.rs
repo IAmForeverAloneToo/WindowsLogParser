@@ -312,6 +312,7 @@ fn entry(
             first_event_time: inp.acc.first.and_then(format_ticks),
             last_event_time: inp.acc.last.and_then(format_ticks),
             evtx: None,
+            mft: None,
             registry: Some(stats),
             path_not_unicode: inp.d.lossy_name,
         },

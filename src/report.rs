@@ -35,6 +35,12 @@ pub fn render(r: &ReportInput) -> String {
     let _ = writeln!(o, "- EVTX decoder: {} (`{}`)", r.decoder, r.decoder_source);
     let _ = writeln!(
         o,
+        "- $MFT decoder: {} (`{}`)",
+        crate::mft_source::DECODER,
+        crate::mft_source::DECODER_SOURCE
+    );
+    let _ = writeln!(
+        o,
         "- Registry decoder: {} (`{}`)",
         crate::registry::DECODER,
         crate::registry::DECODER_SOURCE
@@ -126,7 +132,7 @@ pub fn render(r: &ReportInput) -> String {
         for ((code, sev), n) in r.error_codes {
             let _ = writeln!(o, "| `{}` | {} | {} |", md(code), sev, n);
         }
-        let _ = writeln!(o, "\nEvery line in `errors.jsonl` names its source file (or is a run-level discovery error) and, where known, its chunk, file offset and record number.\n");
+        let _ = writeln!(o, "\nEvery line in `errors.jsonl` names its source file (or is a run-level discovery error) and, where known, its file offset and its EVTX chunk and record number or $MFT entry.\n");
     }
     if !r.run_level_errors.is_empty() {
         let _ = writeln!(
@@ -171,10 +177,11 @@ pub fn render(r: &ReportInput) -> String {
     }
 
     let _ = writeln!(o, "## Scope and limits of this release\n");
-    let _ = writeln!(o, "- Decoded: Windows XML Event Logs (EVTX) and registry hives with their transaction logs (one `key_last_write` event per key). Every other file is listed as `unsupported`; nothing in it is in the timeline.");
+    let _ = writeln!(o, "- Decoded: Windows XML Event Logs (EVTX), collected `$MFT` files, and registry hives with their transaction logs (one `key_last_write` event per key). Every other file is listed as `unsupported`; nothing in it is in the timeline. `$MFTMirr` is listed as `unsupported` so its records are not duplicated.");
     let _ = writeln!(o, "- Times are UTC as recorded in the artifacts. No time zone of the analysis host or of the evidence is applied; the evidence's own time-zone settings are only reported (see above).");
     let _ = writeln!(o, "- Registry: transaction logs are replayed in memory only (inputs are never modified). Old-format logs (Windows XP to 8.0) are not replayed. Deleted keys and values are not recovered. Security descriptors and class names are not output.");
     let _ = writeln!(o, "- `time` is the event's `System/TimeCreated/@SystemTime`; `written_time` is the record header's FILETIME. Events whose `time` is missing or invalid are placed after all timed events and keep `status` `missing` or `invalid`.");
+    let _ = writeln!(o, "- `$MFT`: one event per distinct time of each `$STANDARD_INFORMATION` and `$FILE_NAME` attribute of every `FILE` record, in use or not, with MACB flags. A zero FILETIME, one above the signed 64-bit range or one past year 9999 has `status` `invalid` and its raw value, never a date. Paths are rebuilt from the `$MFT` alone; one that cannot reach the root says why in `path_status`. `$ATTRIBUTE_LIST` data that is non-resident, `$DATA` runs, `$I30` index entries, `$LogFile` and `$UsnJrnl` are not read.");
     let _ = writeln!(o, "- Message strings are not resolved (no provider DLLs or MTA archives are read). Records carved from unallocated chunk space are not recovered.");
     let _ = writeln!(
         o,

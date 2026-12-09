@@ -6,11 +6,12 @@ coverage report. WLP never collects evidence and never reads live host logs, hiv
 disks or shadow copies. It is one `wlp.exe` file: no installation, admin rights, Python, Docker or
 WSL.
 
-It decodes Windows event logs (`.evtx`) and registry hives (`regf` files such as SYSTEM, SOFTWARE,
-NTUSER.DAT) with their `.LOG1`/`.LOG2` transaction logs, which are replayed in memory only. It
-records the time zone that the collected SYSTEM hive was set to, without ever applying it or the
-analysis host's zone. Other artifacts are discovered and reported as `unsupported`. Registry
-details: [docs/registry.md](docs/registry.md).
+This release decodes Windows event logs (`.evtx`), collected `$MFT` files
+([docs/mft.md](docs/mft.md)), and registry hives (`regf` files such as SYSTEM, SOFTWARE,
+NTUSER.DAT) with their `.LOG1`/`.LOG2` transaction logs, which are replayed in memory only
+([docs/registry.md](docs/registry.md)). It records the time zone that the collected SYSTEM hive
+was set to, without ever applying it or the analysis host's zone. Other artifacts are discovered
+and reported as `unsupported`.
 
 ## Usage
 
@@ -65,17 +66,20 @@ All four files are written to a temporary name, flushed to disk and then renamed
 ### Identity and location of every event and error
 
 Every event and error carries `source.source_id`, `source.relative_path` (with `/` separators),
-`source.evidence_instance` and `source.artifact`. The source ID is `wlp-src-` followed by 16 hex
+`source.evidence_instance` and `source.artifact` (`evtx` or `mft`). The source ID is `wlp-src-` followed by 16 hex
 digits of SHA-256 over the relative path and the file's SHA-256, so it is stable across runs and
 machines and changes when the content does. EVTX events carry `locator.chunk_number`,
 `locator.file_offset` (the byte offset of the record in the file) and `locator.record_number`;
-registry events carry `locator.file_offset` and `cell_offset` of the key and `image`
-(`primary`, or `recovered` after log replay).
-Errors carry whatever part of that is known.
+`$MFT` events carry `locator.file_offset`, `locator.mft_entry` and `locator.mft_sequence` (the
+file's base record reference). Registry events carry `locator.file_offset` and `cell_offset` of
+the key and `image` (`primary`, or `recovered` after log replay). Errors carry whatever part of
+that is known.
 
 ### Times
 
-`time` comes from `System/TimeCreated/@SystemTime` and `written_time` from the record header.
+For EVTX, `time` comes from `System/TimeCreated/@SystemTime` and `written_time` from the record
+header. For `$MFT`, each event is one distinct time of a `$STANDARD_INFORMATION` or `$FILE_NAME`
+attribute, with MACB flags ([docs/mft.md](docs/mft.md)).
 Both keep the full 100 ns FILETIME precision, as text (`2019-03-08T20:26:17.2354058Z`, always
 UTC) and as the raw FILETIME integer. `status` is `valid`, `missing` (no such field) or `invalid`
 (present but not a usable time; a zero FILETIME counts as invalid, with `reason: "unset"`), so a
@@ -86,14 +90,14 @@ missing time is never shown as a real one. The analysis host's time zone is neve
 | Disposition | Meaning |
 |---|---|
 | `parsed_with_events` | Decoded without errors, events written. |
-| `parsed_no_events` | Decoded without errors, no records in it (transaction logs, which add no events of their own). |
+| `parsed_no_events` | Decoded without errors, no records in it (for `$MFT`: no `$SI` or `$FN` attribute; registry transaction logs add no events of their own). |
 | `partial` | Decoded, events written, but some chunks or records could not be read (see errors). |
-| `failed` | Recognised as EVTX or a registry file but nothing could be decoded (for a transaction log: its base block is invalid). |
-| `unsupported` | Not an artifact type this version decodes, an old-format (Windows XP to 8.0) or orphan transaction log. |
+| `failed` | Recognised as EVTX, `$MFT` or a registry file but nothing could be decoded (for a transaction log: its base block is invalid). |
+| `unsupported` | Not an artifact type this version decodes, or an old-format (Windows XP to 8.0) or orphan registry transaction log. |
 | `excluded` | Symbolic link or special file; not read. |
 | `not_run` | Not processed because the run stopped early. |
 
-### Event fields
+### Event fields (EVTX)
 
 `event` holds the `System` fields (`provider`, `event_id`, `level`, `channel`, `computer`,
 `event_record_id`, ...), `payload` (every `EventData`/`UserData` value in order, as
@@ -128,6 +132,7 @@ WLP_SAMPLES=.samples WLP_REGISTRY_SAMPLES=.samples-registry cargo test -- --incl
 ## Documents
 
 - [docs/decoder-evaluation.md](docs/decoder-evaluation.md): why the EVTX decoder is the Rust `evtx` crate.
+- [docs/mft.md](docs/mft.md): `$MFT` input: detection, events, times, paths, damage handling, memory.
 - [docs/registry.md](docs/registry.md): registry hives, log replay, the evidence time zone, and their verification.
 - [docs/samples.md](docs/samples.md): sample provenance, hashes and redistribution terms.
 - [docs/verification.md](docs/verification.md): what was checked, how, the results, and what is not verified.

@@ -1,6 +1,6 @@
 # Samples: provenance, pins and redistribution terms
 
-No sample log or hive is committed to this repository. `tests/fixtures/samples.lock` (EVTX) and
+No sample log, `$MFT` or hive is committed to this repository. `tests/fixtures/samples.lock` (EVTX, `$MFT`) and
 `tests/fixtures/registry-samples.lock` (registry, see the last section) pin every sample
 to an upstream commit, path, size and SHA-256, and `scripts/fetch-samples.sh` downloads them
 from that commit and refuses any file whose hash differs. Tests and CI use the fetched copies.
@@ -20,6 +20,8 @@ Downloading a file from its public upstream commit for testing is not redistribu
 project. If a sample is later found to carry clear terms, it can be committed then.
 
 ## Pinned files
+
+68 files: 45 EVTX-related files (below) and 23 `$MFT`-related files (next section).
 
 45 files: 39 from omerbenamram/evtx (28 top-level logs, 8 under `mta/`, and `windows/types.evtx`
 with `windows/types.evtx.jsonl` and `windows/samples.jsonl`, Windows' own wevtapi rendering of
@@ -73,6 +75,52 @@ them as `unsupported`.
 | `omerbenamram-evtx/windows/types.evtx` | omerbenamram/evtx | 69632 | `86f1108825e57763c49000790c5defbc469776c8b5e37be0187f5f9c6da45007` |
 | `omerbenamram-evtx/windows/types.evtx.jsonl` | omerbenamram/evtx | 115244 | `2980be68237004fbfd9bd440b39aae8f46ff92593149ae419b37d00c89caae6a` |
 | `omerbenamram-evtx/windows/samples.jsonl` | omerbenamram/evtx | 648378 | `058d15c7953759df1c0de4053bc14e0b7a30e0fd16299e27459853f1a5455b1b` |
+
+## `$MFT` samples
+
+23 files from [omerbenamram/mft](https://github.com/omerbenamram/mft) at commit
+`45ec1a8d2b22752d5e2b0f45f4407abcf1538edc` (the `mft` crate's own repository; code MIT OR
+Apache-2.0). Like the EVTX samples they are fetched by hash and **not committed**:
+
+| Files | Terms stated for the data | Decision |
+|---|---|---|
+| `samples/MFT` (13,088 records) and the 9 single records `samples/entry_*` | None. The repository does not say where they came from. | Not committed. Fetched by hash. |
+| `samples/ntfs1-gen2.MFT` and `testdata/ntfs/ntfs1-gen2.xml` (fiwalk DFXML of the same image) | NPS 2009 NTFS1 image from Digital Corpora / CFReDS (`testdata/ntfs/README.md`). Digital Corpora's terms were not verified here. | Not committed. Fetched by hash. |
+| `testdata/win11/system.MFT` and the 7 records `testdata/win11/entry_*` | Cut from the "Bart" Windows 11 image (Mourinho, Candeias and Bravo, Instituto Politécnico de Beja, Zenodo record 10070982), **CC-BY-4.0**, per `testdata/win11/NOTICE.md`. | Redistributable with attribution, but not needed in the repository: fetched by hash with its `NOTICE.md`, which WLP lists as `unsupported`. |
+| `testdata/entry_long_name_and_res_ads_002`, `testdata/entry_super_long_name_001` | None. | Not committed. Fetched by hash. |
+
+The only `$MFT` committed is `tests/fixtures/mft/synth.MFT` (405 records, SHA-256
+`d3e1522ddad88d1f845ea064439ac5ada5f29cf4be49718434e5334baa0d3c6a`) with its ground truth
+`synth-truth.json` (`cc80295ba4594cba006171082278a47e784d9c29aae5566f6dd35c870ebd1498`). The
+project generated both with `eval/dependency-proof/tools/mk_ntfs_synth.py` (mkntfs and ntfs-3g on
+an empty image; synthetic content only), so their terms are clear. They are the same bytes as
+`eval/dependency-proof/samples/synthetic/`.
+
+| Local path | Bytes | SHA-256 |
+|---|---:|---|
+| `omerbenamram-mft/samples/MFT` | 13402112 | `c78f4968345b70783fbf6573d86c4bf300295ae26ddde4033dd1037b802e13c1` |
+| `omerbenamram-mft/samples/ntfs1-gen2.MFT` | 98304 | `e9be4a7634de8c453b16542f11e9de671c23497a0d7459e13d10564f462a6384` |
+| `omerbenamram-mft/testdata/ntfs/ntfs1-gen2.xml` | 2341489 | `efe48e07ed327d3b80f6b208c6dace55e17a0c23636d4cdf831b17a260daaab8` |
+| `omerbenamram-mft/testdata/win11/system.MFT` | 34816 | `c2cff41973b12243fe63900cdc2b02bbd0479350b44fc652437e1fcb17ead403` |
+| `omerbenamram-mft/testdata/win11/NOTICE.md` | 1830 | `2fe9c79c4fcf20e7e54f169fe8df5a40db5cdf819eaa4e17c5b7ae362f1e471f` |
+| `omerbenamram-mft/testdata/win11/entry_40_logged_utility_stream_dsc` | 1024 | `39343f4b70bc3711dbc4477f14abfa953e51c566c9c9c85a17f1e1dcda4e0c06` |
+| `omerbenamram-mft/testdata/win11/entry_205_ea_kernel_purge` | 1024 | `5265cc8f709b471b435cb051ff2da43a8a2dbf857ecae6d9d69a556d2ce508f4` |
+| `omerbenamram-mft/testdata/win11/entry_358_appexeclink` | 1024 | `ce7147ef2de3e18fa510c65ad7fef488be7cb33ffa3737c899d060f2f5f7f51e` |
+| `omerbenamram-mft/testdata/win11/entry_45647_hard_links` | 1024 | `8e673f39a5491131bc3654f58dac91c2e02605063fc284988efce8d2bf6a9869` |
+| `omerbenamram-mft/testdata/win11/entry_95063_usn_journal` | 1024 | `16d563481f772390bca608842fb6a8a40eb96e54794effb480ccb939116fcaf2` |
+| `omerbenamram-mft/testdata/win11/entry_100558_cloud_files_placeholder` | 1024 | `6853773ba821cae352855f4902a166bf0bffc7f7d9b473cc13c819cf1745e37d` |
+| `omerbenamram-mft/testdata/win11/entry_137062_onedrive_folder` | 1024 | `8356ad0aa9c3c6f8fc75b5e35e4892bd9171870651194bd55b2208b41efea3ec` |
+| `omerbenamram-mft/samples/entry_102130_fixup_issue` | 1024 | `1255963cc7b995171f8626509a7135ac933bcc61eccd815ebfff313221fa81c8` |
+| `omerbenamram-mft/samples/entry_62525_dos_name_extension` | 1024 | `c2d5c69b907105941653bd3a3ecc749a8fa845ecf84f70beea976bcada73e8b1` |
+| `omerbenamram-mft/samples/entry_6645_dos_name_base` | 1024 | `a1a27241348a3fa1e3561e7561d0b29623a17dcc467a2af62313c1e7bc4339d4` |
+| `omerbenamram-mft/samples/entry_76746_deleted_base` | 1024 | `bed54d3683825e1f5ec111e45432162a89caf54e4be7393a32674db451e42468` |
+| `omerbenamram-mft/samples/entry_77871_deleted_extension` | 1024 | `b92950ccf2afdd7070807a84b2c464d8f7ce84b70391116ed0a990cab2c9c432` |
+| `omerbenamram-mft/samples/entry_87354_extended_attributes` | 1024 | `125d8f908f3dec1257d98f01fc678874445c1e533de3e02de21b1c25bade4f57` |
+| `omerbenamram-mft/samples/entry_data_run_at_offset` | 1024 | `d213f218b0dc75c08e9ba54083d051a2153d7c98d16229c78ac6bc9f12328706` |
+| `omerbenamram-mft/samples/entry_multiple_index_root_entries` | 1024 | `c5a2e58aa9857bdd597930ff17b703d360c35cc7f4b6c9650a3aecca90b4d233` |
+| `omerbenamram-mft/samples/entry_single_file` | 1024 | `2b8a700716f1dda596551bde7d351dbc053c1c1e08e919aec2d2afc45c748b3b` |
+| `omerbenamram-mft/testdata/entry_long_name_and_res_ads_002` | 1024 | `cc0809fb67066518450250d84eae61bef69143e1bf23c673b49c296ecba57c32` |
+| `omerbenamram-mft/testdata/entry_super_long_name_001` | 1024 | `3918b5d471a894c64bd55f0545873005c9170a096db4978091fb0a7b6f03426a` |
 
 ## Registry samples
 

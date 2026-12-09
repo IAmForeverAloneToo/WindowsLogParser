@@ -12,6 +12,10 @@ input files and checks:
     (header magic, and the trailing copy of its size unless the event carries
     WLP's note that the copy does not match) whose record number and header
     FILETIME equal the event's
+  - every $MFT event's locator points at a FILE record whose sequence number
+    and base reference equal the event's, which holds the event's attribute
+    (by type and instance), and whose raw FILETIMEs, read here after applying
+    the update sequence fixups, equal the event's times
   - every registry key event read from the primary file (locator image
     "primary") points at an allocated nk cell whose last-write FILETIME and
     name equal the event's; events from a replayed image are counted, since
@@ -74,6 +78,58 @@ def check_key(o, h, n, f, problems, counts):
     counts["checked_against_primary_file"] += 1
 
 
+TIME_POS = {"created": 0, "modified": 1, "entry_modified": 2, "accessed": 3}
+
+
+def check_mft_event(h, o, f):
+    """Read the event's record and attribute from the input file and compare."""
+    probs = []
+    rs = (f.get("mft") or {}).get("record_size") or 0
+    loc, ev = o["locator"], o["event"]
+    off = loc["file_offset"]
+    if not rs or off % rs or off // rs != ev["record"]["entry"]:
+        return ["$MFT locator offset %s is not record %s" % (off, ev["record"]["entry"])]
+    h.seek(off)
+    r = bytearray(h.read(rs))
+    if len(r) < rs or r[:4] != b"FILE":
+        return ["no FILE record at offset %d" % off]
+    usa_off, usa_n = struct.unpack_from("<HH", r, 4)
+    for i in range(1, usa_n):
+        if i * 512 <= rs and usa_off + 2 * i + 2 <= rs:
+            r[i * 512 - 2:i * 512] = r[usa_off + 2 * i:usa_off + 2 * i + 2]
+    seq = struct.unpack_from("<H", r, 0x10)[0]
+    base = struct.unpack_from("<Q", r, 0x20)[0]
+    if seq != ev["record"]["sequence"]:
+        probs.append("record sequence %d, event says %d" % (seq, ev["record"]["sequence"]))
+    is_base = base == 0
+    if is_base != ev["record"]["is_base"]:
+        probs.append("record base reference disagrees with is_base")
+    want = (ev["record"]["entry"], seq) if is_base else (base & 0xFFFFFFFFFFFF, base >> 48)
+    if (loc["mft_entry"], loc["mft_sequence"]) != want:
+        probs.append("locator %s-%s, record says %s-%s" % (loc["mft_entry"], loc["mft_sequence"], *want))
+    typ = 0x10 if ev["attribute"] == "$STANDARD_INFORMATION" else 0x30
+    a = struct.unpack_from("<H", r, 0x14)[0]
+    while a + 8 <= rs:
+        t, ln = struct.unpack_from("<II", r, a)
+        if t == 0xFFFFFFFF or ln == 0:
+            break
+        if t == typ and r[a + 8] == 0 and struct.unpack_from("<H", r, a + 14)[0] == ev["attribute_instance"]:
+            vo = a + struct.unpack_from("<H", r, a + 20)[0] + (8 if typ == 0x30 else 0)
+            times = struct.unpack_from("<4Q", r, vo)
+            tf = o["time"]
+            got = tf["filetime"] if tf["status"] == "valid" else int(tf["raw"])
+            for name in ev["timestamps"]:
+                if times[TIME_POS[name]] != got:
+                    probs.append("%s %s is %d in the record, event says %d" % (ev["attribute"], name, times[TIME_POS[name]], got))
+            for name, pos in TIME_POS.items():
+                if name not in ev["timestamps"] and times[pos] == got:
+                    probs.append("%s %s has the event's value but is not in its timestamps" % (ev["attribute"], name))
+            return probs
+        a += ln
+    probs.append("%s instance %d not found in record %d" % (ev["attribute"], ev["attribute_instance"], ev["record"]["entry"]))
+    return probs
+
+
 def main(out, inp):
     problems = []
     m = json.load(open(os.path.join(out, "manifest.json"), encoding="utf-8"))
@@ -124,13 +180,15 @@ def main(out, inp):
             h = handles[sid]
             if s.get("artifact") == "registry_hive":
                 check_key(o, h, n, f, problems, reg_counts)
-                times = ("time",)
+                hdr = None
+            elif s.get("artifact") == "mft":
+                problems.extend("event line %d: %s" % (n, p) for p in check_mft_event(h, o, f))
+                hdr = None
             else:
-                times = ("time", "written_time")
-            h.seek(loc["file_offset"])
-            hdr = h.read(24)
-            if s.get("artifact") == "registry_hive":
-                pass
+                h.seek(loc["file_offset"])
+                hdr = h.read(24)
+            if hdr is None:
+                pass  # checked above
             elif len(hdr) < 24 or hdr[:4] != b"**\x00\x00":
                 problems.append("event line %d: no record header at %s:%d" % (n, f["relative_path"], loc["file_offset"]))
             else:
@@ -146,7 +204,9 @@ def main(out, inp):
                     problems.append("event line %d: record number %d at offset, event says %d" % (n, recno, loc["record_number"]))
                 if ft != o["written_time"].get("filetime") and o["written_time"]["status"] == "valid":
                     problems.append("event line %d: header FILETIME %d, event says %s" % (n, ft, o["written_time"].get("filetime")))
-            for tk in times:
+            for tk in ("time", "written_time"):
+                if tk not in o and s.get("artifact") in ("mft", "registry_hive"):
+                    continue
                 t = o[tk]
                 if t["status"] == "valid":
                     if t["value"] != ft_text(t["filetime"]):

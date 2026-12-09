@@ -18,6 +18,8 @@ evtx = { git = "https://github.com/omerbenamram/evtx", rev = "b8f839c0e655d7b823
 # the crates.io 1.0.1 release does not build (see docs/dependency-proof-mft-registry.md).
 notatin = { git = "https://github.com/strozfriedberg/notatin", rev = "ae3a70611bc37b2ca04637671ceb14ccab9d5a87" }
 jiff = "0.2"
+# $MFT decoder (see docs/dependency-proof-mft-registry.md and docs/mft.md).
+mft = { version = "=0.11.0", default-features = false }
 quick-xml = "0.38"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

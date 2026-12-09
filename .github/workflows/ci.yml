@@ -13,6 +13,8 @@ env:
   CARGO_TERM_COLOR: never
   # python-evtx is a test reference only; WLP never runs it.
   PYTHON_EVTX: "git+https://github.com/williballenthin/python-evtx@5427ea2321a452bae7ec51bd9eeb5de1e276ed3c"
+  # libfsntfs (pyfsntfs) is the independent $MFT reference; test-only, never linked.
+  LIBFSNTFS_PYTHON: "libfsntfs-python==20260827 --hash=sha256:1603c9c842157ea963e149312c93f4fe011f840a8edb3f7446f03ee5fef21eca"
   # yarp (GPL-3.0) is a registry test reference only; WLP never runs or links it.
   YARP: "git+https://github.com/msuhanov/yarp@125729d78cc1a72cda47e8e5d8ead260ee46a46c"
 
@@ -91,6 +93,25 @@ jobs:
       - name: Compare with Windows' own rendering (wevtapi XML published with the samples)
         run: python3 -I tools/decoder-eval/windows_check.py "$RUNNER_TEMP/out-linux" .samples tests/fixtures/windows-rendering-expected.json
 
+      - name: Install libfsntfs-python (test reference only, built from the pinned sdist)
+        run: |
+          echo "$LIBFSNTFS_PYTHON" > "$RUNNER_TEMP/req-fsntfs.txt"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install -q --no-binary :all: --require-hashes -r "$RUNNER_TEMP/req-fsntfs.txt"
+
+      - name: Compare $MFT events with libfsntfs and fiwalk DFXML, every attribute and path accounted for
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -I tools/mft_check.py "$RUNNER_TEMP/out-linux" .samples \
+            --dfxml omerbenamram-mft/samples/ntfs1-gen2.MFT=.samples/omerbenamram-mft/testdata/ntfs/ntfs1-gen2.xml
+
+      - name: Compare the synthetic $MFT with libfsntfs and its generator's ground truth
+        run: |
+          mkdir -p "$RUNNER_TEMP/synth/C"
+          cp tests/fixtures/mft/synth.MFT "$RUNNER_TEMP/synth/C/\$MFT"
+          ./target/release/wlp timeline "$RUNNER_TEMP/synth" --out "$RUNNER_TEMP/out-synth"
+          python3 -I tools/verify_output.py "$RUNNER_TEMP/out-synth" "$RUNNER_TEMP/synth"
+          "$RUNNER_TEMP/venv/bin/python" -I tools/mft_check.py "$RUNNER_TEMP/out-synth" "$RUNNER_TEMP/synth" \
+            --truth 'C/$MFT=tests/fixtures/mft/synth-truth.json'
+
       - name: Run wlp on every registry sample (expect exit 3) and check the output independently
         run: |
           set +e
@@ -120,6 +141,13 @@ jobs:
           for d in a b c; do cp .samples/omerbenamram-evtx/security_big_sample.evtx "$RUNNER_TEMP/big/$d/"; done
           python3 -I tools/peak_rss.py 64 -- ./target/release/wlp timeline "$RUNNER_TEMP/big" --out "$RUNNER_TEMP/out-big" --sort-memory-mb 8
           wc -l "$RUNNER_TEMP/out-big/timeline.jsonl"
+
+      - name: Bounded memory ($MFT of 130,880 records, 10 copies of the public sample end to end; 8 MiB sort budget)
+        run: |
+          mkdir -p "$RUNNER_TEMP/bigmft"
+          for i in 1 2 3 4 5 6 7 8 9 10; do cat .samples/omerbenamram-mft/samples/MFT; done > "$RUNNER_TEMP/bigmft/\$MFT"
+          python3 -I tools/peak_rss.py 64 -- ./target/release/wlp timeline "$RUNNER_TEMP/bigmft" --out "$RUNNER_TEMP/out-bigmft" --sort-memory-mb 8 --workers 1
+          wc -l "$RUNNER_TEMP/out-bigmft/timeline.jsonl"
 
       - name: Cross-build static Windows x64 binary (MinGW-w64)
         env:

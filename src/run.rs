@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::discover::{self, Discovered, Kind};
 use crate::evtx_source::{self, FileStats, Sink};
+use crate::mft_source::{self, MftStats};
 use crate::model::*;
 use crate::output::{self, OutFile, Written};
 use crate::report;
@@ -91,6 +92,8 @@ pub struct FileEntry {
     pub last_event_time: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evtx: Option<FileStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mft: Option<MftStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub registry: Option<crate::registry::FileStats>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -229,14 +232,16 @@ fn write_failed_manifest(
     f.finish().map(|_| ())
 }
 
+/// `decoder`/`decoder_source` name the EVTX decoder (kept from the first
+/// release); `decoders` names every decoder by artifact type.
 fn tool_meta() -> Value {
     serde_json::json!({
-        "name": "wlp",
-        "version": TOOL_VERSION,
-        "decoder": DECODER,
-        "decoder_source": DECODER_SOURCE,
-        "registry_decoder": crate::registry::DECODER,
-        "registry_decoder_source": crate::registry::DECODER_SOURCE,
+        "name": "wlp", "version": TOOL_VERSION, "decoder": DECODER, "decoder_source": DECODER_SOURCE,
+        "decoders": {
+            "evtx": {"decoder": DECODER, "source": DECODER_SOURCE},
+            "mft": {"decoder": mft_source::DECODER, "source": mft_source::DECODER_SOURCE},
+            "registry": {"decoder": crate::registry::DECODER, "source": crate::registry::DECODER_SOURCE},
+        },
     })
 }
 
@@ -399,6 +404,7 @@ fn run_inner(
                     first_event_time: None,
                     last_event_time: None,
                     evtx: None,
+                    mft: None,
                     registry: None,
                     path_not_unicode: d.lossy_name,
                 });
@@ -495,7 +501,7 @@ fn run_inner(
         "status": status,
         "tool": tool_meta(),
         "evidence_instance": ev,
-        "artifact_types_decoded": ["evtx", crate::registry::ARTIFACT_HIVE, crate::registry::ARTIFACT_LOG],
+        "artifact_types_decoded": ["evtx", "mft", crate::registry::ARTIFACT_HIVE, crate::registry::ARTIFACT_LOG],
         "time_zone": &time_zone,
         "totals": totals,
         "files": files,
@@ -579,6 +585,12 @@ fn process_job(
     Ok(vec![(job.i, process_one(job.d, ev, sink)?)])
 }
 
+/// Per-artifact decoder statistics.
+enum Stats {
+    Evtx(FileStats),
+    Mft(MftStats),
+}
+
 fn process_one(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<JobResult> {
     sink.reset();
     let base =
@@ -597,6 +609,7 @@ fn process_one(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<Jo
             first_event_time: None,
             last_event_time: None,
             evtx: None,
+            mft: None,
             registry: None,
             path_not_unicode: d.lossy_name,
         };
@@ -675,29 +688,46 @@ fn process_one(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<Jo
     }
     let is_evtx =
         discover::has_evtx_magic(&d.abs).unwrap_or(false) || discover::has_evtx_extension(&d.rel);
-    if !is_evtx {
-        let changed = discover::sha256_file(&d.abs)
-            .map(|h| h != sha_before)
-            .unwrap_or(true);
-        return Ok(JobResult {
-            entry: base(
-                source_id,
-                Disposition::Unsupported,
-                "not an artifact type this release decodes (EVTX, registry hives and their transaction logs)".into(),
-                Some(sha_before),
-                None,
-            ),
-            input_changed: changed,
-        });
-    }
+    let artifact = if is_evtx {
+        Ok("evtx")
+    } else if mft_source::has_mft_mirror_name(&d.rel) {
+        Err("$MFTMirr holds copies of the first $MFT records; not decoded, so they are not duplicated")
+    } else if mft_source::has_mft_magic(&d.abs).unwrap_or(false) || mft_source::has_mft_name(&d.rel)
+    {
+        Ok("mft")
+    } else {
+        Err("not a recognised artifact (no EVTX, $MFT or registry signature, or EVTX or $MFT name); this release decodes EVTX, $MFT and registry hives with their transaction logs")
+    };
+    let artifact = match artifact {
+        Ok(a) => a,
+        Err(why) => {
+            let changed = discover::sha256_file(&d.abs)
+                .map(|h| h != sha_before)
+                .unwrap_or(true);
+            return Ok(JobResult {
+                entry: base(
+                    source_id,
+                    Disposition::Unsupported,
+                    why.into(),
+                    Some(sha_before),
+                    None,
+                ),
+                input_changed: changed,
+            });
+        }
+    };
     let src = SourceRef {
         source_id: source_id.clone(),
         relative_path: d.rel.clone(),
         evidence_instance: ev.to_string(),
-        artifact: "evtx",
+        artifact,
     };
     let res = catch_unwind(AssertUnwindSafe(|| {
-        evtx_source::process(&d.abs, &src, sink)
+        if artifact == "mft" {
+            mft_source::process(&d.abs, &src, sink).map(Stats::Mft)
+        } else {
+            evtx_source::process(&d.abs, &src, sink).map(Stats::Evtx)
+        }
     }));
     let stats = match res {
         Ok(Ok(s)) => Some(s),
@@ -727,9 +757,16 @@ fn process_one(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<Jo
     let changed = discover::sha256_file(&d.abs)
         .map(|h| h != sha_before)
         .unwrap_or(true);
-    let unreadable = stats.as_ref().is_some_and(|s| s.unreadable);
+    let unreadable = stats.as_ref().is_some_and(|s| match s {
+        Stats::Evtx(s) => s.unreadable,
+        Stats::Mft(s) => s.unreadable,
+    });
     let (disposition, reason) = match (errors > 0, events > 0) {
         (false, true) => (Disposition::ParsedWithEvents, "decoded".to_string()),
+        (false, false) if artifact == "mft" => (
+            Disposition::ParsedNoEvents,
+            "decoded; no record holds a $STANDARD_INFORMATION or $FILE_NAME attribute".to_string(),
+        ),
         (false, false) => (
             Disposition::ParsedNoEvents,
             "decoded; the file holds no records".to_string(),
@@ -737,6 +774,10 @@ fn process_one(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<Jo
         (true, true) => (
             Disposition::Partial,
             format!("decoded with {errors} error(s); see errors.jsonl"),
+        ),
+        (true, false) if unreadable && artifact == "mft" => (
+            Disposition::Failed,
+            "$MFT could not be opened or no record size could be determined".to_string(),
         ),
         (true, false) if unreadable => (
             Disposition::Failed,
@@ -752,16 +793,23 @@ fn process_one(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<Jo
         disposition,
         reason,
         Some(sha_before),
-        Some("evtx"),
+        Some(artifact),
     );
     entry.events = events;
     entry.errors = errors;
     entry.warnings = warnings;
-    if let Some(s) = &stats {
-        entry.first_event_time = s.first_time.and_then(format_ticks);
-        entry.last_event_time = s.last_time.and_then(format_ticks);
+    let (first, last) = match &stats {
+        Some(Stats::Evtx(s)) => (s.first_time, s.last_time),
+        Some(Stats::Mft(s)) => (s.first_time, s.last_time),
+        None => (None, None),
+    };
+    entry.first_event_time = first.and_then(format_ticks);
+    entry.last_event_time = last.and_then(format_ticks);
+    match stats {
+        Some(Stats::Evtx(s)) => entry.evtx = Some(s),
+        Some(Stats::Mft(s)) => entry.mft = Some(s),
+        None => {}
     }
-    entry.evtx = stats;
     Ok(JobResult {
         entry,
         input_changed: changed,
@@ -813,9 +861,23 @@ fn reconcile(
                 "timeline.jsonl line {n}: source_id/relative_path mismatch"
             ));
         }
+        if v["source"]["artifact"].as_str() != f.artifact {
+            return Err(format!(
+                "timeline.jsonl line {n}: artifact differs from the manifest"
+            ));
+        }
         let off = v["locator"]["file_offset"].as_u64();
-        let needs_record = v["source"]["artifact"] == "evtx";
-        if off.is_none() || (needs_record && v["locator"]["record_number"].as_u64().is_none()) {
+        let loc = &v["locator"];
+        let located = match f.artifact {
+            Some("mft") => {
+                loc["mft_entry"].as_u64().is_some() && loc["mft_sequence"].as_u64().is_some()
+            }
+            Some("registry_hive") => {
+                loc["cell_offset"].as_u64().is_some() && loc["image"].as_str().is_some()
+            }
+            _ => loc["record_number"].as_u64().is_some(),
+        };
+        if off.is_none() || !located {
             return Err(format!(
                 "timeline.jsonl line {n}: incomplete record locator"
             ));

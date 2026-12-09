@@ -1,4 +1,6 @@
-# Verification of the first slice (`wlp timeline`, EVTX)
+# Verification of `wlp timeline` (EVTX and `$MFT`)
+
+The EVTX slice is first; [the `$MFT` input](#mft) follows.
 
 Registry hives, transaction-log replay and the evidence time zone are verified in
 [registry.md](registry.md#verification).
@@ -12,10 +14,10 @@ under "Run on Linux" was run on Linux x86_64 with Rust 1.97.0 during development
 | Check | Command | Result |
 |---|---|---|
 | Format, lint | `cargo fmt --check`, `cargo clippy --all-targets --release` | clean, no warnings (CI uses `-D warnings`) |
-| Unit and CLI tests | `cargo test --release` | 15 unit and 7 CLI tests pass |
-| Samples fetched and pinned | `scripts/fetch-samples.sh .samples` | 45 files, every SHA-256 matches `tests/fixtures/samples.lock` |
-| Sample tests | `WLP_SAMPLES=.samples cargo test --release -- --include-ignored` | 3 sample tests pass |
-| Full run | `wlp timeline .samples --out out --evidence-instance public-samples` | exit 3; 45 files, 109,151 events, 18 error lines, 17 warning lines |
+| Unit and CLI tests | `cargo test --release` | 20 unit, 7 CLI and 5 `$MFT` tests pass |
+| Samples fetched and pinned | `scripts/fetch-samples.sh .samples` | 68 files (45 EVTX-related, 23 `$MFT`-related), every SHA-256 matches `tests/fixtures/samples.lock` |
+| Sample tests | `WLP_SAMPLES=.samples cargo test --release -- --include-ignored` | 3 sample tests and 1 sample unit test pass |
+| Full run | `wlp timeline .samples --out out --evidence-instance public-samples` | exit 3; 68 files, 166,444 events (109,151 EVTX, 57,293 `$MFT`), 18 error lines, 18 warning lines (the 18th is the `$MFT` fixup warning below) |
 | Independent output check | `python3 -I tools/verify_output.py out .samples` | ok, 0 problems |
 | Record-by-record comparison with python-evtx | `python3 -I tools/decoder-eval/fixture_check.py .samples out refcache tests/fixtures/expected-differences.json` | 0 unexplained differences; counts equal the expected file |
 | Comparison with Windows' own rendering | `python3 -I tools/decoder-eval/windows_check.py out .samples tests/fixtures/windows-rendering-expected.json` | 0 unexplained differences in 785 records |
@@ -109,3 +111,96 @@ check fails on any change in these counts, in either direction.
 - **Long paths and non-Unicode names on Windows.** Discovery records non-Unicode names with
   replacement characters (`path_not_unicode` in the manifest); this was not exercised on Windows.
 - **Private or customer evidence.** None was used, by design.
+
+<a id="mft"></a>
+## `$MFT` input
+
+Design and output: [mft.md](mft.md). Everything below was run on Linux x86_64 (Rust 1.97.0)
+during development, and CI repeats it.
+
+| Check | Command | Result |
+|---|---|---|
+| `$MFT` tests | `cargo test --release --test mft` | 5 pass (below) |
+| Path cache bound | unit tests `path_cache_bound_changes_nothing` (synthetic) and `..._on_public_sample` (`samples/MFT`) | byte-identical events and errors with a 1-entry or 16-entry cache |
+| Attribute-by-attribute comparison with libfsntfs | `python -I tools/mft_check.py out .samples --dfxml omerbenamram-mft/samples/ntfs1-gen2.MFT=…/ntfs1-gen2.xml` | 21 `$MFT` files; **31,755 of 31,755** `$SI`/`$FN` attributes match on all four raw FILETIMEs and, for `$FN`, name, namespace and parent reference; 0 on either side unmatched; **57,293 of 57,293** paths and path statuses equal a rebuild from libfsntfs data; record sequence numbers and allocation agree; fiwalk DFXML 19 of 19 files (path and four `$SI` times) |
+| Synthetic volume against libfsntfs and its generator | `wlp timeline synth --out o` then `mft_check.py o synth --truth 'C/$MFT=tests/fixtures/mft/synth-truth.json'` | 810 of 810 attributes, 2,970 of 2,970 paths; ground truth 322 of 322 files (path, `$SI` created, modified and accessed to 100 ns), 121 of 121 hard-link paths, the deleted file found with its path |
+| Independent output check, now with raw `$MFT` bytes | `python3 -I tools/verify_output.py out .samples` | ok. For every `$MFT` event it reads the record at the locator, applies the fixups itself, finds the attribute by type and instance and checks every FILETIME the event names (and that no other one has the event's value), the sequence number and the base reference |
+| EVTX unchanged | `fixture_check.py` (python-evtx) and `windows_check.py` on the same full run | same results as before (see above) |
+| Bounded memory | `peak_rss.py 64 -- wlp timeline bigmft --out o --sort-memory-mb 8 --workers 1` | a 128 MB `$MFT` (130,880 records, the public sample 10 times end to end), 570,200 events, 443 MB timeline: peak RSS 14.4 MiB; 172.5 MiB with the default budget and an identical timeline. 3 × 13 MB: 15.2 MiB |
+
+libfsntfs (`libfsntfs-python` 20260827, built from its sdist, SHA-256
+`1603c9c842157ea963e149312c93f4fe011f840a8edb3f7446f03ee5fef21eca`, LGPL-3.0) is Joachim Metz's NTFS
+library, the one Plaso uses; it shares no code with the `mft` crate. It is a test reference only.
+Two adjustments in the comparison, both in `tools/mft_check.py`:
+
+- libfsntfs merges the attributes of extension records into their base record; WLP emits each
+  from the record that holds it and attributes it to the base record. The comparison is per base
+  record.
+- libfsntfs will not open a file whose record 0 is not `$MFT`. The 8 single-record samples that
+  libfsntfs refused are read behind a donor record 0 (record 0 of the synthetic MFT) and moved
+  back to position 0. The other single-record samples open directly.
+
+The path rebuild uses WLP's documented rules on libfsntfs's names and references, so it checks
+the implementation of the rules, not the rules. The rules themselves are checked against ground
+truth: the synthetic generator's paths, the DFXML paths (TSK-based), and the `mft` crate's own
+resolver, whose sequence rule WLP adopts.
+
+### What the `$MFT` tests check
+
+`tests/mft.rs` (no downloaded samples needed):
+
+- **Mixed tree.** The healthy synthetic `$MFT` next to: a copy truncated inside record 100; a torn
+  write (a sector-end word changed in record 71); an attribute length of 0 (record 72); a `$FN`
+  name length past its value (record 76); a record signature overwritten and another marked
+  `BAAD`; a directory's record made unreadable; all-zero, random, empty and 100-byte files named
+  `$MFT`; a text file starting with "FILE"; and a `$MFTMirr`. Exit 3. The healthy file is
+  `parsed_with_events` with 2,970 events. Each damaged copy is `partial` (or `parsed_with_events`
+  for the torn write, with a warning) with exactly one located error per damage (file offset and
+  MFT entry), and the events of every record the damage did not touch are byte-identical to the
+  healthy file's. The torn record's events carry a note; the damaged `$FN` leaves the record's
+  `$SI` events in place; files under the unreadable directory keep their events with
+  `<unresolved:66-1>\resident.txt` and `parent_unreadable`. Whole-file failures are `failed`;
+  the look-alikes are `unsupported`. Inputs unchanged.
+- **Ground truth.** All 322 files: path, `$SI` created, modified and accessed to 100 ns; the zero
+  and `0x7FFFFFFFFFFFFFFF` times are `invalid` with their raw value, 1950 and 2500 are valid; 121
+  hard-link paths; extension-record attributes attributed to the base record; the deleted file
+  with `in_use: false` and its full path; the root's path `\`; reserved records `no_name`; invalid
+  times after every valid one.
+- **Determinism.** Identical outputs with 1, 3 and 8 workers, a 1 MiB sort budget, and from inside
+  the input directory with a relative path (run metadata excepted). The sample determinism test
+  now also includes the 13 MB public `samples/MFT` and `ntfs1-gen2.MFT`.
+- **Random damage.** 24 copies with 300 random bytes each: no decoder panic, readback passes, the
+  healthy copy is unaffected and every copy still yields over 2,000 events.
+- **Write failure.** A file-size limit while writing `timeline.jsonl` of an `$MFT` run: exit 2,
+  "FAILED", no timeline under its final name, manifest `failed` (Unix only).
+
+### `$MFT` files in the full run
+
+| File | Disposition | Records | Events | `$SI`+`$FN` | In use / not / extension | Never used or blank | Invalid times | Unresolved paths |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| `samples/MFT` | parsed_with_events | 13,088 | 57,020 | 31,570 | 11,837 / 1,227 / 4 | 20 | 4 | 1,149 |
+| `samples/ntfs1-gen2.MFT` | parsed_with_events | 96 | 147 | 99 | 42 / 0 / 36 | 18 | 0 | 4 |
+| `testdata/win11/system.MFT` | parsed_with_events | 34 | 55 | 48 | 26 / 0 / 0 | 8 | 0 | 4 |
+| 16 single records (`entry_*`) | parsed_with_events | 1 each | 71 | 38 | | 0 | 0 | 71 |
+| `samples/entry_77871_deleted_extension`, `samples/entry_data_run_at_offset` | parsed_no_events | 1 each | 0 | 0 | 0 / 0 / 1 each | 0 | 0 | 0 |
+
+- The 4 invalid times in `samples/MFT` are the zero `$FN` times of record 9 (`$Secure`).
+- Unresolved paths: in `samples/MFT`, 1,145 events of deleted files whose parent directory's
+  record was reused (`parent_reused`), and the 4 `no_name` events of reserved records 12 to 15
+  (also the 4 in each of the other two); every single record's parent is outside the file
+  (`parent_unreadable`). libfsntfs data gives the same statuses.
+- `ntfs1-gen2.MFT` records 86 and 87 hold only update sequence stamps and are counted as blank, not
+  as errors; libfsntfs also reads them as empty.
+- The one `$MFT` warning: `mft.fixup_mismatch` on `samples/entry_102130_fixup_issue` (a sample
+  published for exactly that); its 4 events carry the note.
+
+### `$MFT`: not verified
+
+- **4 KiB records**: no public sample and no generator; untested.
+- **Native Windows**: the `$MFT` tests and the full run with `verify_output.py` and the
+  Windows-equals-Linux comparison are in the Windows CI job; see the pull request's CI run for
+  the result. libfsntfs is not built on Windows, so the libfsntfs comparison runs on Linux only.
+- **Large real MFTs**: the largest real input is 13 MB; the 128 MB one is that sample repeated,
+  which exercises memory but not a real volume's directory structure.
+- **Non-resident `$ATTRIBUTE_LIST`** with a primary name only in an extension record: the code path
+  that uses the `mft` crate's whole-MFT extension index is not exercised by any sample.
