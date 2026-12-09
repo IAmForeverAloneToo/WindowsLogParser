@@ -109,6 +109,38 @@ impl TimeField {
         }
     }
 
+    /// A raw FILETIME as stored on disk (unsigned). Zero is "unset" and values
+    /// above `i64::MAX` or past year 9999 are invalid; both keep `raw`.
+    pub fn from_filetime(raw: u64, field: &'static str) -> TimeField {
+        let mut f = match i64::try_from(raw) {
+            Ok(t) => TimeField::from_ticks(t, field),
+            Err(_) => TimeField {
+                status: TimeStatus::Invalid,
+                value: None,
+                filetime: None,
+                raw: None,
+                reason: Some("FILETIME out of supported range".into()),
+                field,
+            },
+        };
+        if f.status == TimeStatus::Invalid {
+            f.raw = Some(raw.to_string());
+        }
+        f
+    }
+
+    /// The value is absent by design (for example a record type without a time).
+    pub fn missing(reason: &str, field: &'static str) -> TimeField {
+        TimeField {
+            status: TimeStatus::Missing,
+            value: None,
+            filetime: None,
+            raw: None,
+            reason: Some(reason.to_string()),
+            field,
+        }
+    }
+
     pub fn from_rendered(raw: Option<&str>, field: &'static str) -> TimeField {
         let raw = match raw {
             None => {
@@ -203,6 +235,19 @@ mod tests {
         assert_eq!(v.status, TimeStatus::Valid);
         assert_eq!(v.value.as_deref(), Some("2016-07-08T18:12:51.6800000Z"));
         assert_eq!(v.raw.as_deref(), Some("2016-07-08T18:12:51.68Z"));
+        let u = TimeField::from_filetime(u64::MAX, "x");
+        assert_eq!(
+            (u.status, u.raw.as_deref()),
+            (TimeStatus::Invalid, Some("18446744073709551615"))
+        );
+        let z = TimeField::from_filetime(0, "x");
+        assert_eq!(
+            (z.status, z.raw.as_deref()),
+            (TimeStatus::Invalid, Some("0"))
+        );
+        let v = TimeField::from_filetime(131124751716816408, "x");
+        assert_eq!(v.value.as_deref(), Some("2016-07-08T18:12:51.6816408Z"));
+        assert_eq!(v.raw, None);
         // FILETIME maximum is far past year 9999: reported invalid, not clamped
         assert_eq!(
             TimeField::from_ticks(i64::MAX, "x").status,

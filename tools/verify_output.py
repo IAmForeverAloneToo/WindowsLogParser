@@ -16,6 +16,9 @@ input files and checks:
     and base reference equal the event's, which holds the event's attribute
     (by type and instance), and whose raw FILETIMEs, read here after applying
     the update sequence fixups, equal the event's times
+  - every USN event's locator points at a USN record in the journal whose
+    length, version, USN, raw FILETIME, references, reason/source/attribute
+    bits and name equal the event's (read here from the bytes, with struct)
   - every valid time's text equals its FILETIME computed here with integer arithmetic
   - the timeline is in order
   - output SHA-256s and line counts equal the manifest's
@@ -30,6 +33,70 @@ import struct
 import sys
 
 EPOCH = datetime.datetime(1601, 1, 1)
+
+
+def check_usn_record(h, n, rel, o):
+    """The bytes at the event's locator are the USN record the event describes."""
+    loc, u, t = o["locator"], o["usn"], o["time"]
+    bad = []
+    h.seek(loc["file_offset"])
+    rec = h.read(u["record_length"])
+    if len(rec) < 8 or len(rec) != u["record_length"]:
+        return ["event line %d: no whole USN record at %s:%d" % (n, rel, loc["file_offset"])]
+    length, major, minor = struct.unpack_from("<IHH", rec, 0)
+    if length != u["record_length"] or "%d.%d" % (major, minor) != u["record_version"]:
+        bad.append("event line %d: record header %d/%d.%d differs" % (n, length, major, minor))
+        return bad
+    def ref(raw, wide):
+        r = {"raw": ("0x%032x" if wide else "0x%016x") % raw}
+        if raw >> 64 == 0:
+            r = {"entry": raw & 0xFFFFFFFFFFFF, "sequence": (raw >> 48) & 0xFFFF, **r}
+        return r
+    if major == 2:
+        fref, pref, usn, ft, reason, src, sec, attrs, nlen, noff = struct.unpack_from("<QQQQIIIIHH", rec, 8)
+        wide = False
+    elif major == 3:
+        lo, hi, plo, phi = struct.unpack_from("<QQQQ", rec, 8)
+        fref, pref = lo | hi << 64, plo | phi << 64
+        usn, ft, reason, src, sec, attrs, nlen, noff = struct.unpack_from("<QQIIIIHH", rec, 40)
+        wide = True
+    else:
+        lo, hi, plo, phi = struct.unpack_from("<QQQQ", rec, 8)
+        fref, pref = lo | hi << 64, plo | phi << 64
+        usn, reason, src, remaining, count, esize = struct.unpack_from("<QIIIHH", rec, 40)
+        ext = [list(struct.unpack_from("<QQ", rec, 64 + 16 * i)) for i in range(count)]
+        if u.get("ranges") != {"remaining_extents": remaining, "extents": ext}:
+            bad.append("event line %d: V4 extents differ" % n)
+        ft = None
+    want = {
+        "usn": usn, "loc_usn": usn,
+        "reason_flags": "0x%08x" % reason, "source_info_flags": "0x%08x" % src,
+        "file_reference": ref(fref, major != 2), "parent_reference": ref(pref, major != 2),
+    }
+    got = {
+        "usn": u["usn"], "loc_usn": loc["usn"],
+        "reason_flags": u["reason_flags"], "source_info_flags": u["source_info_flags"],
+        "file_reference": u["file_reference"], "parent_reference": u["parent_reference"],
+    }
+    if ft is not None:
+        want.update({"security_id": sec, "file_attribute_flags": "0x%08x" % attrs})
+        got.update({"security_id": u["security_id"], "file_attribute_flags": u["file_attribute_flags"]})
+        name = rec[noff:noff + nlen].decode("utf-16-le", "surrogatepass")
+        if not u.get("file_name_escaped"):
+            want["file_name"] = name
+            got["file_name"] = u["file_name"]
+        if t["status"] == "valid":
+            want["filetime"], got["filetime"] = ft, t["filetime"]
+        else:
+            want["raw"], got["raw"] = str(ft), t.get("raw")
+            if t["status"] != "invalid":
+                bad.append("event line %d: V2/V3 time status %s" % (n, t["status"]))
+    elif t["status"] != "missing":
+        bad.append("event line %d: V4 record with a time" % n)
+    for k in want:
+        if want[k] != got[k]:
+            bad.append("event line %d: %s at %s:%d is %r, event says %r" % (n, k, rel, loc["file_offset"], want[k], got[k]))
+    return bad
 
 
 def ft_text(ticks):
@@ -147,29 +214,28 @@ def main(out, inp):
             h = handles[sid]
             if s.get("artifact") == "mft":
                 problems.extend("event line %d: %s" % (n, p) for p in check_mft_event(h, o, f))
-                hdr = None
+            elif s.get("artifact") == "usn":
+                problems.extend(check_usn_record(h, n, f["relative_path"], o))
             else:
                 h.seek(loc["file_offset"])
                 hdr = h.read(24)
-            if hdr is None:
-                pass  # checked above
-            elif len(hdr) < 24 or hdr[:4] != b"**\x00\x00":
-                problems.append("event line %d: no record header at %s:%d" % (n, f["relative_path"], loc["file_offset"]))
-            else:
-                _, size, recno, ft = struct.unpack("<4sIQQ", hdr)
-                # a record ends with a copy of its size: checks the locator hits a
-                # whole record, not just a magic number
-                h.seek(loc["file_offset"] + size - 4)
-                tail = h.read(4)
-                flagged = any("trailing size copy" in x for x in o.get("notes", []))
-                if (size < 28 or len(tail) < 4 or struct.unpack("<I", tail)[0] != size) and not flagged:
-                    problems.append("event line %d: record at %s:%d has no matching trailing size" % (n, f["relative_path"], loc["file_offset"]))
-                if recno != loc["record_number"]:
-                    problems.append("event line %d: record number %d at offset, event says %d" % (n, recno, loc["record_number"]))
-                if ft != o["written_time"].get("filetime") and o["written_time"]["status"] == "valid":
-                    problems.append("event line %d: header FILETIME %d, event says %s" % (n, ft, o["written_time"].get("filetime")))
+                if len(hdr) < 24 or hdr[:4] != b"**\x00\x00":
+                    problems.append("event line %d: no record header at %s:%d" % (n, f["relative_path"], loc["file_offset"]))
+                else:
+                    _, size, recno, ft = struct.unpack("<4sIQQ", hdr)
+                    # a record ends with a copy of its size: checks the locator hits a
+                    # whole record, not just a magic number
+                    h.seek(loc["file_offset"] + size - 4)
+                    tail = h.read(4)
+                    flagged = any("trailing size copy" in x for x in o.get("notes", []))
+                    if (size < 28 or len(tail) < 4 or struct.unpack("<I", tail)[0] != size) and not flagged:
+                        problems.append("event line %d: record at %s:%d has no matching trailing size" % (n, f["relative_path"], loc["file_offset"]))
+                    if recno != loc["record_number"]:
+                        problems.append("event line %d: record number %d at offset, event says %d" % (n, recno, loc["record_number"]))
+                    if ft != o["written_time"].get("filetime") and o["written_time"]["status"] == "valid":
+                        problems.append("event line %d: header FILETIME %d, event says %s" % (n, ft, o["written_time"].get("filetime")))
             for tk in ("time", "written_time"):
-                if tk not in o and s.get("artifact") == "mft":
+                if tk not in o and s.get("artifact") in ("mft", "usn"):
                     continue
                 t = o[tk]
                 if t["status"] == "valid":

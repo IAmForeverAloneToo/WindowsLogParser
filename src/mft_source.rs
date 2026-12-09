@@ -42,8 +42,8 @@ const ROOT_ENTRY: u64 = 5;
 /// NTFS paths are at most 32,767 UTF-16 units, so a real path has fewer.
 const MAX_DEPTH: usize = 16_384;
 /// Directory paths kept per cache generation, and their total bytes.
-const CACHE_ENTRIES: usize = 32_768;
-const CACHE_BYTES: usize = 8 << 20;
+pub const CACHE_ENTRIES: usize = 32_768;
+pub const CACHE_BYTES: usize = 8 << 20;
 
 const SI_FIELD: &str = "$STANDARD_INFORMATION";
 const FN_FIELD: &str = "$FILE_NAME";

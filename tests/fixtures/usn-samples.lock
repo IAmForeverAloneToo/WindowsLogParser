@@ -1,0 +1,11 @@
+# Pinned public USN journal ($UsnJrnl:$J) and $MFT samples used by WLP's tests. Not redistributed
+# in this repository (see docs/samples.md): scripts/fetch-samples.sh downloads them from the pinned
+# upstream commit and checks SHA-256; scripts/prepare-usn-samples.sh builds the evidence tree.
+# columns: local_path<TAB>upstream_repo<TAB>commit<TAB>upstream_path<TAB>bytes<TAB>sha256
+mftecmd/StolenSzechuan/$J.gz	EricZimmerman/MFTECmd	b6b90ae1c613ac71842549d44fd09c678bad48f5	MFTECmd.Test/TestFiles/DFIRArtifactMuseum/Win2012R2/StolenSzechuan/$J.gz	968310	d30c8544257d90eb3186060971eb6dc7cce58a3e18ca4685b41a6b778c04d051
+mftecmd/StolenSzechuan/$MFT_directories.gz	EricZimmerman/MFTECmd	b6b90ae1c613ac71842549d44fd09c678bad48f5	MFTECmd.Test/TestFiles/DFIRArtifactMuseum/Win2012R2/StolenSzechuan/$MFT_directories.gz	2395366	7ab9cc83ce51fdd83f69ce9de0052d27d8c7977ac6e7ceda839a1bbc935b59e2
+mftecmd/README.md	EricZimmerman/MFTECmd	b6b90ae1c613ac71842549d44fd09c678bad48f5	MFTECmd.Test/TestFiles/DFIRArtifactMuseum/README.md	779	070e7ab0705b99e439df5c5372cfce7d3a20c66eb23f819ca2bfd50ff96d6c09
+omerbenamram-mft/narcos-head.J	omerbenamram/mft	45ec1a8d2b22752d5e2b0f45f4407abcf1538edc	testdata/usn/narcos-head.J	40960	52e610a3f13df476f40c9fb0fffb9ecbd94f4f41066c788554c8b482c32c867a
+omerbenamram-mft/README.md	omerbenamram/mft	45ec1a8d2b22752d5e2b0f45f4407abcf1538edc	testdata/usn/README.md	335	d15a5c762681e8068a712988b2a6c7ac51349033fa0d86e5fdf39bc89e02dc82
+plaso/usnjrnl.qcow2	log2timeline/plaso	34d63daad1beee52006f93de75ff17934700e3af	test_data/usnjrnl.qcow2	9568256	1746df3a672924fac8e7456e9e005afe9e55d02eb0383929430a49637584a13d
+usn-journal-parser/usnjrnl.zip	PoorBillionaire/USN-Journal-Parser	3f10012215223fc1e03a48c08019cc87c45581cf	tests/usnjrnl.zip	454	39696bb2e0178dac7dec3847c498429ea0d33e34d611ab48774d565c6aea876c

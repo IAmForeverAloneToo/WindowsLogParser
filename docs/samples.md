@@ -120,3 +120,33 @@ an empty image; synthetic content only), so their terms are clear. They are the 
 | `omerbenamram-mft/samples/entry_single_file` | 1024 | `2b8a700716f1dda596551bde7d351dbc053c1c1e08e919aec2d2afc45c748b3b` |
 | `omerbenamram-mft/testdata/entry_long_name_and_res_ads_002` | 1024 | `cc0809fb67066518450250d84eae61bef69143e1bf23c673b49c296ecba57c32` |
 | `omerbenamram-mft/testdata/entry_super_long_name_001` | 1024 | `3918b5d471a894c64bd55f0545873005c9170a096db4978091fb0a7b6f03426a` |
+## USN journal samples
+
+`tests/fixtures/usn-samples.lock` pins the USN change journal (`$UsnJrnl:$J`) and `$MFT` samples
+the same way: `scripts/fetch-samples.sh .usn-samples/fetched tests/fixtures/usn-samples.lock`
+downloads them by commit and checks every SHA-256. Some come compressed or inside a disk image,
+so `scripts/prepare-usn-samples.sh .usn-samples/fetched .usn-samples/tree` then builds the
+evidence tree the tests read (gunzip, unzip, and `qemu-img` plus The Sleuth Kit's `icat` for
+plaso's image), and `scripts/prepare-usn-samples.sh --verify .usn-samples/tree` checks the six
+files it builds against fixed hashes.
+
+| Source | Pinned commit | Code license | Terms stated for the sample files | Decision |
+|---|---|---|---|---|
+| [EricZimmerman/MFTECmd](https://github.com/EricZimmerman/MFTECmd) `MFTECmd.Test/TestFiles/DFIRArtifactMuseum/` | `b6b90ae1c613ac71842549d44fd09c678bad48f5` | MIT | Its README says the files come from [DFIRArtifactMuseum](https://github.com/AndrewRathbun/DFIRArtifactMuseum) (MIT), which credits the Stolen Szechuan Sauce case to James Smith "with explicit permission". That permission was given to the museum; no terms say others may redistribute the artifacts. | Not committed. Fetched by hash. |
+| [omerbenamram/mft](https://github.com/omerbenamram/mft) `testdata/usn/` | `45ec1a8d2b22752d5e2b0f45f4407abcf1538edc` | MIT / Apache-2.0 | Its README says `narcos-head.J` is the first 32 KiB of the journal from Digital Corpora's 2019 Narcos scenario image behind 8 KiB of zeros. It states no terms for the extract. | Not committed. Fetched by hash. |
+| [log2timeline/plaso](https://github.com/log2timeline/plaso) `test_data/` | `34d63daad1beee52006f93de75ff17934700e3af` | Apache-2.0 | None for `usnjrnl.qcow2`. | Not committed. Fetched by hash. |
+| [PoorBillionaire/USN-Journal-Parser](https://github.com/PoorBillionaire/USN-Journal-Parser) `tests/` | `3f10012215223fc1e03a48c08019cc87c45581cf` | Apache-2.0 | None for `usnjrnl.zip`. | Not committed. Fetched by hash. |
+
+| Local path | Bytes | SHA-256 | Becomes in the evidence tree |
+|---|---:|---|---|
+| `mftecmd/StolenSzechuan/$J.gz` | 968310 | `d30c8544257d90eb3186060971eb6dc7cce58a3e18ca4685b41a6b778c04d051` | `SZECHUAN/C/$Extend/$J` (Windows Server 2012 R2, 9.2 MB, 82,151 V2 records) |
+| `mftecmd/StolenSzechuan/$MFT_directories.gz` | 2395366 | `7ab9cc83ce51fdd83f69ce9de0052d27d8c7977ac6e7ceda839a1bbc935b59e2` | `SZECHUAN/C/$MFT` (the same system's `$MFT` with every file record other than directories and the first 16 zeroed) |
+| `mftecmd/README.md` | 779 | `070e7ab0705b99e439df5c5372cfce7d3a20c66eb23f819ca2bfd50ff96d6c09` | (provenance only) |
+| `omerbenamram-mft/narcos-head.J` | 40960 | `52e610a3f13df476f40c9fb0fffb9ecbd94f4f41066c788554c8b482c32c867a` | `NARCOS/C/$Extend/$J` (Windows 10, 248 V2 records, no `$MFT`; USN = offset + 67,100,672) |
+| `omerbenamram-mft/README.md` | 335 | `d15a5c762681e8068a712988b2a6c7ac51349033fa0d86e5fdf39bc89e02dc82` | (provenance only) |
+| `plaso/usnjrnl.qcow2` | 9568256 | `1746df3a672924fac8e7456e9e005afe9e55d02eb0383929430a49637584a13d` | `PLASO/vol/$MFT` (inode 0) and `PLASO/vol/$Extend/$J` (inode 29, `$J` stream), 19 V2 records |
+| `usn-journal-parser/usnjrnl.zip` | 454 | `39696bb2e0178dac7dec3847c498429ea0d33e34d611ab48774d565c6aea876c` | `PB/$UsnJrnl_$J` (6 V2 records, no `$MFT`; USN = offset + 8,388,608) |
+
+No public sample with V3 or V4 records was found. Those are covered by synthetic journals built
+in `tests/usn.rs`, which pairs them with the committed synthetic `tests/fixtures/mft/synth.MFT`
+(above).

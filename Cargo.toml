@@ -15,8 +15,11 @@ path = "src/main.rs"
 # default-features = false drops evtx_dump, its CLI dependencies and rayon.
 evtx = { git = "https://github.com/omerbenamram/evtx", rev = "b8f839c0e655d7b8235c846ca2e442c48e346abe", default-features = false }
 jiff = "0.2"
-# $MFT decoder (see docs/dependency-proof-mft-registry.md and docs/mft.md).
+# $MFT decoder (see docs/dependency-proof-mft-registry.md and docs/mft.md); also
+# resolves USN parent references to paths.
 mft = { version = "=0.11.0", default-features = false }
+# USN change journal decoder (see docs/usn-decoder-evaluation.md). Exact version.
+sootmark-usn = "=0.1.0"
 quick-xml = "0.38"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
