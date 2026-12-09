@@ -1,0 +1,124 @@
+# Exports: Plaso l2tcsv and TSK body file
+
+`wlp timeline` writes two export formats next to `timeline.jsonl`:
+
+| File | Format | When |
+|---|---|---|
+| `timeline.l2t.csv` | Plaso `l2tcsv`, the 17-field legacy log2timeline CSV | by default; `--no-l2tcsv` turns it off |
+| `timeline.body` | The Sleuth Kit body file 3.x, times in UTC | only with `--bodyfile` |
+
+Both formats are derived from `timeline.jsonl` and cannot hold everything it holds. `timeline.jsonl` stays the authoritative output. Every export row carries the event's source ID, relative path, evidence instance, artifact and locator, so it can be traced back to the exact `timeline.jsonl` event and the bytes in the evidence.
+
+## References
+
+The formats are defined only from public material:
+
+- **l2tcsv.** Plaso's output module, `plaso/output/l2t_csv.py` and `plaso/output/shared_dsv.py`, at commit [`34d63daad1beee52006f93de75ff17934700e3af`](https://github.com/log2timeline/plaso/tree/34d63daad1beee52006f93de75ff17934700e3af). That is the source of the PyPI release `plaso==20261027`, which is also the version the checks below run. The user documentation is [Output format l2tcsv](https://plaso.readthedocs.io/en/latest/sources/user/Output-format-l2tcsv.html). The source, source type and timestamp descriptions come from Plaso's `plaso/data/timeliner.yaml`, `plaso/data/formatters/*.yaml` and `plaso/lib/definitions.py` at the same commit.
+- **Body file.** The Sleuth Kit's [body file format 3.x](https://wiki.sleuthkit.org/index.php?title=Body_file) and the readers that use it: TSK's `mactime` (`tools/timeline/mactime.base`) and Plaso's `bodyfile` parser (`plaso/parsers/bodyfile.py`, same commit).
+
+WLP claims only what the checks below show: the l2tcsv file has Plaso's layout and agrees with Plaso's own output for the same evidence, and the body file reads correctly in `mactime` and in Plaso. Timeline Explorer, or any other viewer, was not run and is not claimed.
+
+## Times
+
+- **UTC only.** Both files are UTC. The `timezone` column of l2tcsv is always `UTC`. The evidence-derived time zone (`manifest.json` `time_zone`) is never applied, and the analysis host's zone is never used. The manifest says `"evidence_time_zone_applied": false` for each export.
+- **Truncated to the second.** l2tcsv has a `date` (`MM/DD/YYYY`) and a `time` (`HH:MM:SS`) column. The body file has whole seconds since 1970. Both formats force whole seconds, so WLP writes the second the instant falls in, truncating toward the past as Plaso does. 1969-12-31T23:59:59.5Z is therefore second −1. The full 100 ns value stays on the row: in l2tcsv as `time_utc` and `time_filetime` in `extra`, and in the body file as `time_utc=` in the name. The manifest records this as `time_precision` or `time_base`.
+- **No valid time.** An event whose time is `missing` or `invalid` is never written as a date.
+  - In l2tcsv it is written the way Plaso writes such an event: date `00/00/0000`, time `'--:--:--` (Plaso's own sanitizer adds the apostrophe), timezone `-`, MACB `....` and type `Not a time`. `notes` says why, for example `no valid time: invalid (FILETIME out of supported range)`. `extra` keeps `time_status`, `time_reason`, `time_raw` and the descriptions the time would have had (`time_descriptions`).
+  - In the body file it has no line. It is counted under `no_valid_time`.
+- **Body file only, skipped and counted.** The body file leaves out two more kinds of event:
+  - `unix_second_zero`: a time in the first second of 1970-01-01 UTC. A body file time of 0 means "not set".
+  - `before_1970`: a time before 1970. `mactime` silently drops negative times, so a line for one would be lost in the format's main reader.
+
+  The counts appear per export and per source in `manifest.json` (`skipped`, `skipped_by_source`) and in the report's Exports table. The events stay in `timeline.jsonl` and `timeline.l2t.csv`.
+- **`mactime` sorts by text.** `mactime` sorts by the time as a string, so times after 2286-11-20 (11 digits) sort before earlier ones. WLP writes them correctly; reading them in order is up to the reader.
+
+## l2tcsv
+
+The header is Plaso's:
+
+`date,time,timezone,MACB,source,sourcetype,type,user,host,short,desc,version,filename,inode,notes,format,extra`
+
+There is one row per `timeline.jsonl` event, in the same order.
+
+- **Values.** Fields are not quoted, as in Plaso. A comma, carriage return or line feed in a value becomes a space. A value longer than one character that starts with `=`, `+`, `-` or `@` gets a leading apostrophe, so a spreadsheet does not treat it as a formula. WLP also turns the other control characters (U+0000 to U+001F and U+007F) into spaces, which Plaso does not. The exact values are in `timeline.jsonl`.
+- **`short`** is cut at 80 characters, as Plaso does: the first 77 characters plus `...`. `desc` is not cut.
+- **`type`** holds the timestamp descriptions of the row, sorted and joined with `; `, as Plaso groups events that share a time.
+- **`version`** is `2`.
+- **`filename`** is the relative path in the input, with `/` separators.
+- **`inode`** is the MFT entry for `$MFT` and USN rows, and `-` otherwise.
+- **`format`** is `wlp/<artifact>`.
+- **`extra`** is `key: value` items joined with `; `. It always starts with `source_id`, `relative_path`, `evidence_instance`, `artifact`, `locator`, `time_field`, `time_status` and `time_utc` (or `time_reason` and `time_raw`), followed by the event's own fields.
+
+### Mapping onto Plaso's vocabulary
+
+| WLP artifact | source | sourcetype | type (MACB) | Plaso equivalent |
+|---|---|---|---|---|
+| `evtx` | `EVT` | `WinEVTX` | `Creation Time` (`...B`) | `windows:evtx:record`. Plaso writes the record header's written time as a separate `Content Modification Time` row. WLP keeps it on the record's row as `written_time`, and adds `Content Modification Time` (`M..B`) only when the two times are equal to the 100 ns. That is also what Plaso's grouping shows in that case. |
+| `mft` | `FILE` | `NTFS file stat` | from the event's MACB: `Content Modification Time`, `Last Access Time`, `Metadata Modification Time`, `Creation Time` | `fs:stat:ntfs`; WLP's `$MFT` events already group an attribute's equal times |
+| `usn` | `FILE` | `NTFS USN change` | `Metadata Modification Time` (`..C.`) | `fs:ntfs:usn_change` |
+| `registry` | `REG` | `Registry Key` | `Content Modification Time` (`M...`) | `windows:registry:key_value`. `short` is `[key path]`; `desc` adds the values, or `(empty)` when the key has none |
+| anything newer | `WLP` | the artifact name | from the event | none. Written generically so every event is still exported and the counts still reconcile |
+
+## Body file
+
+Each line is `MD5|name|inode|mode_as_string|UID|GID|size|atime|mtime|ctime|crtime`, one line per event with a usable time:
+
+- **MD5, mode, UID and GID** are `0`.
+- **inode** is the MFT entry for `$MFT` and USN events, and `0` otherwise.
+- **size** is the event's `logical_size` where it has one (`$MFT` `$FILE_NAME` events), and `0` otherwise.
+- **Time columns.** The time goes in the columns named by the event's MACB letters: A to atime, M to mtime, C to ctime, B to crtime. The other columns are `0`. An event with no MACB letter puts its time in mtime.
+- **name** is a label followed by the provenance:
+  - The label is the path for `$MFT`, plus ` ($FILE_NAME)` for `$FILE_NAME` times, as TSK's `fls -m` writes it. For USN it is `path (USN: reasons)`, for registry `REG key path`, and for EVTX `EVTX channel event-id provider record N`.
+  - The provenance is ` (wlp: relative_path=…; evidence_instance=…; artifact=…; locator=…; time_field=…; time_utc=…; source_id=wlp-src-…)`. It always ends with the source ID.
+- **Escaping of the name:**
+  - `%` is written as `%25` and `|` as `%7C`. `mactime` splits every line on `|` and decodes `%XX` in every field, so this round-trips.
+  - Control characters (U+0000 to U+001F and U+007F to U+009F) become `^`, as `fls` writes them. `mactime` drops an entry whose name holds a line break.
+  - `\` is written as `/`, as `fls` writes NTFS paths. Plaso's bodyfile parser decodes `\\`, `\|` and `\xNN`, so a Windows path such as `\Windows\WinSxS\x86_...` would otherwise reach it mangled.
+
+  The exact name is in `timeline.jsonl` at the same locator.
+
+## How it is written and checked
+
+- **Streaming.** Both files are written in one streaming pass over `timeline.jsonl` as it is on disk, after it has been finalized. One row is in memory at a time, so memory does not grow with the timeline. Each file is written under a temporary name, flushed and renamed, like the other outputs. Before renaming, WLP checks that `timeline.jsonl`'s SHA-256 and line count are still the ones it recorded.
+- **Readback.** Both files are read back from disk before `manifest.json` is written, in lockstep with `timeline.jsonl`. For every row, WLP checks:
+  - the source ID;
+  - the relative path;
+  - the date, time and zone against `time.value`'s own text, or the no-time placeholders. For the body file, every non-zero time column is checked against the event's Unix second.
+
+  The readback also checks:
+  - the header;
+  - that no line is extra or missing;
+  - the file's SHA-256;
+  - that, for every input file, rows plus skipped equal that file's `events` in the manifest.
+
+  Any mismatch is a verification problem: the run fails with exit status 2.
+- **Failures.** A write or finalization failure of either export fails the run with exit status 2 and leaves no partial file under the final name.
+- **Manifest and report.** `manifest.json` has an `exports` section: file, format, reference, rows, skipped counts, SHA-256, time base and zone. The files are also listed under `outputs`. `report.md` has an Exports table.
+
+## Verification
+
+Run on Linux x86_64 during development, and repeated by CI (`.github/workflows/ci.yml`) on every pull request.
+
+| Check | Command | Result |
+|---|---|---|
+| Unit and CLI tests | `cargo test --release` (`src/export/*`, `tests/exports.rs`) | pass. They cover rows, MACB, escaping, readback catching a wrong date, a missing row, an extra row and a moved body time, and failures (leftover temp file, `timeline.jsonl` changed underneath, missing timeline). The CLI tests cover the default and optional exports, turning them off, identical output with 1 and 4 workers, a 1 MiB sort budget and another working directory, and an empty input. |
+| Independent readback (Python, no WLP code) | `python3 -I tools/verify_exports.py <out> --require l2tcsv,bodyfile` | 0 problems on all four sample trees: EVTX and `$MFT` samples (166,444 rows; body 166,441, 3 `no_valid_time`); synthetic `$MFT` (2,970; body 2,922, with 41 `unix_second_zero`, 2 `before_1970`, 5 `no_valid_time`); registry (350,593; body 350,593); USN (188,264; body 188,263, 1 `no_valid_time`) |
+| TSK `mactime` reads every body line | `python3 -I tools/export-eval/mactime_check.py <out>/timeline.body` (runs `mactime -b … -z UTC -d -y`) | every line on all four trees appears with the same name, inode, MACB and second; no negative times |
+| Plaso's bodyfile parser reads every body line | `log2timeline --parsers bodyfile`, `psort -o l2tcsv`, then `tools/export-eval/plaso_bodyfile_check.py` | every line on all four trees gives exactly one Plaso row with the same name, inode, date, time and MACB |
+| l2tcsv against Plaso's own l2tcsv | `log2timeline --parsers winevtx,mft` (samples), `usnjrnl,mft` (Plaso's own `usnjrnl.qcow2`), `winreg` (registry samples); `psort -o l2tcsv`; then `tools/export-eval/plaso_compare.py … --expect tests/fixtures/plaso-l2tcsv-expected.json` | Every row on either side is in a named, explained category, and the counts are exact. A change fails CI. Summary in the next section. |
+| Windows | CI only: the native Windows job runs `verify_exports.py` on its own runs and `compare_runs.py`, which now also compares `timeline.l2t.csv` and `timeline.body` byte for byte, against the Linux outputs and the MinGW cross-built exe | not yet run at the time of writing; see the pull request's CI |
+
+### Agreement with Plaso 20261027
+
+| Input | Equal rows | Differences, all explained in the fixture |
+|---|---|---|
+| EVTX samples | 108,455 record rows (date, time, zone, MACB, source, sourcetype, host, event ID); 1,737 written-time rows equal WLP's `written_time` | Plaso only: 338 records libevtx carves from chunk slack ("recovered"); WLP does not carve. WLP only: 696 records Plaso cannot parse, each with a Plaso extraction warning. 2 written times of 0, which Plaso shows as 01/01/1601 and WLP marks invalid. |
+| `$MFT` samples | 57,245 rows (file reference, attribute, date, time, MACB) | Plaso only: 76 `$OBJECT_ID` UUID times, which WLP does not decode. WLP only: 48 rows in single-record extracts that Plaso cannot open. |
+| USN, Plaso's own test image | 19 of 19 USN rows; 53 `$MFT` rows | Plaso only: 8 rows from `$MFTMirr` and 2 `$OBJECT_ID` times |
+| Registry samples | 248,340 key last-write rows; 86,888 more in hives WLP replayed from their logs | WLP only: 3,587 keys changed by log replay (Plaso reads the primary file without the logs); 11,712 keys in hives Plaso cannot open or decodes differently, or that a Plaso plugin writes without the key in brackets; 66 keys Plaso hands to plugins. Plaso only: 7,037 plugin rows (AppCompatCache, UserAssist, ...), keys written twice, and the pre-replay state. |
+
+### Not verified
+
+- Timeline Explorer and other viewers were not run.
+- The native Windows run of the exports is only in CI. Its result is on the pull request, not in this document.
+- Plaso's `dynamic` CSV and other output formats are not produced.

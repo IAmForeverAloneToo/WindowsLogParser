@@ -24,6 +24,8 @@ wlp timeline <input-directory> --out <output-directory> [options]
   --evidence-instance <label>  label stored on every event and error
                                (default: the input directory's name)
   --sort-memory-mb <n>         memory for sorting before spilling to disk (default 256)
+  --no-l2tcsv                  do not write timeline.l2t.csv
+  --bodyfile                   also write timeline.body (TSK body file, UTC)
   -h, --help / -V, --version
 ```
 
@@ -45,14 +47,22 @@ never followed.
 
 ## Outputs
 
-All four files are written to a temporary name, flushed to disk and then renamed, and
-`manifest.json` is written last. Before the manifest is written, WLP reads `timeline.jsonl` and
-`errors.jsonl` back from disk and reconciles every file's counts; a mismatch fails the run.
+Every file is written to a temporary name, flushed to disk and then renamed, and
+`manifest.json` is written last. Before the manifest is written, WLP reads `timeline.jsonl`,
+`errors.jsonl` and the exports back from disk and reconciles every file's counts; a mismatch fails
+the run.
 
 - **`timeline.jsonl`**: one event per line (schema `wlp.timeline.event/1`), sorted by time, with
   events whose time is missing or invalid last, then by file and record offset.
 - **`errors.jsonl`**: one problem per line (schema `wlp.error/1`), with `severity` `error` or
   `warning`, a stable `code` such as `evtx.chunk_unreadable`, a message, and where it happened.
+- **`timeline.l2t.csv`** (default; `--no-l2tcsv` turns it off): the timeline in Plaso's 17-field
+  `l2tcsv` CSV, in UTC, for CSV timeline viewers. **`timeline.body`** (with `--bodyfile`): a
+  Sleuth Kit body file for `mactime`, in UTC seconds. Both are derived from `timeline.jsonl`, keep
+  each event's source ID, relative path and locator, and hold whole seconds only (the full time is
+  kept in each row). Events without a valid time are never written as dates. See
+  [docs/exports.md](docs/exports.md) for the formats, what they force, and how they were checked
+  against Plaso and `mactime`.
 - **`report.md`**: coverage by disposition, every file with its counts and time range, every
   error, and the scope and limits of the run.
 - **`manifest.json`**: tool and decoder versions, totals, and every input file with its source ID,
@@ -181,5 +191,6 @@ WLP_SAMPLES=.samples WLP_REGISTRY_SAMPLES=.samples-registry cargo test --test re
 - [docs/mft.md](docs/mft.md): `$MFT` input: detection, events, times, paths, damage handling, memory.
 - [docs/usn-decoder-evaluation.md](docs/usn-decoder-evaluation.md): why the USN decoder is `sootmark-usn`.
 - [docs/registry.md](docs/registry.md): registry hives, log replay, the evidence time zone, and their verification.
+- [docs/exports.md](docs/exports.md): the l2tcsv and body file exports, their references and their verification.
 - [docs/samples.md](docs/samples.md): sample provenance, hashes and redistribution terms.
 - [docs/verification.md](docs/verification.md): what was checked, how, the results, and what is not verified.

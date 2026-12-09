@@ -4,6 +4,7 @@
 
 pub mod discover;
 pub mod evtx_source;
+pub mod export;
 pub mod guard;
 pub mod mft_source;
 pub mod model;
