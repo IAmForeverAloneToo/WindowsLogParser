@@ -101,7 +101,9 @@ jobs:
           mkdir -p winbin
           cp target/x86_64-pc-windows-gnu/release/wlp.exe winbin/wlp-gnu.exe
           sha256sum winbin/wlp-gnu.exe
-          x86_64-w64-mingw32-objdump -p winbin/wlp-gnu.exe | grep 'DLL Name' | sort -u
+
+      - name: Check wlp-gnu.exe imports only Windows system DLLs
+        run: python3 -I tools/check_pe_imports.py winbin/wlp-gnu.exe
 
       - uses: actions/upload-artifact@v4
         with:
@@ -158,6 +160,9 @@ jobs:
 
       - name: Build release binary (MSVC, static CRT)
         run: cargo build --locked --release
+
+      - name: Check wlp.exe (MSVC) imports only Windows system DLLs
+        run: python -I tools/check_pe_imports.py target/release/wlp.exe
 
       - name: Smoke run of wlp.exe on every sample (expect exit 3)
         run: |

@@ -17,7 +17,7 @@ under "Run on Linux" was run on Linux x86_64 with Rust 1.97.0 during development
 | Record-by-record comparison with python-evtx | `python3 -I tools/decoder-eval/fixture_check.py .samples out refcache tests/fixtures/expected-differences.json` | 0 unexplained differences; counts equal the expected file |
 | Comparison with Windows' own rendering | `python3 -I tools/decoder-eval/windows_check.py out .samples tests/fixtures/windows-rendering-expected.json` | 0 unexplained differences in 785 records |
 | Bounded memory | `python3 -I tools/peak_rss.py 64 -- wlp timeline big --out o --sort-memory-mb 8` | 186,093 events, 577 MB timeline, peak RSS 15.8 MiB; 184.7 MiB with the default 256 MiB budget; both outputs identical |
-| Windows x64 cross-build | `cargo build --release --target x86_64-pc-windows-gnu` | 1.9 MB PE32+ console executable; imports only KERNEL32, ntdll, msvcrt, bcryptprimitives and api-ms-win-core-synch-l1-2-0 |
+| Windows x64 cross-build | `cargo build --release --target x86_64-pc-windows-gnu` | 1.9 MB PE32+ console executable; imports only KERNEL32, ntdll, msvcrt, bcryptprimitives and api-ms-win-core-synch-l1-2-0; `tools/check_pe_imports.py` fails CI on any other DLL, for this binary and the native MSVC `wlp.exe` |
 
 ### What the sample tests check
 
