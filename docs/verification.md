@@ -88,13 +88,18 @@ check fails on any change in these counts, in either direction.
 
 ## Not verified, or verified only in CI
 
-- **Windows execution.** No Windows machine was available during development. The CI job
-  `windows` on `windows-2025` runs the tests, a smoke run of `wlp.exe` on every sample, the
-  independent output check, the Windows-rendering comparison, a byte-for-byte comparison with
-  the Linux outputs, a run of the Linux-cross-built `wlp-gnu.exe`, and a check that wlp refuses
-  `C:\Windows\System32\winevt\Logs` with exit 64. Only that job's result says whether WLP works on
-  Windows; the pull request reports it.
-- **The MSVC build** is built only in the Windows CI job.
+- **Windows execution: verified in CI, not on a real incident machine.** CI run
+  [48255410966](https://github.com/IAmForeverAloneToo/WindowsLogParser/actions/runs/48255410966)
+  ran natively on GitHub's `windows-2025` image (Rust 1.97.0, x86_64-pc-windows-msvc):
+  - 14 unit, 5 CLI and 2 sample tests passed. The 3 Unix-only tests (symbolic links and the two
+    `ulimit` write-failure tests) do not run on Windows, so **write-failure handling is tested on
+    Linux only**.
+  - `wlp.exe` (MSVC, static CRT) on all 45 samples: exit 3, 109,151 events, 18 error and 17
+    warning lines; the independent output check and the Windows-rendering comparison passed.
+  - Its `timeline.jsonl`, `errors.jsonl` and `report.md` are byte-identical to the Linux run's, and
+    `manifest.json` is equal apart from the `run` key.
+  - The Linux-cross-built `wlp-gnu.exe` ran natively and produced byte-identical outputs.
+  - `wlp.exe timeline C:\Windows\System32\winevt\Logs` was refused with exit 64 and wrote nothing.
 - **The 166 records no second decoder reads** are checked for location and header only.
 - **Very large inputs.** Memory was measured on 3 × 30 MB logs. Sorting spills to disk, so
   memory should not grow with input size, but nothing over about 100 MB of input was run.
