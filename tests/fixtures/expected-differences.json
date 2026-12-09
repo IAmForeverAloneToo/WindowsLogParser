@@ -1,0 +1,741 @@
+{
+ "omerbenamram-evtx/2-system-Microsoft-Windows-LiveId%4Operational.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:bool-case": 372,
+   "payload:value:equiv:hex-width": 28,
+   "payload:value:equiv:time-format": 248
+  },
+  "disposition": "parsed_with_events",
+  "matched": 399,
+  "ref_error_lines": 0,
+  "ref_records": 399,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 399,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/2-system-Security-dirty.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:hex-width": 37865,
+   "payload:value:equiv:time-format": 515,
+   "payload:value:equiv:xml-newline": 2529
+  },
+  "disposition": "parsed_with_events",
+  "matched": 14621,
+  "ref_error_lines": 10,
+  "ref_records": 14621,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 14621,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/2-vss_0-Microsoft-Windows-RemoteDesktopServices-RdpCoreTS%4Operational.evtx": {
+  "diff_counts": {},
+  "disposition": "partial",
+  "matched": 1910,
+  "ref_error_lines": 2,
+  "ref_records": 1910,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 4,
+  "wlp_events": 1910,
+  "wlp_warnings": 2
+ },
+ "omerbenamram-evtx/2-vss_0-Microsoft-Windows-TerminalServices-RemoteConnectionManager%4Operational.evtx": {
+  "diff_counts": {},
+  "disposition": "partial",
+  "matched": 1774,
+  "ref_error_lines": 1,
+  "ref_records": 1774,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 21,
+  "unmatched_wlp_reasons": {
+   "ref-has-no-such-record": 21
+  },
+  "wlp_errors": 2,
+  "wlp_events": 1795,
+  "wlp_warnings": 2
+ },
+ "omerbenamram-evtx/2-vss_7-System.evtx": {
+  "diff_counts": {
+   "payload:equiv:empty-optional-omitted": 5,
+   "payload:ref-defect:string-array-verified-raw": 48,
+   "payload:value:equiv:binary-base64-vs-hex": 11,
+   "payload:value:equiv:bool-case": 18,
+   "payload:value:equiv:hex-width": 38,
+   "payload:value:equiv:time-format": 95,
+   "payload:value:equiv:xml-newline": 4,
+   "xml:text:equiv:hex-width": 55
+  },
+  "disposition": "parsed_with_events",
+  "matched": 1160,
+  "ref_error_lines": 6,
+  "ref_records": 1160,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 1160,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/Application.evtx": {
+  "diff_counts": {
+   "payload:equiv:array-expanded": 2,
+   "payload:equiv:empty-optional-omitted": 469,
+   "payload:ref-defect:string-array-verified-raw": 3040,
+   "payload:value:equiv:binary-base64-vs-hex": 111,
+   "payload:value:equiv:time-format": 52,
+   "payload:value:equiv:xml-newline": 5,
+   "xml:text:equiv:hex-width": 6095
+  },
+  "disposition": "parsed_with_events",
+  "matched": 6419,
+  "ref_error_lines": 11,
+  "ref_records": 6419,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 6419,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/Application_no_crc32.evtx": {
+  "diff_counts": {
+   "payload:equiv:empty-optional-omitted": 2,
+   "payload:ref-defect:string-array-verified-raw": 10,
+   "xml:text:equiv:hex-width": 13
+  },
+  "disposition": "parsed_with_events",
+  "matched": 17,
+  "ref_error_lines": 0,
+  "ref_records": 17,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 17,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/Archive-ForwardedEvents-test.evtx": {
+  "diff_counts": {},
+  "disposition": "parsed_with_events",
+  "matched": 0,
+  "ref_error_lines": 653,
+  "ref_records": 0,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 653,
+  "unmatched_wlp_reasons": {
+   "ref-failed-on-this-record": 653
+  },
+  "wlp_errors": 0,
+  "wlp_events": 653,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/E_ShadowCopy6_windows_system32_winevt_logs_Microsoft-Windows-CAPI2%4Operational.evtx": {
+  "diff_counts": {},
+  "disposition": "parsed_with_events",
+  "matched": 0,
+  "ref_error_lines": 459,
+  "ref_records": 0,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 459,
+  "unmatched_wlp_reasons": {
+   "ref-failed-on-this-record": 459
+  },
+  "wlp_errors": 0,
+  "wlp_events": 459,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/E_Windows_system32_winevt_logs_Microsoft-Windows-CAPI2%4Operational.evtx": {
+  "diff_counts": {},
+  "disposition": "parsed_with_events",
+  "matched": 0,
+  "ref_error_lines": 343,
+  "ref_records": 0,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 340,
+  "unmatched_wlp_reasons": {
+   "ref-failed-on-this-record": 340
+  },
+  "wlp_errors": 0,
+  "wlp_events": 340,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/E_Windows_system32_winevt_logs_Microsoft-Windows-Shell-Core%4Operational.evtx": {
+  "diff_counts": {
+   "xml:other-top-level-elements": 2,
+   "xml:text:equiv:hex-width": 2
+  },
+  "disposition": "parsed_with_events",
+  "matched": 1146,
+  "ref_error_lines": 7,
+  "ref_records": 1146,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 1146,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/MSExchange_Management_wec.evtx": {
+  "diff_counts": {},
+  "disposition": "parsed_with_events",
+  "matched": 0,
+  "ref_error_lines": 1,
+  "ref_records": 0,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 1,
+  "unmatched_wlp_reasons": {
+   "ref-failed-on-this-record": 1
+  },
+  "wlp_errors": 0,
+  "wlp_events": 1,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/Microsoft-Windows-HelloForBusiness%4Operational.evtx": {
+  "diff_counts": {
+   "field:provider:equiv:empty-vs-absent": 1,
+   "field:system_time:zero-filetime-reported-invalid": 1,
+   "payload:value:equiv:hex-width": 1,
+   "xml:text:equiv:hex-width": 1
+  },
+  "disposition": "parsed_with_events",
+  "matched": 6,
+  "ref_error_lines": 0,
+  "ref_records": 6,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 6,
+  "wlp_warnings": 2
+ },
+ "omerbenamram-evtx/Microsoft-Windows-LanguagePackSetup%4Operational.evtx": {
+  "diff_counts": {},
+  "disposition": "parsed_with_events",
+  "matched": 16,
+  "ref_error_lines": 1,
+  "ref_records": 16,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 1,
+  "unmatched_wlp_reasons": {
+   "ref-failed-on-this-record": 1
+  },
+  "wlp_errors": 0,
+  "wlp_events": 17,
+  "wlp_warnings": 2
+ },
+ "omerbenamram-evtx/Microsoft-Windows-WorkFolders%4WHC.evtx": {
+  "diff_counts": {},
+  "disposition": "parsed_no_events",
+  "matched": 0,
+  "ref_error_lines": 0,
+  "ref_records": 0,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 0,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/Security_short_selected.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:hex-width": 5
+  },
+  "disposition": "parsed_with_events",
+  "matched": 7,
+  "ref_error_lines": 0,
+  "ref_records": 7,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 7,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/Security_with_size_t.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:hex-width": 721,
+   "payload:value:equiv:int-radix": 626,
+   "payload:value:equiv:xml-newline": 108
+  },
+  "disposition": "parsed_with_events",
+  "matched": 636,
+  "ref_error_lines": 11,
+  "ref_records": 636,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 636,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/issue_201.evtx": {
+  "diff_counts": {},
+  "disposition": "parsed_with_events",
+  "matched": 0,
+  "ref_error_lines": 1,
+  "ref_records": 0,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 1,
+  "unmatched_wlp_reasons": {
+   "ref-failed-on-this-record": 1
+  },
+  "wlp_errors": 0,
+  "wlp_events": 1,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/mta/classic.evtx": {
+  "diff_counts": {
+   "payload:ref-defect:string-array-verified-raw": 4,
+   "xml:text:equiv:hex-width": 4
+  },
+  "disposition": "parsed_with_events",
+  "matched": 4,
+  "ref_error_lines": 0,
+  "ref_records": 4,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 4,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/mta/custom-merged.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:xml-newline": 1
+  },
+  "disposition": "parsed_with_events",
+  "matched": 142,
+  "ref_error_lines": 0,
+  "ref_records": 142,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 142,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/mta/custom.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:xml-newline": 1
+  },
+  "disposition": "parsed_with_events",
+  "matched": 137,
+  "ref_error_lines": 0,
+  "ref_records": 137,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 137,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/mta/security-sample.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:hex-width": 100,
+   "payload:value:equiv:time-format": 2,
+   "payload:value:equiv:xml-newline": 28
+  },
+  "disposition": "parsed_with_events",
+  "matched": 60,
+  "ref_error_lines": 0,
+  "ref_records": 60,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 60,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/mta/setup-export.evtx": {
+  "diff_counts": {},
+  "disposition": "parsed_with_events",
+  "matched": 239,
+  "ref_error_lines": 15,
+  "ref_records": 239,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 239,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/mta/sysmon-sample.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:hex-width": 20
+  },
+  "disposition": "parsed_with_events",
+  "matched": 20,
+  "ref_error_lines": 0,
+  "ref_records": 20,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 20,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/mta/system-runner.evtx": {
+  "diff_counts": {
+   "payload:ref-defect:string-array-verified-raw": 2,
+   "payload:value:equiv:binary-base64-vs-hex": 39,
+   "xml:text:equiv:hex-width": 2
+  },
+  "disposition": "parsed_with_events",
+  "matched": 50,
+  "ref_error_lines": 0,
+  "ref_records": 50,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 50,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/mta/system-sample.evtx": {
+  "diff_counts": {
+   "payload:equiv:empty-optional-omitted": 3,
+   "payload:ref-defect:string-array-verified-raw": 6,
+   "payload:value:equiv:binary-base64-vs-hex": 5,
+   "payload:value:equiv:bool-case": 7,
+   "payload:value:equiv:hex-width": 9,
+   "payload:value:equiv:time-format": 18,
+   "payload:value:equiv:xml-newline": 1,
+   "xml:text:equiv:hex-width": 9
+  },
+  "disposition": "parsed_with_events",
+  "matched": 80,
+  "ref_error_lines": 0,
+  "ref_records": 80,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 80,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/new-user-security.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:hex-width": 4,
+   "payload:value:equiv:xml-newline": 1
+  },
+  "disposition": "parsed_with_events",
+  "matched": 4,
+  "ref_error_lines": 0,
+  "ref_records": 4,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 4,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/post-Security.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:hex-width": 169,
+   "payload:value:equiv:xml-newline": 23
+  },
+  "disposition": "parsed_with_events",
+  "matched": 126,
+  "ref_error_lines": 15,
+  "ref_records": 126,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 126,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/sample-with-irregular-bool-values.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:bool-case": 2420,
+   "payload:value:equiv:bool-raw-int": 121
+  },
+  "disposition": "parsed_with_events",
+  "matched": 3028,
+  "ref_error_lines": 13,
+  "ref_records": 3028,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 3028,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/sample-with-zero-data-size-event.evtx": {
+  "diff_counts": {
+   "payload:equiv:empty-optional-omitted": 9,
+   "payload:ref-defect:string-array-verified-raw": 32,
+   "payload:value:equiv:binary-base64-vs-hex": 19,
+   "payload:value:equiv:bool-case": 10,
+   "payload:value:equiv:hex-width": 35,
+   "payload:value:equiv:time-format": 67,
+   "payload:value:equiv:xml-newline": 6,
+   "xml:text:equiv:hex-width": 41
+  },
+  "disposition": "partial",
+  "matched": 335,
+  "ref_error_lines": 13,
+  "ref_records": 335,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 114,
+  "unmatched_wlp_reasons": {
+   "ref-has-no-such-record": 114
+  },
+  "wlp_errors": 1,
+  "wlp_events": 449,
+  "wlp_warnings": 1
+ },
+ "omerbenamram-evtx/sample_with_a_bad_chunk_magic.evtx": {
+  "diff_counts": {
+   "field:channel:equiv:empty-vs-absent": 1,
+   "field:event_record_id:equiv:empty-vs-absent": 1,
+   "field:provider:equiv:empty-vs-absent": 1
+  },
+  "disposition": "partial",
+  "matched": 270,
+  "ref_error_lines": 12,
+  "ref_records": 270,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 31,
+  "unmatched_wlp_reasons": {
+   "ref-has-no-such-record": 31
+  },
+  "wlp_errors": 3,
+  "wlp_events": 301,
+  "wlp_warnings": 6
+ },
+ "omerbenamram-evtx/security.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:hex-width": 4978,
+   "payload:value:equiv:time-format": 52,
+   "payload:value:equiv:xml-newline": 471,
+   "payload:value:ref-loss:control-characters": 2
+  },
+  "disposition": "parsed_with_events",
+  "matched": 2261,
+  "ref_error_lines": 7,
+  "ref_records": 2261,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 2261,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/security_bad_string_cache.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:hex-width": 4978,
+   "payload:value:equiv:time-format": 52,
+   "payload:value:equiv:xml-newline": 471,
+   "payload:value:ref-loss:control-characters": 2
+  },
+  "disposition": "parsed_with_events",
+  "matched": 2261,
+  "ref_error_lines": 7,
+  "ref_records": 2261,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 2261,
+  "wlp_warnings": 1
+ },
+ "omerbenamram-evtx/security_big_sample.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:hex-width": 24051,
+   "payload:value:equiv:xml-newline": 3054
+  },
+  "disposition": "parsed_with_events",
+  "matched": 62031,
+  "ref_error_lines": 0,
+  "ref_records": 62031,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 62031,
+  "wlp_warnings": 1
+ },
+ "omerbenamram-evtx/sysmon.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:bool-case": 6,
+   "payload:value:equiv:hex-width": 287
+  },
+  "disposition": "partial",
+  "matched": 358,
+  "ref_error_lines": 8,
+  "ref_records": 358,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 8,
+  "wlp_events": 358,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/system.evtx": {
+  "diff_counts": {
+   "payload:equiv:empty-optional-omitted": 11,
+   "payload:ref-defect:string-array-verified-raw": 393,
+   "payload:value:equiv:binary-base64-vs-hex": 180,
+   "payload:value:equiv:bool-case": 112,
+   "payload:value:equiv:hex-width": 50,
+   "payload:value:equiv:time-format": 453,
+   "payload:value:equiv:xml-newline": 3,
+   "payload:value:equiv:zero-filetime": 2,
+   "xml:text:equiv:hex-width": 405
+  },
+  "disposition": "parsed_with_events",
+  "matched": 1881,
+  "ref_error_lines": 2,
+  "ref_records": 1881,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 1881,
+  "wlp_warnings": 0
+ },
+ "omerbenamram-evtx/windows/types.evtx": {
+  "diff_counts": {
+   "payload:equiv:array-expanded": 34,
+   "payload:value:equiv:binary-base64-vs-hex": 1,
+   "payload:value:equiv:bool-case": 4,
+   "payload:value:equiv:bool-raw-int": 2,
+   "payload:value:equiv:float-format": 10,
+   "payload:value:equiv:hex-width": 12,
+   "payload:value:equiv:time-format": 14,
+   "payload:value:equiv:xml-newline": 2,
+   "payload:value:equiv:zero-filetime": 3,
+   "payload:value:ref-defect:windows-agrees-with-wlp": 13,
+   "payload:value:ref-defect:windows-contradicts-ref;wlp-vs-windows:decoder-diff:bool-rendered-as-integer": 1,
+   "payload:value:ref-loss:control-characters": 4
+  },
+  "disposition": "parsed_with_events",
+  "matched": 112,
+  "ref_error_lines": 28,
+  "ref_records": 112,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 28,
+  "unmatched_wlp_reasons": {
+   "ref-failed-on-this-record": 28
+  },
+  "wlp_errors": 0,
+  "wlp_events": 140,
+  "wlp_warnings": 0
+ },
+ "python-evtx/dns_log_malformed.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:binary-base64-vs-hex": 1
+  },
+  "disposition": "parsed_with_events",
+  "matched": 1,
+  "ref_error_lines": 4,
+  "ref_records": 1,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 4,
+  "unmatched_wlp_reasons": {
+   "ref-failed-on-this-record": 4
+  },
+  "wlp_errors": 0,
+  "wlp_events": 5,
+  "wlp_warnings": 0
+ },
+ "python-evtx/issue_38.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:hex-width": 1,
+   "payload:value:equiv:xml-newline": 1
+  },
+  "disposition": "parsed_with_events",
+  "matched": 1,
+  "ref_error_lines": 0,
+  "ref_records": 1,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 1,
+  "wlp_warnings": 0
+ },
+ "python-evtx/issue_39.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:bool-case": 165,
+   "payload:value:equiv:hex-width": 29,
+   "payload:value:equiv:time-format": 110,
+   "payload:value:equiv:xml-newline": 2
+  },
+  "disposition": "parsed_with_events",
+  "matched": 394,
+  "ref_error_lines": 5,
+  "ref_records": 394,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 394,
+  "wlp_warnings": 0
+ },
+ "python-evtx/issue_43.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:bool-case": 459,
+   "payload:value:equiv:hex-width": 356
+  },
+  "disposition": "parsed_with_events",
+  "matched": 1729,
+  "ref_error_lines": 11,
+  "ref_records": 1729,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 1,
+  "unmatched_wlp_reasons": {
+   "ref-failed-on-this-record": 1
+  },
+  "wlp_errors": 0,
+  "wlp_events": 1730,
+  "wlp_warnings": 0
+ },
+ "python-evtx/security.evtx": {
+  "diff_counts": {
+   "payload:value:equiv:hex-width": 4978,
+   "payload:value:equiv:time-format": 52,
+   "payload:value:equiv:xml-newline": 471,
+   "payload:value:ref-loss:control-characters": 2
+  },
+  "disposition": "parsed_with_events",
+  "matched": 2261,
+  "ref_error_lines": 7,
+  "ref_records": 2261,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 2261,
+  "wlp_warnings": 0
+ },
+ "python-evtx/system.evtx": {
+  "diff_counts": {
+   "payload:equiv:empty-optional-omitted": 8,
+   "payload:ref-defect:string-array-verified-raw": 50,
+   "payload:value:equiv:binary-base64-vs-hex": 1302,
+   "payload:value:equiv:bool-case": 18,
+   "payload:value:equiv:hex-width": 18,
+   "payload:value:equiv:time-format": 64,
+   "xml:text:equiv:hex-width": 59
+  },
+  "disposition": "parsed_with_events",
+  "matched": 1601,
+  "ref_error_lines": 8,
+  "ref_records": 1601,
+  "unmatched_ref": 0,
+  "unmatched_wlp": 0,
+  "unmatched_wlp_reasons": {},
+  "wlp_errors": 0,
+  "wlp_events": 1601,
+  "wlp_warnings": 0
+ }
+}

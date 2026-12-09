@@ -1,0 +1,124 @@
+{
+ "omerbenamram-evtx/2-system-Microsoft-Windows-LiveId%4Operational.evtx": {
+  "identical": 4
+ },
+ "omerbenamram-evtx/2-system-Security-dirty.evtx": {
+  "detail:attr:equiv:empty-vs-absent": 1,
+  "detail:text:equiv:xml-normalised": 3,
+  "equivalent": 4,
+  "identical": 36
+ },
+ "omerbenamram-evtx/Application.evtx": {
+  "detail:text:equiv:xml-normalised": 5,
+  "equivalent": 5,
+  "identical": 168
+ },
+ "omerbenamram-evtx/Application_no_crc32.evtx": {
+  "identical": 17
+ },
+ "omerbenamram-evtx/Archive-ForwardedEvents-test.evtx": {
+  "detail:text:equiv:xml-normalised": 1,
+  "equivalent": 1,
+  "identical": 12
+ },
+ "omerbenamram-evtx/E_ShadowCopy6_windows_system32_winevt_logs_Microsoft-Windows-CAPI2%4Operational.evtx": {
+  "identical": 14
+ },
+ "omerbenamram-evtx/E_Windows_system32_winevt_logs_Microsoft-Windows-CAPI2%4Operational.evtx": {
+  "identical": 13
+ },
+ "omerbenamram-evtx/E_Windows_system32_winevt_logs_Microsoft-Windows-Shell-Core%4Operational.evtx": {
+  "identical": 18
+ },
+ "omerbenamram-evtx/MSExchange_Management_wec.evtx": {
+  "identical": 1
+ },
+ "omerbenamram-evtx/Security_short_selected.evtx": {
+  "identical": 6
+ },
+ "omerbenamram-evtx/Security_with_size_t.evtx": {
+  "detail:text:equiv:xml-normalised": 1,
+  "equivalent": 1,
+  "identical": 17
+ },
+ "omerbenamram-evtx/issue_201.evtx": {
+  "identical": 1
+ },
+ "omerbenamram-evtx/mta/classic.evtx": {
+  "detail:text:equiv:xml-normalised": 1,
+  "equivalent": 1,
+  "identical": 3
+ },
+ "omerbenamram-evtx/mta/custom-merged.evtx": {
+  "identical": 9
+ },
+ "omerbenamram-evtx/mta/custom.evtx": {
+  "identical": 8
+ },
+ "omerbenamram-evtx/mta/security-sample.evtx": {
+  "detail:text:equiv:xml-normalised": 5,
+  "equivalent": 4,
+  "identical": 14
+ },
+ "omerbenamram-evtx/mta/setup-export.evtx": {
+  "identical": 7
+ },
+ "omerbenamram-evtx/mta/sysmon-sample.evtx": {
+  "identical": 2
+ },
+ "omerbenamram-evtx/mta/system-runner.evtx": {
+  "identical": 10
+ },
+ "omerbenamram-evtx/mta/system-sample.evtx": {
+  "detail:text:equiv:xml-normalised": 1,
+  "equivalent": 1,
+  "identical": 55
+ },
+ "omerbenamram-evtx/new-user-security.evtx": {
+  "detail:text:equiv:xml-normalised": 1,
+  "equivalent": 1,
+  "identical": 2
+ },
+ "omerbenamram-evtx/post-Security.evtx": {
+  "detail:text:equiv:xml-normalised": 2,
+  "equivalent": 2,
+  "identical": 17
+ },
+ "omerbenamram-evtx/sample-with-irregular-bool-values.evtx": {
+  "detail:text:decoder-diff:bool-rendered-as-integer": 4,
+  "explained-difference": 3,
+  "identical": 24
+ },
+ "omerbenamram-evtx/security.evtx": {
+  "detail:text:equiv:xml-normalised": 4,
+  "detail:text:wlp-keeps-chars-xml-cannot-carry": 2,
+  "equivalent": 3,
+  "explained-difference": 1,
+  "identical": 27
+ },
+ "omerbenamram-evtx/security_big_sample.evtx": {
+  "detail:text:equiv:xml-normalised": 9,
+  "equivalent": 7,
+  "identical": 29
+ },
+ "omerbenamram-evtx/sysmon.evtx": {
+  "identical": 8
+ },
+ "omerbenamram-evtx/system.evtx": {
+  "detail:text:equiv:xml-normalised": 1,
+  "equivalent": 1,
+  "identical": 88
+ },
+ "omerbenamram-evtx/windows/types.evtx": {
+  "detail:text:decoder-diff:ansi-bytes-0x80-0x9f": 7,
+  "detail:text:decoder-diff:bool-rendered-as-integer": 6,
+  "detail:text:decoder-diff:trailing-whitespace-after-cdata": 1,
+  "detail:text:equiv:float-format": 27,
+  "detail:text:equiv:xml-normalised": 2,
+  "detail:text:wlp-keeps-chars-xml-cannot-carry": 4,
+  "equivalent": 17,
+  "explained-difference": 14,
+  "identical": 107,
+  "windows-could-not-render": 2
+ }
+}

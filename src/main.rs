@@ -1,0 +1,117 @@
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use wlp::run::{self, Options, EXIT_USAGE};
+
+const USAGE: &str = "\
+usage: wlp timeline <input-directory> --out <output-directory> [options]
+
+Reads already-collected Windows artifacts under <input-directory> (recursively)
+and writes timeline.jsonl, errors.jsonl, report.md and manifest.json to
+<output-directory>, which must not exist yet or be empty.
+
+options:
+  --out <dir>                  output directory (required)
+  --workers <n>                files decoded in parallel (default: CPU count, max 16)
+  --evidence-instance <label>  label stored on every event and error
+                               (default: the input directory's name)
+  --sort-memory-mb <n>         memory for sorting before spilling to disk (default 256)
+  -h, --help                   this help
+  -V, --version                version
+
+exit status: 0 complete; 3 complete but some inputs failed, were partial or
+unreadable; 2 failed (output not usable); 64 usage error.";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    ExitCode::from(real_main(args) as u8)
+}
+
+fn real_main(args: Vec<String>) -> i32 {
+    if args.iter().any(|a| a == "-h" || a == "--help") || args.is_empty() {
+        println!("{USAGE}");
+        return if args.is_empty() { EXIT_USAGE } else { 0 };
+    }
+    if args.iter().any(|a| a == "-V" || a == "--version") {
+        println!(
+            "wlp {} (EVTX decoder: {} {})",
+            run::TOOL_VERSION,
+            run::DECODER,
+            run::DECODER_SOURCE
+        );
+        return 0;
+    }
+    if args[0] != "timeline" {
+        eprintln!("wlp: unknown command {:?}\n\n{USAGE}", args[0]);
+        return EXIT_USAGE;
+    }
+    let mut input = None;
+    let mut out = None;
+    let mut workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(16);
+    let mut evidence_instance = None;
+    let mut sort_mb: usize = 256;
+    let mut it = args[1..].iter();
+    while let Some(a) = it.next() {
+        let mut val = |name: &str| -> Result<String, i32> {
+            it.next().cloned().ok_or_else(|| {
+                eprintln!("wlp: {name} needs a value");
+                EXIT_USAGE
+            })
+        };
+        match a.as_str() {
+            "--out" => match val("--out") {
+                Ok(v) => out = Some(PathBuf::from(v)),
+                Err(c) => return c,
+            },
+            "--workers" => match val("--workers").map(|v| v.parse::<usize>()) {
+                Ok(Ok(n)) if (1..=256).contains(&n) => workers = n,
+                Ok(_) => {
+                    eprintln!("wlp: --workers must be 1..256");
+                    return EXIT_USAGE;
+                }
+                Err(c) => return c,
+            },
+            "--evidence-instance" => match val("--evidence-instance") {
+                Ok(v) if !v.is_empty() => evidence_instance = Some(v),
+                Ok(_) => {
+                    eprintln!("wlp: --evidence-instance must not be empty");
+                    return EXIT_USAGE;
+                }
+                Err(c) => return c,
+            },
+            "--sort-memory-mb" => match val("--sort-memory-mb").map(|v| v.parse::<usize>()) {
+                Ok(Ok(n)) if n >= 1 => sort_mb = n,
+                Ok(_) => {
+                    eprintln!("wlp: --sort-memory-mb must be at least 1");
+                    return EXIT_USAGE;
+                }
+                Err(c) => return c,
+            },
+            s if s.starts_with('-') => {
+                eprintln!("wlp: unknown option {s}\n\n{USAGE}");
+                return EXIT_USAGE;
+            }
+            s => {
+                if input.is_some() {
+                    eprintln!("wlp: more than one input directory given");
+                    return EXIT_USAGE;
+                }
+                input = Some(PathBuf::from(s));
+            }
+        }
+    }
+    let (Some(input), Some(out)) = (input, out) else {
+        eprintln!("wlp: timeline needs <input-directory> and --out <output-directory>\n\n{USAGE}");
+        return EXIT_USAGE;
+    };
+    run::timeline(&Options {
+        input,
+        out,
+        workers,
+        evidence_instance,
+        sort_memory_bytes: sort_mb * 1024 * 1024,
+    })
+}

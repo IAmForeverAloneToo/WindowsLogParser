@@ -1,0 +1,217 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  # python-evtx is a test reference only; WLP never runs it.
+  PYTHON_EVTX: "git+https://github.com/williballenthin/python-evtx@5427ea2321a452bae7ec51bd9eeb5de1e276ed3c"
+
+jobs:
+  linux:
+    name: Linux tests, sample comparison, Windows x64 cross-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      # actions/checkout initialises a SHA-1 repository and cannot fetch from this
+      # SHA-256 repository, so check out with plain git instead.
+      - name: Check out (SHA-256 object format)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='checked out %H %s'
+
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml) and MinGW-w64
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+          sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64
+
+      - name: Format and lint
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets --release -- -D warnings
+
+      - name: Unit and CLI tests
+        run: cargo test --locked --release
+
+      - name: Fetch pinned public samples (verified by SHA-256)
+        run: bash scripts/fetch-samples.sh .samples
+
+      - name: Sample tests (mixed healthy/damaged/unsupported tree, determinism, write failure)
+        env:
+          WLP_SAMPLES: ${{ github.workspace }}/.samples
+        run: cargo test --locked --release -- --include-ignored
+
+      - name: Build release binary
+        run: cargo build --locked --release
+
+      - name: Run wlp on every sample (expect exit 3, complete with input problems)
+        run: |
+          set +e
+          ./target/release/wlp timeline .samples --out "$RUNNER_TEMP/out-linux" --evidence-instance samples
+          rc=$?
+          set -e
+          echo "wlp exit status: $rc"
+          test "$rc" -eq 3
+          cat "$RUNNER_TEMP/out-linux/report.md"
+
+      - name: Independent output check
+        run: python3 -I tools/verify_output.py "$RUNNER_TEMP/out-linux" .samples
+
+      # A virtual environment, because the tools run with python -I, which ignores
+      # the user site-packages that pip install --user writes to.
+      - name: Install python-evtx (test reference only)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install -q "$PYTHON_EVTX"
+
+      - name: Compare with python-evtx, every record and field accounted for
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" -I tools/decoder-eval/fixture_check.py .samples "$RUNNER_TEMP/out-linux" "$RUNNER_TEMP/refcache" tests/fixtures/expected-differences.json
+
+      - name: Compare with Windows' own rendering (wevtapi XML published with the samples)
+        run: python3 -I tools/decoder-eval/windows_check.py "$RUNNER_TEMP/out-linux" .samples tests/fixtures/windows-rendering-expected.json
+
+      - name: Bounded memory (3 copies of the 186k-record sample, 8 MiB sort budget)
+        run: |
+          mkdir -p "$RUNNER_TEMP/big/a" "$RUNNER_TEMP/big/b" "$RUNNER_TEMP/big/c"
+          for d in a b c; do cp .samples/omerbenamram-evtx/security_big_sample.evtx "$RUNNER_TEMP/big/$d/"; done
+          python3 -I tools/peak_rss.py 64 -- ./target/release/wlp timeline "$RUNNER_TEMP/big" --out "$RUNNER_TEMP/out-big" --sort-memory-mb 8
+          wc -l "$RUNNER_TEMP/out-big/timeline.jsonl"
+
+      - name: Cross-build static Windows x64 binary (MinGW-w64)
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-gnu
+          mkdir -p winbin
+          cp target/x86_64-pc-windows-gnu/release/wlp.exe winbin/wlp-gnu.exe
+          sha256sum winbin/wlp-gnu.exe
+          x86_64-w64-mingw32-objdump -p winbin/wlp-gnu.exe | grep 'DLL Name' | sort -u
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-outputs
+          path: |
+            ${{ runner.temp }}/out-linux/timeline.jsonl
+            ${{ runner.temp }}/out-linux/errors.jsonl
+            ${{ runner.temp }}/out-linux/report.md
+            ${{ runner.temp }}/out-linux/manifest.json
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wlp-windows-x64-gnu-cross
+          path: winbin/wlp-gnu.exe
+          retention-days: 14
+
+  windows:
+    name: Native Windows x64 tests and smoke run
+    needs: linux
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out (SHA-256 object format)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git config --global core.autocrlf false
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='checked out %H %s'
+
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc -vV
+
+      - name: Unit and CLI tests (native Windows)
+        run: cargo test --locked --release
+
+      - name: Fetch pinned public samples (verified by SHA-256)
+        run: bash scripts/fetch-samples.sh .samples
+
+      - name: Sample tests (native Windows)
+        run: |
+          export WLP_SAMPLES="$(cygpath -w "$PWD/.samples")"
+          cargo test --locked --release -- --include-ignored
+
+      - name: Build release binary (MSVC, static CRT)
+        run: cargo build --locked --release
+
+      - name: Smoke run of wlp.exe on every sample (expect exit 3)
+        run: |
+          ./target/release/wlp.exe --version
+          set +e
+          ./target/release/wlp.exe timeline .samples --out "$RUNNER_TEMP/out-win" --evidence-instance samples
+          rc=$?
+          set -e
+          echo "wlp.exe exit status: $rc"
+          test "$rc" -eq 3
+
+      - name: Independent output check (Windows)
+        run: python -I tools/verify_output.py "$RUNNER_TEMP/out-win" .samples
+
+      - name: Compare with Windows' own rendering (Windows)
+        run: python -I tools/decoder-eval/windows_check.py "$RUNNER_TEMP/out-win" .samples tests/fixtures/windows-rendering-expected.json
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-outputs
+          path: linux-outputs
+
+      - name: Windows output equals Linux output (run metadata excluded)
+        run: python -I tools/compare_runs.py linux-outputs "$RUNNER_TEMP/out-win"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: wlp-windows-x64-gnu-cross
+          path: winbin
+
+      - name: Run the Linux-cross-built wlp-gnu.exe natively and compare
+        run: |
+          ./winbin/wlp-gnu.exe --version
+          set +e
+          ./winbin/wlp-gnu.exe timeline .samples --out "$RUNNER_TEMP/out-gnu" --evidence-instance samples
+          rc=$?
+          set -e
+          echo "wlp-gnu.exe exit status: $rc"
+          test "$rc" -eq 3
+          python -I tools/compare_runs.py "$RUNNER_TEMP/out-win" "$RUNNER_TEMP/out-gnu"
+
+      - name: Refuses the live event log directory without reading it
+        run: |
+          out="$RUNNER_TEMP/out-live"
+          set +e
+          ./target/release/wlp.exe timeline 'C:\Windows\System32\winevt\Logs' --out "$out"
+          rc=$?
+          set -e
+          echo "wlp.exe exit status: $rc"
+          test "$rc" -eq 64
+          test ! -e "$out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wlp-windows-x64-msvc
+          path: target/release/wlp.exe
+          retention-days: 14
