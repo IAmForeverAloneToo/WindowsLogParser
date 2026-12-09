@@ -18,7 +18,7 @@
 //! a directory-path cache bounded by entry count and total bytes (see
 //! [`PathResolver`]). Parents that fell out of the cache are read again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
@@ -54,6 +54,15 @@ pub fn has_mft_name(rel: &str) -> bool {
     n == "$mft" || n == "%24mft" || n == "mft" || n.ends_with(".mft")
 }
 
+/// `$MFT` or `%24MFT`: the file system's own name, which collectors keep. A
+/// file with this name is decoded even when no record header is readable, so
+/// a damaged collected `$MFT` is reported as failed, not skipped. The looser
+/// `MFT` and `*.mft` names also need [`has_mft_record_near_start`].
+pub fn has_exact_mft_name(rel: &str) -> bool {
+    let n = rel.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+    n == "$mft" || n == "%24mft"
+}
+
 /// The `$MFTMirr` copy of the first records. Decoding it would duplicate
 /// events from `$MFT`, so it is reported as unsupported.
 pub fn has_mft_mirror_name(rel: &str) -> bool {
@@ -65,24 +74,46 @@ pub fn has_mft_mirror_name(rel: &str) -> bool {
 /// offset and allocated record size are plausible, so a text file that merely
 /// begins with "FILE" is not mistaken for an MFT.
 pub fn has_mft_magic(p: &Path) -> io::Result<bool> {
-    let mut f = File::open(p)?;
-    let mut b = [0u8; 0x20];
-    let mut n = 0;
-    while n < b.len() {
-        let k = f.read(&mut b[n..])?;
-        if k == 0 {
-            return Ok(false);
-        }
-        n += k;
+    let b = read_prefix(p, 0x20)?;
+    Ok(plausible_header(&b))
+}
+
+/// Named like an `$MFT` and, for the looser `MFT` and `*.mft` names, holding
+/// a `FILE` record header near its start: the files decoded as `$MFT` by
+/// name, and the candidates for pairing a USN journal with its volume's MFT.
+pub fn is_named_mft(rel: &str, p: &Path) -> bool {
+    has_exact_mft_name(rel) || (has_mft_name(rel) && has_mft_record_near_start(p).unwrap_or(false))
+}
+
+/// A plausible `FILE` record header at any 1 KiB boundary in the first
+/// 64 KiB, so a `*.mft` export whose first records were wiped is still decoded
+/// while a file that only shares the name is reported as unsupported.
+pub fn has_mft_record_near_start(p: &Path) -> io::Result<bool> {
+    const STEP: usize = 1024;
+    let b = read_prefix(p, 64 * STEP)?;
+    Ok((0..b.len())
+        .step_by(STEP)
+        .any(|o| plausible_header(&b[o..])))
+}
+
+fn read_prefix(p: &Path, len: usize) -> io::Result<Vec<u8>> {
+    let mut b = Vec::with_capacity(len);
+    File::open(p)?.take(len as u64).read_to_end(&mut b)?;
+    Ok(b)
+}
+
+fn plausible_header(b: &[u8]) -> bool {
+    if b.len() < 0x20 {
+        return false;
     }
     let usa_offset = u16::from_le_bytes([b[4], b[5]]) as u32;
     let allocated = u32::from_le_bytes([b[0x1C], b[0x1D], b[0x1E], b[0x1F]]);
-    Ok(&b[0..4] == b"FILE"
+    &b[0..4] == b"FILE"
         && allocated.is_power_of_two()
         && (256..=65536).contains(&allocated)
         && usa_offset >= 0x28
         && usa_offset < allocated
-        && usa_offset % 2 == 0)
+        && usa_offset % 2 == 0
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -412,8 +443,64 @@ pub struct PathResolver {
     young: HashMap<u64, DirPath>,
     old: HashMap<u64, DirPath>,
     young_bytes: usize,
+    /// Named directories whose path continues upward, as `read_dir` found
+    /// them, so a walk that cannot be cached (a loop, or deeper than any real
+    /// path) does not parse the same records again. Same bounds as the paths.
+    links: TwoGen<Link>,
     max_entries: usize,
     max_bytes: usize,
+}
+
+/// A named directory: its parent reference, its name, and its own sequence
+/// number and allocation.
+#[derive(Clone)]
+struct Link {
+    parent: MftReference,
+    name: String,
+    lossy: bool,
+    generation: (u16, bool),
+}
+
+/// A two-generation cache: when the young map is full it becomes the old
+/// one, and the previous old one is dropped. Memory stays under about twice
+/// the limits; what is kept never changes a result, only how often a record
+/// is read again.
+struct TwoGen<V> {
+    young: HashMap<u64, V>,
+    old: HashMap<u64, V>,
+    young_bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl<V: Clone> TwoGen<V> {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
+        TwoGen {
+            young: HashMap::new(),
+            old: HashMap::new(),
+            young_bytes: 0,
+            max_entries: max_entries.max(1),
+            max_bytes,
+        }
+    }
+
+    fn get(&mut self, k: u64, weight: impl Fn(&V) -> usize) -> Option<V> {
+        if let Some(v) = self.young.get(&k) {
+            return Some(v.clone());
+        }
+        let v = self.old.remove(&k)?;
+        self.put(k, v.clone(), weight(&v));
+        Some(v)
+    }
+
+    fn put(&mut self, k: u64, v: V, weight: usize) {
+        if self.young.len() >= self.max_entries || self.young_bytes >= self.max_bytes {
+            self.old = std::mem::take(&mut self.young);
+            self.young_bytes = 0;
+        }
+        self.young_bytes += weight;
+        self.young.insert(k, v);
+    }
 }
 
 pub struct Resolved {
@@ -428,6 +515,7 @@ impl PathResolver {
             young: HashMap::new(),
             old: HashMap::new(),
             young_bytes: 0,
+            links: TwoGen::new(max_entries, max_bytes),
             max_entries: max_entries.max(1),
             max_bytes,
         }
@@ -478,26 +566,47 @@ impl PathResolver {
         // Walk up until a cached or terminal directory; then build paths down.
         // chain: (entry, generation, name text, lossy)
         let mut chain: Vec<(u64, (u16, bool), String, bool)> = Vec::new();
+        // The entries walked so far, for loop detection in constant time per
+        // hop (a linear scan of `chain` is quadratic on a crafted deep chain).
+        let mut on_chain: HashSet<u64> = HashSet::new();
         let mut cur = r;
         let (mut prefix, status, mut lossy) = loop {
             if chain.len() >= MAX_DEPTH {
                 break (unresolved(cur), PathStatus::TooDeep, false);
             }
-            if chain.iter().any(|c| c.0 == cur.entry) {
+            if !on_chain.insert(cur.entry) {
                 break (unresolved(cur), PathStatus::Loop, false);
             }
             let info = match self.get(cur.entry) {
                 Some(d) => d,
                 None => {
-                    let d = self.read_dir(p, cur.entry);
-                    match d {
-                        Ok(d) => d,
-                        Err((parent, name, gen)) => {
-                            // A named directory whose parent must be resolved first.
+                    // Ok: a named directory whose parent must be resolved
+                    // first. Err: a terminal answer from `read_dir`.
+                    let link = match self.links.get(cur.entry, link_weight) {
+                        Some(l) => Ok(l),
+                        None => match self.read_dir(p, cur.entry) {
+                            Ok(d) => Err(d),
+                            Err((parent, name, gen)) => {
+                                let l = Link {
+                                    parent,
+                                    name: name.text,
+                                    lossy: name.lossy,
+                                    generation: gen,
+                                };
+                                self.links.put(cur.entry, l.clone(), link_weight(&l));
+                                Ok(l)
+                            }
+                        },
+                    };
+                    match link {
+                        Err(d) => d,
+                        Ok(link) => {
+                            let gen = link.generation;
                             if !referenced(cur.sequence, gen.0, gen.1) {
                                 break (unresolved(cur), PathStatus::ParentReused, false);
                             }
-                            chain.push((cur.entry, gen, name.text, name.lossy));
+                            let parent = link.parent;
+                            chain.push((cur.entry, gen, link.name, link.lossy));
                             if parent.entry == cur.entry {
                                 break (unresolved(parent), PathStatus::Loop, false);
                             }
@@ -611,6 +720,10 @@ impl PathResolver {
             Some(n) => Err((n.parent, n, gen)),
         }
     }
+}
+
+fn link_weight(l: &Link) -> usize {
+    l.name.len() + 64
 }
 
 fn unresolved(r: MftReference) -> String {

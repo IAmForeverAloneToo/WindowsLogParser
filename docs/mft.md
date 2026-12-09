@@ -16,9 +16,13 @@ wins) and either:
 - it starts with a `FILE` record header whose allocated record size (offset `0x1C`) is a power of
   two from 256 to 65,536 and whose update sequence array offset is even, at least `0x28` and inside
   the record, so a text file that merely begins with "FILE" is not taken for an MFT; or
-- its name, ignoring case, is `$MFT`, `%24MFT` (as some collectors URL-encode it), `MFT`, or ends
-  in `.mft`. Such a file is decoded even without a valid header, so a damaged `$MFT` is reported
-  as `failed` with an error instead of silently as `unsupported`.
+- its name, ignoring case, is `$MFT` or `%24MFT` (as some collectors URL-encode it). Such a file
+  is decoded even without a valid header, so a damaged collected `$MFT` is reported as `failed`
+  with an error instead of silently as `unsupported`; or
+- its name is `MFT` or ends in `.mft` (names other tools give exports) and a `FILE` record header
+  as above starts at some 1 KiB boundary in its first 64 KiB. An export whose first records were
+  wiped is still decoded; a file that only shares the name is `unsupported`, with the reason
+  "named like an $MFT export (MFT or *.mft) but no FILE record header in its first 64 KiB".
 
 `$MFTMirr` (and `%24MFTMirr`) is reported `unsupported` with that reason: it holds copies of the
 first records of `$MFT` and decoding it would duplicate their events.
@@ -106,8 +110,17 @@ the path starts with `<unresolved:ENTRY-SEQUENCE>` for the reference that could 
 | `no_name` | The file itself has no `$FILE_NAME` (NTFS's reserved records 12 to 23); the path is `<no name:ENTRY-SEQUENCE>`. |
 
 Paths are cached for directories, in two generations bounded at 32,768 entries and 8 MiB each, so
-memory does not grow with the MFT. A test runs the decoder with a one-entry cache and gets
-byte-identical output.
+memory does not grow with the MFT. Each directory's parent reference and name are cached the same
+way, so a walk whose result cannot be cached (`loop`, `too_deep`) does not parse the same records
+again. A test runs the decoder with a one-entry cache and gets byte-identical output.
+
+A crafted MFT can still make output large: paths are written in full, so a chain or cycle of
+*n* directories gives paths of up to *n* components on each of their events, which is quadratic
+in *n*. A crafted 4.4 MB `$MFT` holding a 4,000-directory cycle gives an 882 MB timeline in about
+15 s. No real NTFS volume has this, because a path is at most 32,767 characters long. A crafted
+chain deeper than 16,384 directories can also be reported as resolved or `too_deep` depending on
+the cache size, because the depth limit counts only the levels walked, not those cached. No real
+path is that deep.
 
 ## Damage and dispositions
 

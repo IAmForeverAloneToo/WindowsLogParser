@@ -309,7 +309,7 @@ fn run_inner(
     // their volume's MFT (see usn_source::choose_mft).
     let mfts: Vec<(String, PathBuf)> = found
         .iter()
-        .filter(|d| d.kind == Kind::File && mft_source::has_mft_name(&d.rel))
+        .filter(|d| d.kind == Kind::File && mft_source::is_named_mft(&d.rel, &d.abs))
         .map(|d| (d.rel.clone(), d.abs.clone()))
         .collect();
     let workers = opts.workers.max(1).min(jobs.len().max(1));
@@ -735,9 +735,16 @@ fn process_one(
         Ok("usn")
     } else if mft_source::has_mft_mirror_name(&d.rel) {
         Err("$MFTMirr holds copies of the first $MFT records; not decoded, so they are not duplicated")
-    } else if mft_source::has_mft_magic(&d.abs).unwrap_or(false) || mft_source::has_mft_name(&d.rel)
+    } else if mft_source::has_mft_magic(&d.abs).unwrap_or(false)
+        || mft_source::has_exact_mft_name(&d.rel)
     {
         Ok("mft")
+    } else if mft_source::has_mft_name(&d.rel) {
+        if mft_source::has_mft_record_near_start(&d.abs).unwrap_or(false) {
+            Ok("mft")
+        } else {
+            Err("named like an $MFT export (MFT or *.mft) but no FILE record header in its first 64 KiB; not decoded")
+        }
     } else {
         Err("not a recognised artifact (no EVTX, $MFT or registry signature, and not named like a USN journal); this release decodes EVTX, $MFT, USN journals and registry hives with their transaction logs")
     };

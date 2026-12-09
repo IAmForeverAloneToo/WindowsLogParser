@@ -72,7 +72,11 @@ FILETIME (UTC, full 100 ns precision; a zero or out-of-range value is `status: "
 the raw value, and the event is placed after all timed events). Every event carries
 `source.source_id`, `source.relative_path`, `source.evidence_instance`, `source.artifact`
 (`registry_hive`) and `locator` (`file_offset`, `cell_offset`, `image`). The `registry` object
-holds `key_path` (full path below the root key, `""` for the root), `key_name`, `root_key_name`,
+holds `key_path` (full path below the root key, `""` for the root), `key_name`, `name_status`
+(`valid`, or `past_cell` when the name runs past the end of the key's cell: the bytes shown are
+not a reliable name, and the error `registry.key_name_past_cell` has the same offset),
+`path_status` (`valid`, `name_past_cell` for that key, or `ancestor_name_past_cell` for every key
+below it, whose `key_path` contains the unreliable name), `root_key_name`,
 `hive_file_name` (from the base block), `subkey_count`, `value_count`, `flags`, and every value
 with `name`, `type`, `type_code`, `size`, `data_length`, `data_sha256`, `data_hex` (the first
 4,096 bytes) and `data` (interpreted: number, text or list of text).
@@ -90,7 +94,7 @@ class names (not output), and value last-write times (the format has none).
 | `registry.hive_bin_invalid`, `registry.cell_invalid` | error | A hive bin without its signature or with a wrong offset or size; a cell that runs past its bin |
 | `registry.root_unreadable`, `registry.hive_unreadable` | error | The decoder cannot read the root key or the hive |
 | `registry.subkeys_unreadable`, `registry.values_unreadable` | error | A key declares more subkeys or values than can be read; what is missing is not in the timeline |
-| `registry.key_name_past_cell` | error | A key name runs past the end of its cell (the decoder would return a garbled name) |
+| `registry.key_name_past_cell` | error | A key name runs past the end of its cell (the decoder returns a garbled name); the key's event has `name_status: "past_cell"` and the keys below it `path_status: "ancestor_name_past_cell"` |
 | `registry.subkey_count_mismatch`, `registry.duplicate_subkey`, `registry.subkey_order`, `registry.parent_mismatch` | warning | Subkey lists that disagree with the key, list a name twice, are out of order, or keys whose parent pointer is wrong |
 | `registry.decoder_warning` | warning | Anything else the decoder logged about a key or value |
 | `registry.log_invalid` | error | A log's base block checksum is wrong |
@@ -200,7 +204,7 @@ scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
 | Key-by-key comparison with yarp | `python -I tools/registry-eval/yarp_check.py .samples-registry out tests/fixtures/registry-expected-differences.json` | ok: 40 hives compared, every difference equals an explained entry |
 | Windows' own recovery | (same tool) | NewDirtyHive1 after WLP's in-memory replay is identical, key by key, to the hive Windows 10 recovered |
 | Time zone | (same tool) | 5 SYSTEM hives: key name, bias and both offsets equal yarp's reading of the same values; regipy's SYSTEM also equals the values regipy publishes. `corrupted_system_hive` could not be checked (yarp cannot open it) |
-| Synthetic tests | `cargo test --test registry` | 9 tests (below) |
+| Synthetic tests | `cargo test --test registry` | 10 tests (below) |
 | Sample tests | `WLP_SAMPLES=.samples WLP_REGISTRY_SAMPLES=.samples-registry cargo test -- --include-ignored` | 3 registry sample tests (below) |
 
 yarp ([msuhanov/yarp](https://github.com/msuhanov/yarp) at `125729d`, GPL-3.0, by the author of
@@ -261,6 +265,8 @@ specification; no samples needed):
 - A truncated hive, a 9-byte `regf` file, a bad base-block checksum, a subkey list pointing past
   the hive bins, and a log with no hive: each with its code and disposition.
 - Byte-identical outputs with 1 and 8 workers from different working directories.
+- A key whose name runs past its cell: `name_status` `past_cell` on its event,
+  `path_status` `ancestor_name_past_cell` on the three keys below it, `valid` on every other.
 - A hive named `$MFT`, `copy.mft`, `$J` or `$UsnJrnl_$J` is still decoded as a hive: the `regf`
   signature is checked before the name rules of the `$MFT` and USN inputs.
 
