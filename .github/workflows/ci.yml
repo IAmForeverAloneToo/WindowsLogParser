@@ -665,7 +665,9 @@ jobs:
         run: |
           S="$RUNNER_TEMP/ez-stage"; C="$RUNNER_TEMP/ez-csv"; E="$RUNNER_TEMP/ez"
           python -I tools/shell-eval/ez_compare.py stage .samples-shell "$RUNNER_TEMP/out-shell" "$S"
-          tzutil /g; echo
+          # The tools print times in the machine's zone (DateTimeOffset.FromFileTime): require UTC.
+          tz=$(MSYS_NO_PATHCONV=1 tzutil /g); echo "time zone: $tz"
+          test "$tz" = "UTC"
           for t in PECmd LECmd JLECmd RBCmd; do
             l=$(echo "$t" | tr 'A-Z' 'a-z')
             mkdir -p "$C/$l"
