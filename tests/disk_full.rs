@@ -188,6 +188,8 @@ impl Volume {
 
     /// Shrink the filler to nothing; returns the free bytes then.
     fn empty(&mut self) -> u64 {
+        let before = free_bytes(&self.root);
+        let len = fs::metadata(&self.filler).unwrap().len();
         let f = fs::OpenOptions::new()
             .write(true)
             .open(&self.filler)
@@ -195,12 +197,27 @@ impl Volume {
         f.set_len(0).unwrap();
         f.sync_all().unwrap();
         self.filler_len = 0;
+        self.wait_for_free(before + len)
+    }
+
+    /// NTFS reports clusters freed by a truncation or a delete as free only
+    /// some time later (seen on the Windows runner: a 48 MB truncation not
+    /// counted 200 ms later). So after freeing a known amount, wait until the
+    /// free space shows it (allowing 64 KiB of slack), for at most 60 s; then
+    /// wait until two readings 200 ms apart agree.
+    fn wait_for_free(&self, expect: u64) -> u64 {
+        let expect = expect.saturating_sub(64 << 10);
+        let start = std::time::Instant::now();
+        while free_bytes(&self.root) < expect && start.elapsed().as_secs() < 60 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let waited = start.elapsed().as_millis();
+        if waited > 500 {
+            eprintln!("disk-full: waited {waited} ms for freed space to be reported");
+        }
         self.settled_free()
     }
 
-    /// Free bytes once they stop changing. NTFS does not report clusters freed
-    /// by a delete or truncation as free at once, so wait until two readings
-    /// 200 ms apart agree (at most 20 s).
     fn settled_free(&self) -> u64 {
         let mut last = free_bytes(&self.root);
         for _ in 0..100 {
@@ -212,6 +229,16 @@ impl Volume {
             last = now;
         }
         last
+    }
+
+    /// Delete an output directory and wait until its space is reported free
+    /// (small files kept inside NTFS's file records free no clusters, hence
+    /// the margin).
+    fn remove_out(&self, out: &Path) {
+        let size = if out.exists() { walk_size(out) } else { 0 };
+        let before = free_bytes(&self.root);
+        remove_all(out);
+        self.wait_for_free(before + (size * 9 / 10).saturating_sub(256 << 10));
     }
 
     /// Grow or shrink the filler until `target` bytes (to the nearest 4 KiB
@@ -253,6 +280,8 @@ impl Volume {
                     .unwrap();
                 f.set_len(self.filler_len).unwrap();
                 f.sync_all().unwrap();
+                drop(f);
+                self.wait_for_free(free + less);
             }
         }
         self.settled_free()
@@ -383,7 +412,7 @@ impl Case<'_> {
         let baseline = read_tree(&out);
         assert_eq!(baseline.len(), 11, "{name}: {:?}", baseline.keys());
         let total = walk_size(&out);
-        remove_all(&out);
+        vol.remove_out(&out);
         let mut c = Case {
             name,
             input,
@@ -407,7 +436,7 @@ impl Case<'_> {
         let (out, o, free) = vol.run(&self.input, target, &[]);
         let what = format!("{}: {target} bytes free (measured {free})", self.name);
         let p = check(&out, &o, &self.baseline, &what);
-        remove_all(&out);
+        vol.remove_out(&out);
         eprintln!("disk-full: {what} -> {}", name(p));
         self.seen.insert(target, (p, free));
         p
@@ -504,7 +533,7 @@ fn disk_full_in_every_write_phase_is_surfaced() {
     let p = check(&out, &o, &cases[1].baseline, &what);
     eprintln!("disk-full: {what} -> {}", name(p));
     assert_eq!(p, 0, "{what}: {}", String::from_utf8_lossy(&o.stderr));
-    remove_all(&out);
+    vol.remove_out(&out);
 
     let mut covered: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     covered.entry(0).or_default().push(format!("spill@{free}"));
