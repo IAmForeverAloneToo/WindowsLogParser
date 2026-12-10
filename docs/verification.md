@@ -153,7 +153,15 @@ failure text. Inputs are unchanged afterwards. A phase with no failing run fails
 cannot pass by skipping one.
 
 Run on Linux during development (64 MiB tmpfs): 26 runs; every phase above reached, all checks
-passed. CI runs it in the Linux job (tmpfs) and natively in the Windows job (NTFS volume `W:`).
+passed. Natively on Windows (GitHub `windows-2025`, 64 MiB NTFS VHDX, 4 KiB clusters), run
+[48465072904](https://github.com/IAmForeverAloneToo/WindowsLogParser/actions/runs/48465072904):
+25 runs; every phase reached, each failure reported as `There is not enough space on the disk.
+(os error 112)`, all checks passed. CI runs it in the Linux job (tmpfs) and in the Windows job
+(NTFS volume `W:`).
+
+Two NTFS behaviours the test has to allow for: a truncated file's clusters are not counted as free
+while the file is still open, and freed space can be reported a moment after a delete. The test
+waits until the free space it expects is reported before sizing the next run.
 
 <a id="mft"></a>
 ## `$MFT` input
