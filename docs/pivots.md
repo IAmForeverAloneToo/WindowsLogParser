@@ -7,7 +7,7 @@
 Every `wlp timeline` run writes six filtered views of the timeline it has just written:
 `pivots/execution.jsonl`, `pivots/logon.jsonl`, `pivots/persistence.jsonl`, `pivots/lateral_movement.jsonl`, `pivots/powershell.jsonl`, `pivots/network.jsonl`.
 Each row points at one timeline line that a pivot rule matched. Rule set version
-**2026-12-10.2** (58 rules, schema `wlp.pivot-rules/1`).
+**2026-12-10.3** (62 rules, schema `wlp.pivot-rules/1`).
 
 A pivot row is a lead for an analyst to read, not a detection: most rules select a kind of
 event (a network logon, a service install), and almost all such events are routine. The rules
@@ -103,7 +103,7 @@ reference is cited.
 
 ### Execution (`pivots/execution.jsonl`)
 
-Programs that ran: process creation events, scheduled task actions, Prefetch files and Program Compatibility Assistant launches.
+Programs that ran: process creation events, scheduled task actions, Prefetch files, Program Compatibility Assistant launches, and the BAM and UserAssist registry entries.
 
 | Rule | Matches | Fields shown | Sources | Evidence |
 |---|---|---|---|---|
@@ -112,6 +112,8 @@ Programs that ran: process creation events, scheduled task actions, Prefetch fil
 | `execution.scheduled_task_action`<br>Scheduled task action started or completed (TaskScheduler 200, 201) | provider `Microsoft-Windows-TaskScheduler`; log `Microsoft-Windows-TaskScheduler/Operational`; event ID 200, 201 | `TaskName`, `ActionName`, `TaskInstanceId`, `ResultCode` | [jpcert-schtasks](#ref-jpcert-schtasks) | 2 cases, 2 look-alikes<br>no labelled public sample |
 | `execution.prefetch_file_mft`<br>Prefetch file ($MFT timestamps) | `$MFT` record; `/event/path` starts with `\Windows\Prefetch\`; `/event/path` ends with `.pf` | `/event/path`, `/event/attribute`, `/event/macb`, `/event/in_use` | [jpcert-wmic](#ref-jpcert-wmic), [jpcert-wmiexec](#ref-jpcert-wmiexec) | 2 cases, 4 look-alikes<br>omerbenamram `$MFT` sample: every `\Windows\Prefetch\*.pf` record, no other |
 | `execution.prefetch_file_usn`<br>Prefetch file change (USN journal) | USN record; `/usn/path/full_path` starts with `\Windows\Prefetch\`; `/usn/path/full_path` ends with `.pf` | `/usn/path/full_path`, `/usn/reasons` | [jpcert-wmic](#ref-jpcert-wmic), [jpcert-wmiexec](#ref-jpcert-wmiexec) | 1 case, 2 look-alikes<br>no labelled public sample |
+| `execution.bam_registry`<br>Background Activity Moderator entry (SYSTEM hive) | registry key; `/registry/event_type` equals `bam_entry` | `/registry/parsed/path`, `/registry/parsed/sid`, `/registry/parsed/service`, `/registry/key_path` | [winregkb-bam](#ref-winregkb-bam), [dfirru-bam](#ref-dfirru-bam) | 1 case, 2 look-alikes<br>no labelled public sample |
+| `execution.userassist_registry`<br>UserAssist entry: program started from Explorer (NTUSER.DAT) | registry key; `/registry/event_type` equals `userassist_entry`; `/registry/parsed/name` not starts with `UEME_CTL` | `/registry/parsed/name`, `/registry/parsed/name_with_known_folder_path`, `/registry/parsed/run_count`, `/registry/parsed/guid` | [winregkb-userassist](#ref-winregkb-userassist), [stevens-userassist](#ref-stevens-userassist) | 1 case, 2 look-alikes<br>no labelled public sample |
 | `execution.prefetch_run`<br>Run time recorded in a Prefetch file | Prefetch event; `/prefetch/kind` equals `run` | `/prefetch/executable`, `/prefetch/run_slot`, `/prefetch/run_count`, `/prefetch/prefetch_hash` | [libyal-scca](#ref-libyal-scca), [jpcert-wmic](#ref-jpcert-wmic), [jpcert-wmiexec](#ref-jpcert-wmiexec) | 2 cases, 1 look-alike<br>Plaso and Eric Zimmerman Prefetch samples (Windows XP to 10, MAM compressed included): every one of their 124 run times, no other |
 | `execution.pca_app_launch`<br>Program launch recorded by the Program Compatibility Assistant (PcaAppLaunchDic.txt) | PCA event; `/pca/kind` equals `app_launch` | `/pca/path`, `/pca/time_text` | [fortuna-pca](#ref-fortuna-pca), [velociraptor-pca](#ref-velociraptor-pca) | 1 case, 2 look-alikes<br>Plaso and DFIR Artifact Museum PcaAppLaunchDic.txt samples: every one of their 59 entries, no other |
 
@@ -121,6 +123,8 @@ Notes:
 - `execution.process_created_sysmon`: Only when Sysmon was installed and its configuration logged the process.
 - `execution.prefetch_file_mft`: A Prefetch file's times show when a program ran (creation near the first run, modification near the last). Where the Prefetch files themselves were collected, execution.prefetch_run lists every run time they hold.
 - `execution.prefetch_file_usn`: Only records whose path was resolved from a collected $MFT.
+- `execution.bam_registry`: One row per executable per user SID. Suhanov's tests found the time is written when a process is created and again when it ends, so it may be the end of the last run rather than its start. BAM exists from Windows 10 1709; packaged apps appear by package name.
+- `execution.userassist_registry`: Programs and shortcuts started through Explorer (Start menu, desktop, Explorer windows), not every process. Microsoft does not document the data. Version 3 counts (Windows 2000 to Vista) are shown less 5, floored at 0 (Plaso subtracts 5 only above 5, regipy always); the raw count is in the timeline event as run_count_raw. Entries with a zero time (often a count of 0) are kept, with the time marked not valid.
 - `execution.prefetch_run`: One row per recorded run time: run_slot 0 is the last run, 1 to 7 the earlier ones (Windows 8 and later keep eight). run_count is the file's total, which can exceed the times it still records.
 - `execution.pca_app_launch`: Windows 11 22H2 and later. Only programs launched through Explorer are recorded, so a program missing here may still have run. PcaGeneralDb0/1.txt lines (compatibility errors and application exits) stay in the timeline and are not rows here: no public source gives their columns' meaning.
 
@@ -147,7 +151,7 @@ Notes:
 
 ### Persistence (`pivots/persistence.jsonl`)
 
-Services, scheduled tasks, accounts and group membership, WMI event subscriptions, autostart registry keys and Startup folder files.
+Services, scheduled tasks, accounts and group membership, WMI event subscriptions, autostart registry keys and values, service keys, and Startup folder files.
 
 | Rule | Matches | Fields shown | Sources | Evidence |
 |---|---|---|---|---|
@@ -160,8 +164,10 @@ Services, scheduled tasks, accounts and group membership, WMI event subscription
 | `persistence.wmi_subscription_sysmon`<br>WMI event filter, consumer or binding (Sysmon 19, 20, 21) | provider `Microsoft-Windows-Sysmon`; log `Microsoft-Windows-Sysmon/Operational`; event ID 19, 20, 21 | `EventType`, `Operation`, `User`, `Name`, `Type`, `Destination`, `Query`, `Consumer`, `Filter` | [ms-sysmon](#ref-ms-sysmon), [attack-t1546-003](#ref-attack-t1546-003) | 3 cases, 1 look-alike<br>EVTX-ATTACK-SAMPLES: sysmon_20_21_1_CommandLineEventConsumer.evtx (6) |
 | `persistence.wmi_subscription_wmi_activity`<br>WMI permanent event subscription (WMI-Activity 5861) | provider `Microsoft-Windows-WMI-Activity`; log `Microsoft-Windows-WMI-Activity/Operational`; event ID 5861 | `Namespace`, `ESS`, `CONSUMER`, `PossibleCause` | [splunk-wmi-5861](#ref-splunk-wmi-5861), [attack-t1546-003](#ref-attack-t1546-003) | 1 case, 1 look-alike<br>no labelled public sample |
 | `persistence.autostart_registry_sysmon`<br>Autostart registry key or value changed (Sysmon 12, 13, 14) | provider `Microsoft-Windows-Sysmon`; log `Microsoft-Windows-Sysmon/Operational`; event ID 12, 13, 14; `TargetObject` path is or is under `\CurrentVersion\Run` or `\CurrentVersion\RunOnce` or `\CurrentVersion\RunOnceEx` or `\CurrentVersion\RunServices` or `\CurrentVersion\RunServicesOnce` or `\CurrentVersion\Policies\Explorer\Run` or `\CurrentVersion\Explorer\User Shell Folders` or `\CurrentVersion\Explorer\Shell Folders` or `\Windows NT\CurrentVersion\Winlogon\Userinit` or `\Windows NT\CurrentVersion\Winlogon\Shell` or `\Windows NT\CurrentVersion\Winlogon\Notify` or `\Windows NT\CurrentVersion\Image File Execution Options` or `\Windows NT\CurrentVersion\SilentProcessExit` | `EventType`, `TargetObject`, `Details`, `NewName`, `Image` | [ms-sysmon](#ref-ms-sysmon), [attack-t1547-001](#ref-attack-t1547-001), [attack-t1547-004](#ref-attack-t1547-004), [attack-t1546-012](#ref-attack-t1546-012) | 6 cases, 6 look-alikes<br>EVTX-ATTACK-SAMPLES: evasion_persis_hidden_run_keyvalue_sysmon_13.evtx (1); sysmon_13_1_persistence_via_winlogon_shell.evtx (1); persistence_SilentProcessExit_ImageHijack_sysmon_13_1.evtx (3); persistence_startup_UserShellStartup_Folder_Changed_sysmon_13.evtx (1) |
-| `persistence.autostart_registry_key`<br>Autostart registry key last written (registry hive) | registry key; `/registry/key_path` path ends with `\Microsoft\Windows\CurrentVersion\Run` or `\Microsoft\Windows\CurrentVersion\RunOnce` or `\Microsoft\Windows\CurrentVersion\RunServices` or `\Microsoft\Windows\CurrentVersion\RunServicesOnce` or `\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run` or `\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders` or `\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders` or `\Microsoft\Windows NT\CurrentVersion\Winlogon` | `/registry/key_path`, `/registry/root_key_name`, `/registry/hive_file_name`, `/registry/value_count`, `/registry/subkey_count` | [attack-t1547-001](#ref-attack-t1547-001), [attack-t1547-004](#ref-attack-t1547-004) | 5 cases, 6 look-alikes<br>regipy NTUSER.DAT and SOFTWARE: exactly their 10 Run, RunOnce, Winlogon and Shell Folders keys |
-| `persistence.autostart_registry_subkey`<br>Autostart registry key or entry subkey last written: RunOnceEx, Winlogon\Notify, IFEO, SilentProcessExit (registry hive) | registry key; `/registry/key_path` path is or is under `\Microsoft\Windows\CurrentVersion\RunOnceEx` or `\Microsoft\Windows NT\CurrentVersion\Winlogon\Notify` or `\Microsoft\Windows NT\CurrentVersion\Image File Execution Options` or `\Microsoft\Windows NT\CurrentVersion\SilentProcessExit` | `/registry/key_path`, `/registry/root_key_name`, `/registry/hive_file_name`, `/registry/value_count`, `/registry/subkey_count` | [attack-t1547-001](#ref-attack-t1547-001), [attack-t1547-004](#ref-attack-t1547-004), [attack-t1546-012](#ref-attack-t1546-012) | 4 cases, 3 look-alikes<br>regipy SOFTWARE: the IFEO key and all its subkeys (33 keys), no other |
+| `persistence.autostart_registry_key`<br>Autostart registry key last written (registry hive) | registry key; `/registry/event_type` equals `key_last_write`; `/registry/key_path` path ends with `\Microsoft\Windows\CurrentVersion\Run` or `\Microsoft\Windows\CurrentVersion\RunOnce` or `\Microsoft\Windows\CurrentVersion\RunServices` or `\Microsoft\Windows\CurrentVersion\RunServicesOnce` or `\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run` or `\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders` or `\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders` or `\Microsoft\Windows NT\CurrentVersion\Winlogon` | `/registry/key_path`, `/registry/root_key_name`, `/registry/hive_file_name`, `/registry/value_count`, `/registry/subkey_count` | [attack-t1547-001](#ref-attack-t1547-001), [attack-t1547-004](#ref-attack-t1547-004) | 5 cases, 7 look-alikes<br>regipy NTUSER.DAT and SOFTWARE: exactly their 10 Run, RunOnce, Winlogon and Shell Folders keys |
+| `persistence.autostart_registry_subkey`<br>Autostart registry key or entry subkey last written: RunOnceEx, Winlogon\Notify, IFEO, SilentProcessExit (registry hive) | registry key; `/registry/event_type` equals `key_last_write`; `/registry/key_path` path is or is under `\Microsoft\Windows\CurrentVersion\RunOnceEx` or `\Microsoft\Windows NT\CurrentVersion\Winlogon\Notify` or `\Microsoft\Windows NT\CurrentVersion\Image File Execution Options` or `\Microsoft\Windows NT\CurrentVersion\SilentProcessExit` | `/registry/key_path`, `/registry/root_key_name`, `/registry/hive_file_name`, `/registry/value_count`, `/registry/subkey_count` | [attack-t1547-001](#ref-attack-t1547-001), [attack-t1547-004](#ref-attack-t1547-004), [attack-t1546-012](#ref-attack-t1546-012) | 4 cases, 4 look-alikes<br>regipy SOFTWARE: the IFEO key and all its subkeys (33 keys), no other |
+| `persistence.autostart_registry_value`<br>Autostart registry value: Run keys, Winlogon, BootExecute, AppInit_DLLs, IFEO Debugger, SilentProcessExit (registry hive) | registry key; `/registry/event_type` equals `autostart_entry` | `/registry/parsed/location`, `/registry/value_name`, `/registry/parsed/command`, `/registry/key_path` | [attack-t1547-001](#ref-attack-t1547-001), [attack-t1547-004](#ref-attack-t1547-004), [attack-t1546-012](#ref-attack-t1546-012), [attack-t1546-010](#ref-attack-t1546-010) | 2 cases, 1 look-alike<br>no labelled public sample |
+| `persistence.service_registry`<br>Service or driver key (SYSTEM hive) | registry key; `/registry/event_type` equals `service` | `/registry/parsed/name`, `/registry/parsed/image_path`, `/registry/parsed/start_type_name`, `/registry/parsed/service_type_names`, `/registry/parsed/service_dll`, `/registry/key_path` | [attack-t1543-003](#ref-attack-t1543-003) | 1 case, 2 look-alikes<br>no labelled public sample |
 | `persistence.startup_folder_sysmon`<br>File created in a Startup folder (Sysmon 11) | provider `Microsoft-Windows-Sysmon`; log `Microsoft-Windows-Sysmon/Operational`; event ID 11; `TargetFilename` contains `\Start Menu\Programs\Startup\` | `TargetFilename`, `Image`, `CreationUtcTime` | [ms-sysmon](#ref-ms-sysmon), [attack-t1547-001](#ref-attack-t1547-001) | 2 cases, 2 look-alikes<br>EVTX-ATTACK-SAMPLES: LM_tsclient_startup_folder.evtx (1) |
 | `persistence.startup_folder_mft`<br>File in a Startup folder ($MFT timestamps) | `$MFT` record; `/event/path` contains `\Start Menu\Programs\Startup\` | `/event/path`, `/event/attribute`, `/event/macb`, `/event/in_use` | [attack-t1547-001](#ref-attack-t1547-001) | 1 case, 1 look-alike<br>omerbenamram `$MFT` sample: every Startup folder record (Windows XP layout), no other |
 | `persistence.startup_folder_usn`<br>File change in a Startup folder (USN journal) | USN record; `/usn/path/full_path` contains `\Start Menu\Programs\Startup\` | `/usn/path/full_path`, `/usn/reasons` | [attack-t1547-001](#ref-attack-t1547-001) | 1 case, 1 look-alike<br>SZECHUAN USN journal (DFIR Artifact Museum): its 7 Startup folder records, no other |
@@ -174,6 +180,8 @@ Notes:
 - `persistence.autostart_registry_sysmon`: Each path also matches the values and subkeys below it (so a Run key's values, an IFEO entry's Debugger value).
 - `persistence.autostart_registry_key`: The time is the key's last-write time: it changes when any value of the key is written, not only an autostart entry. The values are in the timeline event. Subkeys (for example Winlogon\GPExtensions) do not match.
 - `persistence.autostart_registry_subkey`: These keys hold one subkey per entry (an IFEO subkey per program name), so subkeys match. Many IFEO subkeys are created by Windows and installed software; the Debugger value, if any, is in the timeline event.
+- `persistence.autostart_registry_value`: One row per autostart value (docs/registry-artifacts.md lists the locations). The time is the key's last-write time, so it says when the key last changed, not when this value was written. Winlogon Shell and Userinit and BootExecute hold Windows defaults on every system: compare the command with the default.
+- `persistence.service_registry`: Every Services subkey with Type and Start values, in every control set: hundreds per hive, most of them Windows' own. The time is the key's last-write time, which Windows also updates. A newly installed service is also in Security 4697 and System 7045 when those logs were collected.
 - `persistence.startup_folder_usn`: Only records whose path was resolved from a collected $MFT.
 - `persistence.startup_folder_lnk`: Matches on where the shortcut was collected from (its path in the input), so it needs a collection that keeps the folder layout. The time is one of the target's times as the shortcut recorded them; macb says which.
 
@@ -261,7 +269,7 @@ Every check below runs on Linux and, in CI, natively on Windows x64 (except the 
 failure, which uses a Unix shell file-size limit).
 
 - **Synthetic cases** (`tests/fixtures/pivots/cases.jsonl`, generated by `make_cases.py`
-  beside it): 187 timeline events, each naming exactly the rules it must match (often none).
+  beside it): 197 timeline events, each naming exactly the rules it must match (often none).
   Every rule has at least one true match and at least one look-alike: the same event ID from
   another provider or log (several taken from real records in the pinned benign samples), a
   neighbouring event ID, a near-miss path or value. `tests/pivots.rs` evaluates every case
@@ -296,7 +304,7 @@ failure, which uses a Unix shell file-size limit).
   and of the Linux and Windows runs.
 
 Rules with no labelled public sample, which rest on the synthetic cases and the cited
-documentation (some of them still produce rows in the sample runs, recomputed by the checker): `execution.scheduled_task_action`, `execution.prefetch_file_usn`, `logon.special_privileges`, `logon.session_reconnect_disconnect`, `persistence.service_installed_security`, `persistence.scheduled_task_registered`, `persistence.wmi_subscription_wmi_activity`, `persistence.startup_folder_lnk`, `lateral_movement.rdp_session`, `lateral_movement.psexec_pipe`, `lateral_movement.scheduled_task_registered`, `lateral_movement.winrs_process_security`, `powershell.module_logging`, `powershell.process_created_security`, `network.wfp_connection_blocked`.
+documentation (some of them still produce rows in the sample runs, recomputed by the checker): `execution.scheduled_task_action`, `execution.prefetch_file_usn`, `execution.bam_registry`, `execution.userassist_registry`, `logon.special_privileges`, `logon.session_reconnect_disconnect`, `persistence.service_installed_security`, `persistence.scheduled_task_registered`, `persistence.wmi_subscription_wmi_activity`, `persistence.autostart_registry_value`, `persistence.service_registry`, `persistence.startup_folder_lnk`, `lateral_movement.rdp_session`, `lateral_movement.psexec_pipe`, `lateral_movement.scheduled_task_registered`, `lateral_movement.winrs_process_security`, `powershell.module_logging`, `powershell.process_created_security`, `network.wfp_connection_blocked`.
 
 ## Known gaps
 
@@ -484,15 +492,15 @@ Cited by: `lateral_movement.rdp_connection`, `lateral_movement.rdp_session`
 
 <a id="ref-attack-t1547-001"></a>**attack-t1547-001**: [MITRE ATT&CK T1547.001 Boot or Logon Autostart Execution: Registry Run Keys / Startup Folder](https://attack.mitre.org/techniques/T1547/001/)  
 Used for: Run, RunOnce, RunOnceEx, RunServices, RunServicesOnce and Policies\Explorer\Run keys, the User Shell Folders / Shell Folders keys, and the per-user and all-users Startup folders.  
-Cited by: `persistence.autostart_registry_sysmon`, `persistence.autostart_registry_key`, `persistence.autostart_registry_subkey`, `persistence.startup_folder_sysmon`, `persistence.startup_folder_mft`, `persistence.startup_folder_usn`, `persistence.startup_folder_lnk`
+Cited by: `persistence.autostart_registry_sysmon`, `persistence.autostart_registry_key`, `persistence.autostart_registry_subkey`, `persistence.autostart_registry_value`, `persistence.startup_folder_sysmon`, `persistence.startup_folder_mft`, `persistence.startup_folder_usn`, `persistence.startup_folder_lnk`
 
 <a id="ref-attack-t1547-004"></a>**attack-t1547-004**: [MITRE ATT&CK T1547.004 Winlogon Helper DLL](https://attack.mitre.org/techniques/T1547/004/)  
 Used for: Software\Microsoft\Windows NT\CurrentVersion\Winlogon (Notify, Userinit, Shell).  
-Cited by: `persistence.autostart_registry_sysmon`, `persistence.autostart_registry_key`, `persistence.autostart_registry_subkey`
+Cited by: `persistence.autostart_registry_sysmon`, `persistence.autostart_registry_key`, `persistence.autostart_registry_subkey`, `persistence.autostart_registry_value`
 
 <a id="ref-attack-t1546-012"></a>**attack-t1546-012**: [MITRE ATT&CK T1546.012 Image File Execution Options Injection](https://attack.mitre.org/techniques/T1546/012/)  
 Used for: Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options and SilentProcessExit keys.  
-Cited by: `persistence.autostart_registry_sysmon`, `persistence.autostart_registry_subkey`
+Cited by: `persistence.autostart_registry_sysmon`, `persistence.autostart_registry_subkey`, `persistence.autostart_registry_value`
 
 <a id="ref-attack-t1546-003"></a>**attack-t1546-003**: [MITRE ATT&CK T1546.003 Event Triggered Execution: WMI Event Subscription](https://attack.mitre.org/techniques/T1546/003/)  
 Used for: WMI event subscriptions as a persistence technique (the page names no event ID; the IDs come from the Sysmon page and the Splunk analytic).  
@@ -513,6 +521,30 @@ Cited by: `powershell.process_created_security`, `powershell.process_created_sys
 <a id="ref-attack-t1197"></a>**attack-t1197**: [MITRE ATT&CK T1197 BITS Jobs](https://attack.mitre.org/techniques/T1197/)  
 Used for: Its analytic names BITS-Client operational events. The page names no event ID; WLP takes 59 and 60 because those records carry the job's url in the public sample (see docs/pivots.md).  
 Cited by: `network.bits_transfer`
+
+<a id="ref-attack-t1546-010"></a>**attack-t1546-010**: [MITRE ATT&CK T1546.010 Event Triggered Execution: AppInit DLLs](https://attack.mitre.org/techniques/T1546/010/)  
+Used for: The AppInit_DLLs value of Software\Microsoft\Windows NT\CurrentVersion\Windows (and its Wow6432Node twin) as a persistence location.  
+Cited by: `persistence.autostart_registry_value`
+
+<a id="ref-attack-t1543-003"></a>**attack-t1543-003**: [MITRE ATT&CK T1543.003 Create or Modify System Process: Windows Service](https://attack.mitre.org/techniques/T1543/003/)  
+Used for: That service configuration, including the executable path, is stored in the Registry, and that adversaries install or modify services (and drivers) to persist.  
+Cited by: `persistence.service_registry`
+
+<a id="ref-winregkb-bam"></a>**winregkb-bam**: [winreg-kb (Joachim Metz): Background activity moderator (BAM)](https://github.com/libyal/winreg-kb/blob/main/docs/sources/system-keys/Background-activity-moderator.md)  
+Used for: Key paths (Services\bam\UserSettings\<SID> and bam\State\UserSettings\<SID>), one value per executable, and the FILETIME at offset 0 of the value data, which it calls the execution time.  
+Cited by: `execution.bam_registry`
+
+<a id="ref-dfirru-bam"></a>**dfirru-bam**: [Maxim Suhanov: BAM internals (dfir.ru, 8 April 2020)](https://dfir.ru/2020/04/08/bam-internals/)  
+Used for: BAM as evidence of execution, and his test result that the FILETIME is updated both when a process is created and when it terminates.  
+Cited by: `execution.bam_registry`
+
+<a id="ref-winregkb-userassist"></a>**winregkb-userassist**: [winreg-kb (Joachim Metz): User Assist key](https://github.com/libyal/winreg-kb/blob/main/docs/sources/explorer-keys/User-assist.md)  
+Used for: That UserAssist holds programs launched via Windows Explorer; the version 3 (2000 to Vista) and version 5 (7 and later) value layouts with the number of executions and the last execution FILETIME.  
+Cited by: `execution.userassist_registry`
+
+<a id="ref-stevens-userassist"></a>**stevens-userassist**: [Didier Stevens: UserAssist](https://blog.didierstevens.com/programs/userassist/)  
+Used for: UserAssist as a table of programs executed with running count and last execution time, maintained by Windows Explorer; that Microsoft publishes no documentation for the data.  
+Cited by: `execution.userassist_registry`
 
 <a id="ref-libyal-scca"></a>**libyal-scca**: [libyal libscca: Windows Prefetch File (PF) format (Joachim Metz)](https://github.com/libyal/libscca/blob/main/documentation/Windows%20Prefetch%20File%20(PF)%20format.asciidoc)  
 Used for: A Prefetch file holds the executable name, the run count and the last run time: one in format versions 17 and 23, eight from version 26 on (file information offsets 36 and 44).  

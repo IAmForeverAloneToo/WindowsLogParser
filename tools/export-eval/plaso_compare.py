@@ -19,7 +19,11 @@ Rows are joined per artifact:
   usn       (file, USN): date, time, timezone, MACB, type, source, sourcetype,
             file reference and name
   registry  (file, date, time, key path): WLP's key path must end Plaso's
-            (Plaso prefixes the hive's mount point, e.g. HKEY_LOCAL_MACHINE\\System)
+            (Plaso prefixes the hive's mount point, e.g. HKEY_LOCAL_MACHINE\\System).
+            WLP's value-parser rows are matched first, against Plaso plugin
+            rows only, also on the time meaning (the type column), and then
+            MACB, source and sourcetype are compared; key rows are matched
+            against whatever is left
   pca, setupapi, firewall_log, powershell_transcript, defender_detection
             (file, type, MACB, date, time, timezone, identity) as multisets,
             where identity is the executable (PCA), the short message
@@ -47,6 +51,8 @@ REC = re.compile(r"Record Number: (\d+)")
 FREF = re.compile(r"File reference: (\d+-\d+)")
 ATTR = re.compile(r"Attribute name: (\$[A-Z_]+)")
 LOC_REC = re.compile(r"record_number=(\d+)")
+# Plaso plugins that put every value of a key in one event (one l2tcsv row)
+ONE_ROW_PER_KEY = {"winreg/windows_run", "winreg/winlogon", "winreg/windows_boot_execute"}
 
 
 def rows(path):
@@ -230,21 +236,69 @@ def compare(wlp_path, plaso_path, root):
             m = (re.match(r"\[(.*?)\] (?=[^\[\]]*?: \[[A-Z_0-9]+\])", r["desc"])
                  or re.match(r"\[(.*)\] \(empty\)$", r["desc"])
                  or re.match(r"\[(.*?)\]", r["desc"]))
-            if m:
-                idx[(rel_of(r["filename"], root), r["date"], r["time"])].append([m.group(1), r, False])
+            # [key path or None, row, used, time meanings not yet matched]:
+            # Plaso merges events of one item at the same second into one row
+            # whose type lists every meaning ("Creation Time; Last Access Time")
+            idx[(rel_of(r["filename"], root), r["date"], r["time"])].append(
+                [m.group(1) if m else None, r, False, set(r["type"].split("; ")), set()])
         # Plaso's row order within one second differs between runs (its
         # workers run in parallel), so put each second's rows in a fixed
         # order before matching: the default plugin's key rows first (they
         # are the keys' own last-write times), then by plugin and text.
         for lst in idx.values():
-            lst.sort(key=lambda c: (c[1]["format"] != "winreg/winreg_default", c[1]["format"], c[0], c[1]["desc"]))
+            lst.sort(key=lambda c: (c[1]["format"] != "winreg/winreg_default", c[1]["format"], c[0] or "", c[1]["desc"]))
         plugin_keys = collections.defaultdict(set)
         for (rel, _d, _t), lst in idx.items():
-            for path, r, _u in lst:
-                if r["format"] != "winreg/winreg_default":
+            for path, r, _u, _t, _k in lst:
+                if r["format"] != "winreg/winreg_default" and path is not None:
                     plugin_keys[rel].add(path)
+        key_rows = []
         for r in wlp.get("wlp/registry_hive", []):
             x = extra_items(r)
+            event_type = x.get("event_type", "key_last_write")
+            if event_type == "key_last_write":
+                key_rows.append((r, x))
+                continue
+            # a value-parser row (ShimCache, UserAssist, services and so on):
+            # matched first, and only against a Plaso plugin row of the same
+            # file, second, key and time meaning; plaso_artifacts.py compares
+            # these events field by field from timeline.jsonl
+            m = re.search(r"; key_path: (.*?); path_status: ", r["extra"])
+            kp = m.group(1) if m else x.get("key_path", "")
+            here = [c for c in idx.get((r["filename"], r["date"], r["time"]), [])
+                    if c[1]["format"] != "winreg/winreg_default" and r["type"] in c[1]["type"].split("; ")]
+            keyed = [c for c in here if c[0] is not None and (c[0].endswith("\\" + kp) if kp else True)]
+            cands = [c for c in keyed if r["type"] in c[3]]
+            how = ""
+            if not cands:
+                # Plaso's run, winlogon and boot_execute plugins put every
+                # value of a key in one event, so one Plaso row stands for
+                # several WLP rows of the same key
+                cands = [c for c in keyed if kp in c[4] and c[1]["format"] in ONE_ROW_PER_KEY]
+                how = "_one_plaso_row_per_key"
+            if not cands:
+                # some Plaso plugins (bam, shell items) print no key path
+                cands = [c for c in here if c[0] is None and r["type"] in c[3]]
+                how = "_no_key_path_in_plaso"
+            found = min(cands, key=lambda c: (c[0].count("\\"), len(c[0])) if c[0] else (0, 0)) if cands else None
+            if found is None:
+                image = re.search(r"image=(\w+)", x["locator"]).group(1)
+                note("registry_value_row_only_in_wlp%s%s:%s:%s" % ("" if image == "primary" else "_" + image,
+                                                                  "_no_time" if r["type"] == "Not a time" else "",
+                                                                  event_type, r["filename"]),
+                     [r["filename"], kp, r["date"], r["time"], r["type"]])
+                continue
+            found[2] = True
+            found[3].discard(r["type"])
+            found[4].add(kp)
+            # Plaso's MACB and type columns describe the whole merged row
+            diffs = [f for f in ("source", "sourcetype") if found[1][f] != r[f]]
+            if found[1]["type"] == r["type"] and found[1]["MACB"] != r["MACB"]:
+                diffs.append("MACB")
+            note(("registry_value_row_equal%s:%s" % (how, event_type)) if not diffs
+                 else "registry_value_row_differs:%s:%s" % (event_type, "+".join(diffs)),
+                 None if not diffs else [r["filename"], kp, {f: (r[f], found[1][f]) for f in diffs}])
+        for r, x in key_rows:
             # a key name may hold "; ", so take the key path between its
             # neighbours in WLP's fixed attribute order
             m = re.search(r"; key_path: (.*?); key_name: ", r["extra"])
@@ -253,7 +307,7 @@ def compare(wlp_path, plaso_path, root):
             # of the candidates at the same second, the one with the shortest
             # path ending in WLP's key path (Plaso adds only a mount point)
             cands = [c for c in idx.get((r["filename"], r["date"], r["time"]), [])
-                     if not c[2] and (c[0].endswith("\\" + kp) if kp else c[0].count("\\") <= 1)]
+                     if not c[2] and c[0] is not None and (c[0].endswith("\\" + kp) if kp else c[0].count("\\") <= 1)]
             found = min(cands, key=lambda c: (c[0].count("\\"), len(c[0]))) if cands else None
             if found:
                 found[2] = True
@@ -267,9 +321,10 @@ def compare(wlp_path, plaso_path, root):
             else:
                 note("registry_only_in_wlp_" + image + ":" + r["filename"], [r["filename"], kp, r["date"], r["time"]])
         for lst in idx.values():
-            for path, r, used in lst:
+            for path, r, used, _t, _k in lst:
                 if not used:
-                    note("registry_only_in_plaso:%s:%s:%s" % (r["format"], r["type"], rel_of(r["filename"], root)),
+                    note("registry_only_in_plaso%s:%s:%s:%s" % ("" if path is not None else "_no_key_path",
+                                                             r["format"], r["type"], rel_of(r["filename"], root)),
                          [r["filename"], path, r["date"], r["time"]])
     # ---------------- Prefetch, LNK, jump lists, Recycle Bin ----------------
     SHELL_WLP = ("wlp/prefetch", "wlp/lnk", "wlp/jump_list", "wlp/recycle_bin")

@@ -4,7 +4,7 @@
 //! values it could not read, duplicate subkey names, parent pointers that do
 //! not point at the parent, and subkey lists out of order.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 
 use notatin::cell_key_node::CellKeyNode;
@@ -12,6 +12,7 @@ use notatin::parser::{Parser, ParserIterator};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use super::artifacts::{self, ArtifactEvent, Emitted, KeyView, ValueView};
 use super::timezone::{utf16_string, Capture};
 use super::{time_from_filetime, Acc, Out};
 use crate::model::*;
@@ -35,6 +36,11 @@ pub struct WalkStats {
     pub names_past_cell: u64,
     pub decoder_warnings: u64,
     pub max_depth: u64,
+    /// Events decoded from values of well-known keys, by `event_type`
+    /// (see `registry::artifacts`).
+    pub artifact_events: BTreeMap<&'static str, u64>,
+    /// `registry.artifact_*` warnings written.
+    pub artifact_warnings: u64,
 }
 
 #[derive(Serialize)]
@@ -104,6 +110,49 @@ struct KeyEventLine<'a> {
     registry: KeyBody,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     notes: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ArtifactLocator {
+    /// Byte offset of the `vk` cell of the value the event was decoded from, or
+    /// of the key's `nk` cell when the event describes the key as a whole.
+    file_offset: u64,
+    cell_offset: u64,
+    image: &'static str,
+    /// Byte offset of the key's `nk` cell.
+    key_file_offset: u64,
+    /// Byte offset of the entry inside the value's data.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data_offset: Option<u64>,
+    /// 1-based position of the entry in its list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entry_index: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct ArtifactBody<'a> {
+    event_type: &'static str,
+    key_path: &'a str,
+    path_status: &'static str,
+    root_key_name: &'a str,
+    hive_file_name: &'a str,
+    /// The key's own last-write time, whatever time this event is placed at.
+    key_last_write: TimeField,
+    /// Value the entry came from; absent when the event describes the key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value_name: Option<&'a str>,
+    parsed: &'a serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Serialize)]
+struct ArtifactLine<'a> {
+    wlp_schema: &'static str,
+    time: &'a TimeField,
+    source: &'a SourceRef,
+    locator: ArtifactLocator,
+    registry: ArtifactBody<'a>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notes: &'a Vec<String>,
 }
 
 fn type_name(t: u32) -> String {
@@ -242,6 +291,8 @@ pub struct WalkCtx<'a, 'b, S: crate::evtx_source::Sink> {
     pub hive_file_name: String,
     pub capture: Capture,
     pub stats: WalkStats,
+    pub parsers: artifacts::Parsers,
+    pub root_name: String,
 }
 
 impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
@@ -266,6 +317,9 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
     }
 
     fn close(&mut self, f: Frame) -> io::Result<()> {
+        let mut em = Emitted::default();
+        self.parsers.on_close(&f.path.to_lowercase(), &mut em);
+        self.emit(em)?;
         if f.seen_subkeys < f.declared_subkeys {
             self.stats.subkeys_missing += (f.declared_subkeys - f.seen_subkeys) as u64;
             self.err(
@@ -293,6 +347,46 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
         Ok(())
     }
 
+    fn emit(&mut self, em: Emitted) -> io::Result<()> {
+        for p in em.problems {
+            self.stats.artifact_warnings += 1;
+            self.warn(p.code, p.message, Some(p.file_offset))?;
+        }
+        for e in em.events {
+            *self.stats.artifact_events.entry(e.event_type).or_default() += 1;
+            self.artifact_line(&e)?;
+        }
+        Ok(())
+    }
+
+    fn artifact_line(&mut self, e: &ArtifactEvent) -> io::Result<()> {
+        let line = ArtifactLine {
+            wlp_schema: EVENT_SCHEMA,
+            time: &e.time,
+            source: self.out.src,
+            locator: ArtifactLocator {
+                file_offset: e.file_offset,
+                cell_offset: e.file_offset.saturating_sub(4096),
+                image: self.image,
+                key_file_offset: e.key_file_offset,
+                data_offset: e.data_offset,
+                entry_index: e.entry_index,
+            },
+            registry: ArtifactBody {
+                event_type: e.event_type,
+                key_path: &e.key_path,
+                path_status: e.path_status,
+                root_key_name: &self.root_name,
+                hive_file_name: &self.hive_file_name,
+                key_last_write: time_from_filetime(e.key_last_write, artifacts::KEY_LW_FIELD),
+                value_name: e.value_name.as_deref(),
+                parsed: &e.parsed,
+            },
+            notes: &e.notes,
+        };
+        self.out.event(self.acc, &e.time, e.file_offset, &line)
+    }
+
     fn library_logs(&mut self, what: &str, logs: &notatin::log::Logs, off: u64) -> io::Result<()> {
         if let Some(v) = logs.get() {
             for l in v {
@@ -317,6 +411,7 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
                 None => {
                     root_prefix = Some(key.path.clone());
                     root_name = key.key_name.clone();
+                    self.root_name = root_name.clone();
                     (String::new(), 0u64)
                 }
                 Some(rp) => {
@@ -443,7 +538,7 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
         }
         let declared_values = key.detail.number_of_key_values();
         let mut values = Vec::new();
-        let mut capture_vals = Vec::new();
+        let mut raw_vals: Vec<(String, u32, u32, Vec<u8>, u64)> = Vec::new();
         for v in key.value_iter() {
             self.library_logs(
                 &format!("value {:?} of key {disp:?}", v.detail.value_name()),
@@ -462,9 +557,8 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
             }
             let data = interpret(t, size, &bytes, &mut notes);
             let name = v.detail.value_name();
-            capture_vals.push((name.clone(), t, size, bytes.clone()));
             values.push(ValueOut {
-                name,
+                name: name.clone(),
                 type_name: type_name(t),
                 type_code: t,
                 size,
@@ -474,6 +568,7 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
                 data,
                 notes,
             });
+            raw_vals.push((name, t, size, bytes, v.file_offset_absolute as u64));
         }
         let got_values = values.len() as u32;
         self.stats.values += got_values as u64;
@@ -493,9 +588,15 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
             )?;
         }
         // time-zone capture
+        let capture_vals = || -> Vec<_> {
+            raw_vals
+                .iter()
+                .map(|(n, t, s, b, _)| (n.clone(), *t, *s, b.clone()))
+                .collect()
+        };
         if key_path.eq_ignore_ascii_case("Select") {
             self.capture.select_present = true;
-            self.capture.select = capture_vals
+            self.capture.select = capture_vals()
                 .iter()
                 .map(|(n, t, _, b)| {
                     let d = (b.len() == 4 && (*t == 4 || *t == 0))
@@ -504,8 +605,15 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
                 })
                 .collect();
         } else if let Some(cs) = tz_control_set(key_path) {
-            self.capture.tz_keys.push((cs, lw, off, capture_vals));
+            self.capture.tz_keys.push((cs, lw, off, capture_vals()));
         }
+        let path_status = if ancestor_unreliable {
+            "ancestor_name_past_cell"
+        } else if name_past_cell {
+            "name_past_cell"
+        } else {
+            "valid"
+        };
         let line = KeyEventLine {
             wlp_schema: EVENT_SCHEMA,
             source: self.out.src,
@@ -519,13 +627,7 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
                 key_path: key_path.to_string(),
                 key_name: key.key_name.clone(),
                 name_status: if name_past_cell { "past_cell" } else { "valid" },
-                path_status: if ancestor_unreliable {
-                    "ancestor_name_past_cell"
-                } else if name_past_cell {
-                    "name_past_cell"
-                } else {
-                    "valid"
-                },
+                path_status,
                 root_key_name: root_name.to_string(),
                 hive_file_name: self.hive_file_name.clone(),
                 subkey_count: key.detail.number_of_sub_keys(),
@@ -538,6 +640,32 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
         };
         self.stats.keys += 1;
         self.out.event(self.acc, &line.time, off, &line)?;
+        drop(line);
+        // values of well-known keys
+        let lower = key_path.to_lowercase();
+        let views: Vec<ValueView> = raw_vals
+            .iter()
+            .map(|(n, t, _, b, o)| ValueView {
+                name: n,
+                type_code: *t,
+                data: b,
+                file_offset: *o,
+            })
+            .collect();
+        let mut em = Emitted::default();
+        self.parsers.on_key(
+            &KeyView {
+                path: key_path,
+                lower: &lower,
+                name: &key.key_name,
+                last_write: lw,
+                file_offset: off,
+                values: &views,
+                path_status,
+            },
+            &mut em,
+        );
+        self.emit(em)?;
         Ok(name_past_cell || ancestor_unreliable)
     }
 }

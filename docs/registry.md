@@ -81,6 +81,11 @@ below it, whose `key_path` contains the unreliable name), `root_key_name`,
 with `name`, `type`, `type_code`, `size`, `data_length`, `data_sha256`, `data_hex` (the first
 4,096 bytes) and `data` (interpreted: number, text or list of text).
 
+The values of the keys analysts look at most (ShimCache, Amcache, BAM and DAM, UserAssist,
+autostarts, shellbags, services, USB devices) are also decoded into their own events, one per time
+they hold, with a `registry.event_type` other than `key_last_write`. Those events, their sources
+and their checks against Plaso and regipy are in [registry-artifacts.md](registry-artifacts.md).
+
 Out of scope in this release: deleted keys and values (not recovered), security descriptors and
 class names (not output), and value last-write times (the format has none).
 
@@ -105,6 +110,8 @@ class names (not output), and value last-write times (the format has none).
 | `registry.replay_accounting_mismatch` | error | The decoder's replay result differs from WLP's plan |
 | `registry.time_zone_not_derived` | warning | A SYSTEM hive whose time-zone settings could not be derived |
 | `wlp.decoder_panic` | error | The decoder panicked; caught, the hive is `failed` or `partial` |
+| `registry.artifact_unparsed` | warning | Value data a value parser could not read; see [registry-artifacts.md](registry-artifacts.md) |
+| `registry.artifact_missing_value` | warning | A `BagMRU` key's `MRUListEx` names a number with no value |
 
 ## The evidence time zone
 
