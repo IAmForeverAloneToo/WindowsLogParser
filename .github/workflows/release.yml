@@ -46,6 +46,10 @@ jobs:
         run: |
           if [ -n "$INPUT" ]; then req="$INPUT"
           else req=$(git diff --name-only --diff-filter=AM HEAD~1 HEAD -- 'release/*.json' | head -n1); fi
+          # A pull request that changes only this workflow dry-runs the newest request.
+          if [ -z "$req" ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            req=$(ls release/*.json 2>/dev/null | sort -V | tail -n1)
+          fi
           test -n "$req" && test -f "$req" || { echo "no release request in this push"; exit 1; }
           echo "REQ=$GITHUB_WORKSPACE/$req" >> "$GITHUB_ENV"
           cat "$req"
@@ -62,7 +66,12 @@ jobs:
             test "$existing" = "$COMMIT" || { echo "tag $TAG already exists at $existing; not touching it"; exit 1; }
             echo "tag $TAG already points at $COMMIT"
           fi
-          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" >/dev/null 2>&1; then echo "release $TAG already exists"; exit 1; fi
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists"
+            # A workflow-only pull request may dry-run a request that is already published.
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then echo "already published; not checked again"; exit 0; fi
+            exit 1
+          fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$(j artifact_id)" --jq .workflow_run.id)" = "$(j artifact_run_id)"
           mkdir -p "$RUNNER_TEMP/a" && cd "$RUNNER_TEMP/a"
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$(j artifact_id)/zip" > artifact.zip
@@ -87,13 +96,21 @@ jobs:
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
+          PUSH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
           j() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$REQ" "$1"; }
-          # The workflow token may not create a tag on an older commit through the releases API
-          # (403 "Resource not accessible by integration"), so push the tag with git first and
-          # then create the release on that existing tag.
+          # GitHub refuses to let the workflow token create a ref on a commit whose
+          # .github/workflows files differ from main's ("refusing to allow a GitHub App to create
+          # or update workflow ... without `workflows` permission"), and that token can never have
+          # the workflows permission. So the tag is pushed with the RELEASE_TOKEN secret (a
+          # fine-grained token for this repo with Contents and Workflows read/write), or it must
+          # already exist. The release itself is then created on the existing tag.
           if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
-            AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+            if [ -z "$PUSH_TOKEN" ]; then
+              echo "::error::tag $TAG does not exist and the RELEASE_TOKEN secret is not set; see docs/release.md"
+              exit 1
+            fi
+            AUTH=$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 | tr -d '\n')
             git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$COMMIT"
             git -c http.extraheader="AUTHORIZATION: basic $AUTH" push origin "$COMMIT:refs/tags/$TAG"
           fi
