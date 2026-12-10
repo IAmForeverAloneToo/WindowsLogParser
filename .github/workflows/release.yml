@@ -75,8 +75,9 @@ jobs:
           t2=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$COMMIT" --jq .tree.sha)
           echo "zip built from $built (tree $t1); tagging $COMMIT (tree $t2)"
           test "$t1" = "$t2"
-          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')" fetch -q origin main
-          git merge-base --is-ancestor "$COMMIT" FETCH_HEAD || { echo "$COMMIT is not on main"; exit 1; }
+          # The checkout is shallow, so ask GitHub whether the commit is in main's history.
+          on_main=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$COMMIT" --jq .status)
+          case "$on_main" in behind|identical) ;; *) echo "$COMMIT is not on main ($on_main)"; exit 1;; esac
 
       - name: Create the tag and the release, then read the assets back
         if: github.event_name != 'pull_request'
