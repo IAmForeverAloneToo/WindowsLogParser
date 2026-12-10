@@ -196,15 +196,16 @@ impl Volume {
             .unwrap();
         f.set_len(0).unwrap();
         f.sync_all().unwrap();
+        // NTFS counts the clusters as free only once the handle is closed.
+        drop(f);
         self.filler_len = 0;
         self.wait_for_free(before + len)
     }
 
-    /// NTFS reports clusters freed by a truncation or a delete as free only
-    /// some time later (seen on the Windows runner: a 48 MB truncation not
-    /// counted 200 ms later). So after freeing a known amount, wait until the
-    /// free space shows it (allowing 64 KiB of slack), for at most 60 s; then
-    /// wait until two readings 200 ms apart agree.
+    /// After freeing a known amount, wait until the free space shows it
+    /// (allowing 64 KiB of slack), for at most 60 s, then until two readings
+    /// 200 ms apart agree. On the Windows runner, NTFS did not count a
+    /// truncated file's clusters as free while the file was still open.
     fn wait_for_free(&self, expect: u64) -> u64 {
         let expect = expect.saturating_sub(64 << 10);
         let start = std::time::Instant::now();
