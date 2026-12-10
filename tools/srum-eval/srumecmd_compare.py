@@ -222,7 +222,11 @@ def compare(out, root, expect, observed):
                     if c in times:
                         fe = mine.get((table, s["auto_inc_id"], times[c]))
                         raw = s["columns"].get(c)
-                        if raw == 0 and fe is None and val == "1601-01-01 00:00:00.0000000":
+                        if c not in s["columns"] and fe is None and val == "":
+                            # The long-term energy table has no EventTimestamp; SrumData's
+                            # GetEnergyUsages passes -1 for it, which EnergyUsage leaves null.
+                            note.add(f"{c}: SrumECmd leaves it empty for a table that does not have it")
+                        elif raw == 0 and fe is None and val == "1601-01-01 00:00:00.0000000":
                             note.add(f"{c} is 0: SrumECmd prints 1601-01-01, WLP writes no event")
                         elif fe is not None and val == text_time(fe["time"]["value"]):
                             pass

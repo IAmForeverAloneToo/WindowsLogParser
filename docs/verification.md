@@ -407,8 +407,9 @@ The checks and their results on the 9 pinned databases are in [srum.md](srum.md#
 locally on Linux: `tests/srum.rs`, the sample, ZIP and damage tests (`tests/srum_samples.rs`), the
 independent output check (`tools/verify_output.py`, all 58,553 SRUM events), the pivot check, the
 l2tcsv export check, the comparison with dissect.esedb (every value of 42,900 provider rows) and
-with Plaso (all 27,433 Plaso events, every value), each difference in a counted category. Not run
-outside CI: the native Windows runs and the comparison with SrumECmd, which needs Windows' ESE.
+with Plaso (all 27,433 Plaso events, every value), each difference in a counted category. Run in
+CI only: the native Windows runs and the comparison with SrumECmd (all 41,239 of its rows, every
+compared value equal), which needs Windows' ESE.
 
 ## ZIP input and collector metadata
 

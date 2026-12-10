@@ -178,7 +178,28 @@ All on the 9 pinned databases (Windows 10 builds 16299 to 19044, Windows 11 2200
   names, durations and the user names it reads from the same SOFTWARE hive. SrumECmd reads the
   database with Windows' own ESE through ManagedEsent, after replaying the logs beside a copy (or
   repairing the copy with `esentutl /p` when it stays dirty), so differences on the two dirty
-  databases are counted apart. The counts are pinned in `tests/fixtures/srumecmd-expected.json`.
+  databases would be counted apart. SrumECmd 2026.11.0 on the 9 databases: all 41,239 of its rows
+  joined to WLP events, every compared value equal, and no WLP event of a table it writes without
+  its row. That includes the Belkasoft "Dirty" database, which SrumECmd repaired with
+  `esentutl /p` ("its transaction logs could not bring it up to date"): the repaired copy gave the
+  same rows as WLP's read of the database as collected. The other "Dirty" copy (Rathbun's Windows
+  10) has a clean header and was read without repair. The categories, all counted:
+  - SrumECmd writes `-1` for the columns one of the two energy tables lacks (the 8 long-term
+    columns on the 26 rows of the other table, `ChargeLevel` and `StateTransition` on the 8
+    long-term rows) and leaves `EventTimestamp` empty on the long-term rows; SrumData's
+    `GetEnergyUsages` passes `-1` for them. WLP writes only the columns the table has.
+  - Where a long-term row and a row of the other energy table share an `AutoIncId`, SrumECmd
+    renumbers the second (`pu.Id += lastSeen` in `GetEnergyUsages`; 2 rows). The comparison
+    simulates that numbering to join them.
+  - SrumECmd splits a `!!name!time!x!description` application entry into `ExeInfo`,
+    `ExeInfoDescription` and `ExeTimestamp`; WLP keeps the text whole (13,189 rows, equal after
+    the same split).
+  - `SidType` is SrumECmd's classification of the SID; WLP writes the SID only.
+  - SrumECmd writes the four Server 2022 tables only when they have rows (8 databases without
+    them).
+  - WLP also reads the energy estimation table (1,661 events), which SrumECmd does not.
+
+  The counts are pinned in `tests/fixtures/srumecmd-expected.json`.
 - `tests/srum_samples.rs`: dispositions, event counts per database and kind, the excluded copy, the
   ESE files beside it, which hive pairs with which database, user names, the dirty-database
   warnings, pivot rows; the collector's ZIP equal to the extracted folder; 11 damaged copies of
