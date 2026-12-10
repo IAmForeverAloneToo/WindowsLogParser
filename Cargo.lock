@@ -1265,6 +1265,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "16039a30e3d12a335537236722ba00a8da0b5dfdfcf20785b75dea78f523160e"
 
 [[package]]
+name = "sootmark-defender"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2844cfab2ef2dcd59d814c9fa9363ff557a159eb8a8a46b26aa511b23919b97"
+dependencies = [
+ "sootmark-common",
+]
+
+[[package]]
 name = "sootmark-prefetch"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1287,12 +1296,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "sootmark-sqlite"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4734c8224fde044029a00acd3c79637162e9e4d258b3b683108993713d990dcb"
+
+[[package]]
 name = "sootmark-usn"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a7719dd8f46cccfcf13d860cc697fe80759d62b6507afb8ef1b35425bb430804"
 dependencies = [
  "sootmark-common",
+]
+
+[[package]]
+name = "sootmark-winlogs"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90468a667056e9ae70e0b0da8160688db8b64d31acd8423905b39addfe21a5bc"
+dependencies = [
+ "sootmark-common",
+ "sootmark-sqlite",
 ]
 
 [[package]]
@@ -1609,10 +1634,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sootmark-defender",
  "sootmark-prefetch",
  "sootmark-recyclebin",
  "sootmark-shell",
  "sootmark-usn",
+ "sootmark-winlogs",
  "zip",
 ]
 

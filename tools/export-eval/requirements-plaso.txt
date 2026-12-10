@@ -1,5 +1,5 @@
 # Test-only reference for the l2tcsv and bodyfile export checks (tools/export-eval). Never shipped or run by WLP.
-# Plaso 20261027 (commit 34d63daad1beee52006f93de75ff17934700e3af) and every dependency, as installed and run during development.
+# Plaso 20261027 (the PyPI release; commit 34d63daad1beee52006f93de75ff17934700e3af, which the sample locks pin, is later: 20261121) and every dependency, as installed and run during development.
 acstore==20260411
 artifacts==20260421
 bencode.py==4.1.0

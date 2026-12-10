@@ -115,8 +115,9 @@ class names (not output), and value last-write times (the format has none).
 
 ## The evidence time zone
 
-All WLP times stay in UTC. The time zone is recorded, never applied, and never taken from the
-analysis host. For every hive that has a `Select` key or `ControlSetNNN\Control\TimeZoneInformation`
+All WLP times are UTC. The time zone is recorded, and applied only to convert the times that
+SetupAPI logs, the Windows Firewall log and PowerShell transcripts write in local time
+([text-logs.md](text-logs.md#local-times)); it is never taken from the analysis host. For every hive that has a `Select` key or `ControlSetNNN\Control\TimeZoneInformation`
 keys (a SYSTEM hive), WLP takes the control set named by `Select\Current`, reads its
 `TimeZoneInformation` and writes the result to `manifest.json` under `time_zone` and to the
 report's "Evidence time zone" section:

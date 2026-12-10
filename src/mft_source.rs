@@ -217,6 +217,7 @@ pub fn time_from_filetime(raw: u64, field: &'static str) -> TimeField {
             raw: Some(raw.to_string()),
             reason: Some("FILETIME above the signed 64-bit range Windows accepts".into()),
             field,
+            local: None,
         };
     }
     TimeField::from_ticks(raw as i64, field)

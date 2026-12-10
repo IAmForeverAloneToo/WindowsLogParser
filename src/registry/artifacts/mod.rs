@@ -257,6 +257,7 @@ pub fn posix_time(secs: u64, field: &'static str) -> TimeField {
             filetime: None,
             raw: Some(secs.to_string()),
             reason: Some("POSIX time out of supported range".into()),
+            local: None,
             field,
         },
     }
@@ -308,6 +309,7 @@ pub fn fat_time(v: u32, field: &'static str) -> TimeField {
             reason: Some(format!(
                 "not a valid FAT date and time ({year:04}-{month:02}-{day:02} {hour:02}:{min:02}:{sec:02})"
             )),
+            local: None,
             field,
         },
     }
@@ -353,6 +355,7 @@ pub fn amcache_date(s: &str, field: &'static str) -> TimeField {
             filetime: None,
             raw: Some(s.to_string()),
             reason: Some("not a date in the form MM/DD/YYYY HH:MM:SS".into()),
+            local: None,
             field,
         },
     }

@@ -544,6 +544,7 @@ pub fn process<S: Sink>(
                             raw: None,
                             reason: Some(format!("not a time ({:?})", r.time.semantic())),
                             field: TIME_FIELD,
+                            local: None,
                         },
                     },
                 };

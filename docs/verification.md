@@ -377,6 +377,18 @@ Windows runs only in the Windows CI job. `tools/verify_output.py` counts but doe
 not re-read MAM-compressed Prefetch files (56 events) or the links inside automatic jump lists
 (195 events); those rest on the Plaso and Eric Zimmerman comparisons.
 
+## PCA, SetupAPI, firewall log, PowerShell transcripts and Defender detection history
+
+The checks, their results on the 30 pinned samples and every difference from Plaso and from the
+second reference (the sootmark crates) are in [text-logs.md](text-logs.md#how-it-is-checked). Run
+locally on Linux: the synthetic tests (`tests/text_logs.rs`), the public-sample tests with and
+without the SYSTEM hive (`tests/logs_samples.rs`), the second-reference comparison, the
+independent re-read (`tools/verify_output.py`, 0 problems), the export readbacks with `mactime`
+and Plaso's bodyfile parser, the pivot check (`tools/verify_pivots.py`), and the Plaso l2tcsv
+comparison (618 rows equal, every other row in an explained category). Not verified outside CI:
+the native Windows runs. What has no public sample is listed in
+[text-logs.md](text-logs.md#not-verified).
+
 ## ZIP input and collector metadata
 
 A collection read from its ZIP must give the outputs of the directory it extracts to. How that is

@@ -12,8 +12,12 @@ file; a journal's records get full paths from the `$MFT` collected with it), and
 (`regf` files such as SYSTEM, SOFTWARE, NTUSER.DAT) with their `.LOG1`/`.LOG2` transaction logs,
 which are replayed in memory only ([docs/registry.md](docs/registry.md)), and Prefetch files
 (Windows XP to 11, compressed ones included), shortcuts (LNK), automatic and custom jump lists and
-the Recycle Bin's `$I` and `INFO2` files ([docs/shell-artifacts.md](docs/shell-artifacts.md)). It records the time zone
-that the collected SYSTEM hive was set to, without ever applying it or the analysis host's zone.
+the Recycle Bin's `$I` and `INFO2` files ([docs/shell-artifacts.md](docs/shell-artifacts.md)),
+and the Program Compatibility Assistant's databases, SetupAPI logs, the Windows Firewall log,
+PowerShell transcripts and Defender's DetectionHistory files ([docs/text-logs.md](docs/text-logs.md)).
+It records the time zone that the collected SYSTEM hive was set to, and uses it for one thing
+only: converting the times that SetupAPI, the firewall log and transcripts write in local time,
+which keep the time as written beside the UTC value. The analysis host's zone is never used.
 Other artifacts are discovered and reported as `unsupported`.
 
 The input can be the collection directory or the collector's ZIP of it, read in place without
@@ -103,7 +107,7 @@ not detections. Every rule, its public sources and the evidence it was tested on
 ### Identity and location of every event and error
 
 Every event and error carries `source.source_id`, `source.relative_path` (with `/` separators),
-`source.evidence_instance` and `source.artifact` (`evtx`, `mft`, `usn`, `registry`, `prefetch`, `lnk`, `jump_list` or `recycle_bin`). The source ID is `wlp-src-` followed by 16 hex
+`source.evidence_instance` and `source.artifact` (`evtx`, `mft`, `usn`, `registry_hive`, `prefetch`, `lnk`, `jump_list`, `recycle_bin`, `pca`, `setupapi`, `firewall_log`, `powershell_transcript` or `defender_detection`). The source ID is `wlp-src-` followed by 16 hex
 digits of SHA-256 over the relative path and the file's SHA-256, so it is stable across runs and
 machines and changes when the content does. EVTX events carry `locator.chunk_number`,
 `locator.file_offset` (the byte offset of the record in the file) and `locator.record_number`;
@@ -112,8 +116,9 @@ file's base record reference). USN events carry `locator.file_offset` and `locat
 record's USN). Registry events carry `locator.file_offset` and `cell_offset` of the key and
 `image` (`primary`, or `recovered` after log replay). Prefetch, LNK, jump list and Recycle Bin
 events carry `locator.item` (the event's position in its file) and, where the record has one,
-`file_offset`, a DestList entry number or a custom jump list category and link index. Errors carry
-whatever part of that is known.
+`file_offset`, a DestList entry number or a custom jump list category and link index. The text logs
+carry `locator.line` and the line's `file_offset`, Defender events the offset, set and value
+number of the value the time came from. Errors carry whatever part of that is known.
 
 ### Times
 
@@ -125,8 +130,11 @@ UTC) and as the raw FILETIME integer. `status` is `valid`, `missing` (no such fi
 (present but not a usable time; a zero FILETIME counts as invalid, with `reason: "unset"`), so a
 missing time is never shown as a real one. For USN records, `time` is the record's
 TimeStamp, with the same statuses (V4 range records have no time and are `missing`); FILETIMEs
-that are zero, negative or past the year 9999 are `invalid` and keep the raw value. The analysis
-host's time zone is never used.
+that are zero, negative or past the year 9999 are `invalid` and keep the raw value. A time a log
+wrote in local time is converted to UTC with the collection's SYSTEM hive zone and keeps `raw` and
+`local` (wall clock, UTC offset, daylight saving, zone name); with no zone to use it has status
+`local` and is left out of the UTC exports ([docs/text-logs.md](docs/text-logs.md#local-times)).
+The analysis host's time zone is never used.
 
 ### File dispositions
 
@@ -136,7 +144,7 @@ host's time zone is never used.
 | `parsed_no_events` | Decoded without errors, no records in it (for `$MFT`: no `$SI` or `$FN` attribute; registry transaction logs add no events of their own). |
 | `partial` | Decoded, events written, but some chunks or records could not be read (see errors). |
 | `failed` | Recognised as one of the decoded artifact types, but nothing could be decoded (for a registry transaction log: its base block is invalid). In a ZIP input also a member that is encrypted, uses a compression method other than Stored, Deflate or Deflate64, or cannot be decompressed. |
-| `unsupported` | Not an artifact type this version decodes; an old-format (Windows XP to 8.0) or orphan registry transaction log; or a file named like a Prefetch, jump list or Recycle Bin file whose header is not that format (the reason says which). |
+| `unsupported` | Not an artifact type this version decodes; an old-format (Windows XP to 8.0) or orphan registry transaction log; or a file named like a Prefetch, jump list, Recycle Bin or PCA file whose content is not that format (the reason says which). |
 | `excluded` | Symbolic link or special file; not read. Also a file whose name ends `.PARTIAL-DO-NOT-USE`, the mark a collector gives a copy that failed part-way: it is hashed but not decoded, because its signature may be intact while its contents are cut short, and a warning `input.partial_copy_excluded` in `errors.jsonl` names it. In a ZIP input also a member whose name is not a safe relative path (`..`, absolute, drive letter) or repeats another member's path. |
 | `not_run` | Not processed because the run stopped early. |
 
@@ -213,6 +221,8 @@ scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
 WLP_SAMPLES=.samples WLP_REGISTRY_SAMPLES=.samples-registry cargo test --test registry_samples -- --include-ignored
 scripts/fetch-samples.sh .samples-shell tests/fixtures/shell-samples.lock
 WLP_SHELL_SAMPLES=.samples-shell cargo test --test shell_samples -- --include-ignored
+scripts/fetch-samples.sh .samples-logs tests/fixtures/logs-samples.lock
+WLP_LOGS_SAMPLES=.samples-logs cargo test --test logs_samples -- --include-ignored
 ```
 
 Write and finalization failures are tested by running out of disk space for real: the output goes
@@ -235,6 +245,7 @@ WLP_SMALL_VOLUME=/mnt/wlp-small WLP_PIVOT_SAMPLES=.samples-pivots cargo test --t
 - [docs/exports.md](docs/exports.md): the l2tcsv and body file exports, their references and their verification.
 - [docs/shell-artifacts.md](docs/shell-artifacts.md): Prefetch, LNK, jump lists and the Recycle Bin: detection, events, the decoder fixes, and their verification against Plaso and Eric Zimmerman's tools.
 - [docs/shell-decoder-evaluation.md](docs/shell-decoder-evaluation.md): why those decoders are the `sootmark-*` crates.
+- [docs/text-logs.md](docs/text-logs.md): PCA, SetupAPI, the Windows Firewall log, PowerShell transcripts and Defender detection history: why WLP reads them itself, local time conversion, and their verification against Plaso and a second reference.
 - [docs/zip-input.md](docs/zip-input.md): reading a collection's ZIP in place, and the collector's metadata and log.
 - [docs/samples.md](docs/samples.md): sample provenance, hashes and redistribution terms.
 - [docs/verification.md](docs/verification.md): what was checked, how, the results, and what is not verified.

@@ -37,7 +37,7 @@ pub const PIVOT_NAMES: [&str; 6] = [
     "network",
 ];
 
-const ARTIFACTS: [&str; 8] = [
+const ARTIFACTS: [&str; 11] = [
     "evtx",
     "mft",
     "usn",
@@ -46,6 +46,9 @@ const ARTIFACTS: [&str; 8] = [
     "lnk",
     "jump_list",
     "recycle_bin",
+    "pca",
+    "powershell_transcript",
+    "firewall_log",
 ];
 
 #[derive(Debug, Clone, Deserialize)]

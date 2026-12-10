@@ -2,7 +2,8 @@
 (test tooling only; Plaso is a reference, never run or linked by WLP).
 
 usage: python -I tools/export-eval/plaso_compare.py <wlp timeline.l2t.csv> <plaso l2tcsv> <input-root>
-           [--map PLASO_FILENAME=RELATIVE_PATH ...] [--expect expected.json --name NAME]
+           [--map PLASO_FILENAME=RELATIVE_PATH ...] [--skip RELATIVE_PREFIX ...]
+           [--expect expected.json --name NAME]
 
 Plaso's `filename` column is "OS:<absolute path>"; <input-root> is the
 absolute input directory WLP was given, so both sides name a file by the
@@ -23,6 +24,12 @@ Rows are joined per artifact:
             rows only, also on the time meaning (the type column), and then
             MACB, source and sourcetype are compared; key rows are matched
             against whatever is left
+  pca, setupapi, firewall_log, powershell_transcript, defender_detection
+            (file, type, MACB, date, time, timezone, identity) as multisets,
+            where identity is the executable (PCA), the short message
+            (SetupAPI, firewall), the user (transcripts) and the SHA-256
+            (Defender); Plaso's Defender "Recorded Time" row is compared with
+            WLP's tracking-start row of the last resource that has one
   prefetch, lnk, jump_list, recycle_bin
             (file, sourcetype, the set of types, MACB, date, time, identity),
             where identity is what names the row in both tools' short text:
@@ -71,6 +78,9 @@ def extra_items(r):
 
 
 MAP = {}
+# --skip PREFIX: leave out WLP's rows for files under PREFIX (a file that is in
+# the input only to give the time zone, compared elsewhere).
+SKIP = []
 
 
 def rel_of(plaso_filename, root):
@@ -96,6 +106,8 @@ def compare(wlp_path, plaso_path, root):
     for r in rows(wlp_path):
         if r is None:
             note("wlp_row_not_17_fields")
+            continue
+        if any(r["filename"].startswith(p) for p in SKIP):
             continue
         wlp[r["format"]].append(r)
     plaso = collections.defaultdict(list)
@@ -389,6 +401,81 @@ def compare(wlp_path, plaso_path, root):
                 cat["shell_wlp_repeated_row:%s:%s" % (k[1], k[0])] += a[k] - 1
             if b.get(k, 0) > 1:
                 cat["shell_plaso_repeated_row:%s:%s" % (k[1], k[0])] += b[k] - 1
+    # ---------- PCA, SetupAPI, firewall log, transcripts, Defender ----------
+    LOGS = {
+        "Program Compatibility Assistant (PCA) Log": "pca",
+        "Setup API Log": "setupapi",
+        "Windows Firewall Log": "firewall_log",
+        "PowerShell Transcript Event": "powershell_transcript",
+        "Windows Defender Detection History Log": "defender_detection",
+    }
+    p_logs = [r for f in plaso.values() for r in f if r["sourcetype"] in LOGS]
+    w_logs = [r for a in LOGS.values() for r in wlp.get("wlp/" + a, [])]
+    if p_logs or w_logs:
+        def lident(r, wlp_side):
+            st = r["sourcetype"]
+            if st.startswith("Program Compatibility"):
+                m = re.match(r"\[(.*)\] was executed", r["desc"])
+                return m.group(1) if m else r["desc"]
+            if st in ("Setup API Log", "Windows Firewall Log"):
+                return r["short"]
+            if st.startswith("PowerShell"):
+                return r["user"]
+            if st.startswith("Windows Defender"):
+                if wlp_side:
+                    return extra_items(r).get("resource.tracking.ThreatTrackingSha256", "-")
+                m = re.search(r" Hash: ([0-9a-f]{64})", r["desc"])
+                return m.group(1) if m else "-"
+            return ""
+
+        def lkey(r, rel, wlp_side):
+            return (rel, LOGS[r["sourcetype"]], r["type"], r["MACB"], r["date"], r["time"],
+                    r["timezone"], lident(r, wlp_side))
+        a = collections.Counter()
+        wlp_extra = collections.Counter()
+        last_tracking = {}
+        for r in w_logs:
+            if r["type"] == "Boot Session Time":
+                note("logs_only_in_wlp_setupapi_boot_session:" + r["filename"])
+                continue
+            if r["type"] == "End Time" and LOGS[r["sourcetype"]] == "powershell_transcript":
+                note("logs_only_in_wlp_transcript_end:" + r["filename"])
+                continue
+            if LOGS[r["sourcetype"]] == "defender_detection":
+                if r["type"] != "Recorded Time":
+                    note("logs_only_in_wlp_defender_%s:%s" % (r["type"].replace(" ", "_").lower(), r["filename"]))
+                    continue
+                x = extra_items(r)
+                res = int(x.get("resource", "-1"))
+                if res >= last_tracking.get(r["filename"], (-1, None))[0]:
+                    if r["filename"] in last_tracking:
+                        note("logs_only_in_wlp_defender_earlier_resource_tracking:" + r["filename"])
+                    last_tracking[r["filename"]] = (res, r)
+                else:
+                    note("logs_only_in_wlp_defender_earlier_resource_tracking:" + r["filename"])
+                continue
+            a[lkey(r, r["filename"], True)] += 1
+        for _res, r in last_tracking.values():
+            a[lkey(r, r["filename"], True)] += 1
+        b = collections.Counter()
+        for r in p_logs:
+            b[lkey(r, rel_of(r["filename"], root) or r["filename"], False)] += 1
+        both = a & b
+        for k, n in both.items():
+            cat["logs_rows_equal:" + k[1]] += n
+        plaso_files = {k[0] for k in b}
+        for k, n in (a - b).items():
+            for _ in range(n):
+                if k[0] not in plaso_files:
+                    # Plaso wrote no row at all for this file
+                    note("logs_only_in_wlp_file_plaso_read_nothing:%s:%s" % (k[1], k[0]), list(k))
+                elif k[1] == "powershell_transcript":
+                    note("logs_only_in_wlp_transcript_start:%s" % k[0], list(k))
+                else:
+                    note("logs_only_in_wlp:%s:%s" % (k[1], k[0]), list(k))
+        for k, n in (b - a).items():
+            for _ in range(n):
+                note("logs_only_in_plaso:%s:%s" % (k[1], k[0]), list(k))
     return cat, examples
 
 
@@ -398,6 +485,8 @@ def main():
         if a == "--map":
             k, _, v = sys.argv[i + 1].partition("=")
             MAP[k] = v
+        if a == "--skip":
+            SKIP.append(sys.argv[i + 1])
     cat, examples = compare(wlp_path, plaso_path, root)
     res = {"categories": dict(sorted(cat.items())), "examples": dict(examples)}
     rc = 0

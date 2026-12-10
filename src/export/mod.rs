@@ -104,6 +104,15 @@ pub fn write(out: &Path, timeline: &Written, opts: Options) -> Result<Vec<Export
             .map_err(|e| format!("exports: timeline.jsonl line {n}: {e}"))?;
         let r =
             row::from_event(&v).map_err(|e| format!("exports: timeline.jsonl line {n}: {e}"))?;
+        // A local time WLP could not convert to UTC has no place in a UTC
+        // export: it is counted as skipped in both formats.
+        if r.time.status == "local" {
+            for w in [l2t.as_mut(), body.as_mut()].into_iter().flatten() {
+                w.ex.per_source.entry(r.source_id.clone()).or_default().1 += 1;
+                *w.ex.skipped.entry(SKIP_LOCAL_TIME).or_default() += 1;
+            }
+            return Ok(());
+        }
         if let Some(w) = l2t.as_mut() {
             w.f.line(l2tcsv::line(&r).as_bytes())
                 .map_err(io_err(L2TCSV_FILE))?;
@@ -166,6 +175,9 @@ fn exported(
     }
 }
 
+/// Why an event has no row in either export: a local time not converted to UTC.
+pub const SKIP_LOCAL_TIME: &str = "local_time_not_converted";
+
 /// What a reader expects for one timeline event, taken from the JSON text
 /// (not from the code that wrote the exports).
 struct Expect {
@@ -173,6 +185,8 @@ struct Expect {
     relative_path: String,
     /// `time.value` when the time is valid.
     value: Option<String>,
+    /// A local time not converted to UTC: no row in either format.
+    local: bool,
 }
 
 fn expect(n: u64, line: &[u8]) -> Result<Expect, String> {
@@ -191,6 +205,7 @@ fn expect(n: u64, line: &[u8]) -> Result<Expect, String> {
         source_id: sid.to_string(),
         relative_path: rel.to_string(),
         value,
+        local: v["time"]["status"].as_str() == Some("local"),
     })
 }
 
@@ -239,7 +254,7 @@ fn reconcile_one(out: &Path, files: &[FileEntry], ex: &Exported) -> Result<(), S
         let e = expect(n, line)?;
         let c = counts.entry(e.source_id.clone()).or_default();
         let secs = e.value.as_deref().and_then(unix_seconds_of);
-        if !is_l2t && secs.is_none_or(|s| s <= 0) {
+        if e.local || (!is_l2t && secs.is_none_or(|s| s <= 0)) {
             c.1 += 1;
             skipped += 1;
             return Ok(());
@@ -362,6 +377,7 @@ pub fn manifest(exported: &[Exported], files: &[FileEntry]) -> Value {
             v["skipped_by_source"] = Value::Object(by);
         }
         v["evidence_time_zone_applied"] = false.into();
+        v["local_times"] = "times a source wrote in local time are converted to UTC in timeline.jsonl with the input's time zone (time.local on the event); those that could not be converted have no row (local_time_not_converted)".into();
         m.insert(ex.file.to_string(), v);
     }
     Value::Object(m)
@@ -380,7 +396,7 @@ pub fn report_section(exported: &[Exported]) -> String {
     let _ = writeln!(o, "## Exports\n");
     let _ = writeln!(
         o,
-        "Derived from `timeline.jsonl`, which stays the authoritative output. Times are UTC; the evidence time zone is never applied. Both formats hold whole seconds only (truncated); every row keeps the full 100 ns UTC time and its source ID, relative path and locator. Read back and reconciled with `timeline.jsonl` and every file's event count.\n"
+        "Derived from `timeline.jsonl`, which stays the authoritative output. Times are UTC; the exports never apply a time zone themselves. Times a source wrote in local time were converted to UTC in `timeline.jsonl` with the input's time zone, and those that could not be converted have no row (`local_time_not_converted`). Both formats hold whole seconds only (truncated); every row keeps the full 100 ns UTC time and its source ID, relative path and locator. Read back and reconciled with `timeline.jsonl` and every file's event count.\n"
     );
     let _ = writeln!(o, "| File | Format | Rows | Events without a row |");
     let _ = writeln!(o, "|---|---|---:|---|");

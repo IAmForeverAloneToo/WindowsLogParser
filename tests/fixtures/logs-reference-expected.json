@@ -1,0 +1,22 @@
+{
+ "_about": "Second reference for the text logs and Defender DetectionHistory: the sootmark-winlogs 0.4.1 and sootmark-defender 0.2.0 crates, compared item by item with WLP's events in tests/logs_samples.rs (second_reference_sootmark_crates_agree). Keys are <sample folder>:<outcome>; every outcome other than equal is explained below. Items compared: PCA path and time, or time, run status, path, program ID and exit code; SetupAPI section title, start or end time and exit status; firewall time, action, source IP and destination port; transcript start, command start and end times; Defender times (the crate keeps one value per time, from the last resource that has it, so WLP's last is compared).",
+ "explanations": {
+  "pca-win11:only_wlp": "PcaGeneralDb0.txt (51 lines) and PcaGeneralDb1.txt (125) from the DFIR Artifact Museum are UTF-16LE with no byte order mark; sootmark-winlogs reports every line as 'not eight |-separated fields after a time' and reads none. WLP detects the encoding from the first 32 code units (src/artifacts/text.rs).",
+  "defender-aptsim:only_wlp": "FDC89D27-...: the tracking start time of the last resource. Its tracking data has a value of type 7 holding a 32-bit size and 375 bytes of text; sootmark-defender reads type 7 as 5 bytes, as dtformats documents it, and stops with 'tracking data: a key past the end' for both resources, so it has no tracking start time.",
+  "defender:wlp_earlier_resource_times": "Times WLP writes for resources before the last one that has the same time; the crate (like Plaso) keeps only the last."
+ },
+ "tally": {
+  "defender-aptsim:equal": 52,
+  "defender-aptsim:only_wlp": 1,
+  "defender:equal": 11,
+  "defender:wlp_earlier_resource_times": 13,
+  "firewall:equal": 15,
+  "pca-win11:equal": 55,
+  "pca-win11:only_wlp": 176,
+  "pca:equal": 7,
+  "setupapi-win10:equal": 50,
+  "setupapi-win11:equal": 52,
+  "setupapi:equal": 420,
+  "transcripts:equal": 5
+ }
+}

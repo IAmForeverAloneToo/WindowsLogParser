@@ -9,7 +9,12 @@
 #                       scripts/fetch-samples.sh .samples-shell tests/fixtures/shell-samples.lock
 # A lock row with a 7th column is an .xz file upstream: the download is checked
 # against column 6, decompressed (Python's lzma module), and the result checked
-# against column 7.
+# against column 7. A 7th column of the form zip:<member>|<sha256> means the
+# upstream file is a ZIP archive: the download is checked against column 6,
+# the named member is extracted (Python's zipfile module) and checked against
+# the SHA-256 after the "|". An archive is downloaded once per run.
+# For PCA, SetupAPI, firewall, transcript and Defender samples:
+#                       scripts/fetch-samples.sh .samples-logs tests/fixtures/logs-samples.lock
 # The samples are NOT committed to this repository; see docs/samples.md for why.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -28,6 +33,8 @@ while IFS=$'\t' read -r local repo commit path bytes want unxz; do
   n=$((n+1))
   out="$dest/$local"
   mkdir -p "$(dirname "$out")"
+  member=""
+  if [[ "$unxz" == zip:* ]]; then member="${unxz#zip:}"; unxz="${member##*|}"; member="${member%|*}"; fi
   final="${unxz:-$want}"
   if [[ -f "$out" && "$(sha "$out")" == "$final" ]]; then continue; fi
   if [[ -n "$py" ]]; then
@@ -36,15 +43,28 @@ while IFS=$'\t' read -r local repo commit path bytes want unxz; do
     enc="${path//%/%25}"; enc="${enc//\$/%24}"; enc="${enc// /%20}"
   fi
   url="https://raw.githubusercontent.com/$repo/$commit/$enc"
+  cache="$dest/.zip-cache/$want"
+  if [[ -n "$member" && -f "$cache" ]]; then cp "$cache" "$out.tmp"; else
   for attempt in 1 2 3 4; do
     if curl -fsSL --retry 2 -o "$out.tmp" "$url"; then break; fi
     sleep $((attempt * 2))
   done
+  fi
   got="$(sha "$out.tmp" 2>/dev/null || echo missing)"
   if [[ "$got" != "$want" ]]; then
     echo "HASH MISMATCH $local: got $got want $want ($url)" >&2; fail=1; rm -f "$out.tmp"; continue
   fi
-  if [[ -n "$unxz" ]]; then
+  if [[ -n "$member" ]]; then
+    if [[ -z "$py" ]]; then echo "fetch-samples: $local is inside a ZIP upstream and needs Python" >&2; fail=1; rm -f "$out.tmp"; continue; fi
+    mkdir -p "$dest/.zip-cache"; [[ -f "$cache" ]] || cp "$out.tmp" "$cache"
+    "$py" -I -c 'import shutil,sys,zipfile; shutil.copyfileobj(zipfile.ZipFile(sys.argv[1]).open(sys.argv[2]), open(sys.argv[3], "wb"))' "$out.tmp" "$member" "$out.unzip"
+    rm -f "$out.tmp"
+    got="$(sha "$out.unzip")"
+    if [[ "$got" != "$unxz" ]]; then
+      echo "HASH MISMATCH after unzipping $local: got $got want $unxz" >&2; fail=1; rm -f "$out.unzip"; continue
+    fi
+    mv "$out.unzip" "$out"
+  elif [[ -n "$unxz" ]]; then
     if [[ -z "$py" ]]; then echo "fetch-samples: $local is .xz upstream and needs Python with lzma" >&2; fail=1; rm -f "$out.tmp"; continue; fi
     "$py" -I -c 'import lzma,shutil,sys; shutil.copyfileobj(lzma.open(sys.argv[1]), open(sys.argv[2], "wb"))' "$out.tmp" "$out.unxz"
     rm -f "$out.tmp"
@@ -57,5 +77,6 @@ while IFS=$'\t' read -r local repo commit path bytes want unxz; do
     mv "$out.tmp" "$out"
   fi
 done < "$lock"
+rm -rf "$dest/.zip-cache"
 if [[ $fail -ne 0 ]]; then echo "fetch-samples: FAILED" >&2; exit 1; fi
 echo "fetch-samples: $n samples present in $dest with matching SHA-256"

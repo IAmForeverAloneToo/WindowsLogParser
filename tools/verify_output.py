@@ -40,6 +40,16 @@ input files and checks:
     Events inside a compound file stream (automatic jump lists) and from MAM
     compressed Prefetch files are counted, not read: the Plaso comparison in CI
     covers them
+  - PCA, SetupAPI, Windows Firewall log and PowerShell transcript events: the
+    file is decoded here (UTF-8, with or without BOM, or UTF-16LE, with or
+    without BOM), the locator's line starts at the locator's byte offset, and
+    the time as written (time.raw) is on that line. Its digits give the wall
+    clock, which must equal the event's UTC time, or for a converted local time
+    its local wall clock, and then wall clock minus the stated UTC offset must
+    equal the event's FILETIME
+  - Defender DetectionHistory events: the locator's value (32-bit size, 32-bit
+    type, data) holds the event's FILETIME: as its whole 8-byte data for the
+    resource times, and inside the ThreatTracking value for its start time
   - every valid time's text equals its FILETIME computed here with integer arithmetic
   - the timeline is in order
   - output SHA-256s and line counts equal the manifest's
@@ -50,6 +60,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import struct
 import sys
 
@@ -497,6 +508,121 @@ def check_shell_event(h, o, f, counts):
     return probs
 
 
+TEXT_LOG_ARTIFACTS = ("pca", "setupapi", "firewall_log", "powershell_transcript")
+LOG_ARTIFACTS = TEXT_LOG_ARTIFACTS + ("defender_detection",)
+_text_cache = {}
+
+
+def _decode_lines(data):
+    """[(byte offset, text)] per line, written here without WLP's reader."""
+    if data[:3] == b"\xef\xbb\xbf":
+        enc, start, unit = "utf-8", 3, 1
+    elif data[:2] == b"\xff\xfe":
+        enc, start, unit = "utf-16-le", 2, 2
+    elif len(data) >= 4 and data[1] == 0 and data[3] == 0:
+        enc, start, unit = "utf-16-le", 0, 2
+    else:
+        enc, start, unit = "utf-8", 0, 1
+    nl = b"\n" if unit == 1 else b"\n\x00"
+    out, pos = [], start
+    while pos < len(data):
+        i = data.find(nl, pos)
+        while unit == 2 and i != -1 and (i - start) % 2:
+            i = data.find(nl, i + 1)
+        end = len(data) if i == -1 else i
+        out.append((pos, data[pos:end].decode(enc, "replace").rstrip("\r")))
+        pos = end + len(nl)
+    return out
+
+
+def _civil_filetime(y, mo, d, h, mi, sec, ticks):
+    days = (datetime.date(y, mo, d) - datetime.date(1601, 1, 1)).days
+    return ((days * 86400 + h * 3600 + mi * 60 + sec) * 10_000_000) + ticks
+
+
+def _wall(text):
+    """'2005-04-11T08:05:57.0000000' (WLP's wall clock or UTC text) as FILETIME ticks."""
+    m = re.fullmatch(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)\.(\d{7})Z?", text)
+    if not m:
+        return None
+    g = [int(x) for x in m.groups()]
+    return _civil_filetime(*g)
+
+
+def _raw_wall(raw):
+    """The digits of a time as written: YYYY MM DD hh mm ss [fraction]."""
+    digits = re.findall(r"\d+", raw)
+    if len(digits) == 1 and len(digits[0]) == 14:
+        d = digits[0]
+        digits = [d[0:4], d[4:6], d[6:8], d[8:10], d[10:12], d[12:14]]
+    if len(digits) not in (6, 7):
+        return None
+    frac = digits[6] if len(digits) == 7 else ""
+    g = [int(x) for x in digits[:6]]
+    try:
+        return _civil_filetime(*g, int((frac + "0000000")[:7]))
+    except ValueError:
+        return None
+
+
+def check_log_event(h, o, f):
+    a = o["source"]["artifact"]
+    loc, t = o["locator"], o["time"]
+    probs = []
+    if a == "defender_detection":
+        h.seek(loc["file_offset"])
+        hdr = h.read(8)
+        if len(hdr) < 8:
+            return ["no Defender value at offset %d" % loc["file_offset"]]
+        size, _typ = struct.unpack("<II", hdr)
+        data = h.read(size)
+        if t["status"] != "valid":
+            return probs
+        ft = struct.pack("<Q", t["filetime"])
+        if o["defender_detection"]["kind"] == "tracking_start":
+            if ft not in data:
+                probs.append("FILETIME %d not in the ThreatTracking value at %d" % (t["filetime"], loc["file_offset"]))
+        elif size != 8 or data != ft:
+            probs.append("value at %d is not the 8-byte FILETIME %d" % (loc["file_offset"], t["filetime"]))
+        return probs
+    key = o["source"]["source_id"]
+    if key not in _text_cache:
+        h.seek(0)
+        _text_cache[key] = _decode_lines(h.read())
+    lines = _text_cache[key]
+    n = loc.get("line")
+    if not n or n > len(lines):
+        return ["line %r is not in the file" % n]
+    off, text = lines[n - 1]
+    if off != loc["file_offset"]:
+        probs.append("line %d starts at byte %d, locator says %d" % (n, off, loc["file_offset"]))
+    raw = t.get("raw")
+    if raw is None:
+        return probs
+    if raw not in text:
+        probs.append("time as written %r is not on line %d" % (raw, n))
+    if t["status"] == "valid":
+        w = _raw_wall(raw)
+        if t.get("local"):
+            lw = _wall(t["local"]["wall_clock"])
+            m = re.fullmatch(r"([+-])(\d\d):(\d\d)", t["local"]["utc_offset"])
+            if w != lw:
+                probs.append("wall clock %s does not match %r" % (t["local"]["wall_clock"], raw))
+            if lw is None or not m:
+                probs.append("unreadable local time")
+            else:
+                sign = 1 if m.group(1) == "+" else -1
+                bias = sign * (int(m.group(2)) * 3600 + int(m.group(3)) * 60) * 10_000_000
+                if lw - bias != t["filetime"]:
+                    probs.append("local %s %s is not FILETIME %d" % (t["local"]["wall_clock"], t["local"]["utc_offset"], t["filetime"]))
+        elif w != t["filetime"]:
+            probs.append("UTC time as written %r is not FILETIME %d" % (raw, t["filetime"]))
+    elif t["status"] == "local":
+        if t.get("value") is not None or t.get("filetime") is not None:
+            probs.append("a local time that was not converted carries a UTC value")
+    return probs
+
+
 def main(out, inp):
     problems = []
     m = json.load(open(os.path.join(out, "manifest.json"), encoding="utf-8"))
@@ -524,6 +650,7 @@ def main(out, inp):
     ev = collections.Counter()
     reg_counts = collections.Counter()
     shell_counts = collections.Counter()
+    log_counts = collections.Counter()
     handles = {}
     prev = None
     n = 0
@@ -556,6 +683,9 @@ def main(out, inp):
                 problems.extend(check_usn_record(h, n, f["relative_path"], o))
             elif s.get("artifact") in SHELL_ARTIFACTS:
                 problems.extend("event line %d: %s" % (n, p) for p in check_shell_event(h, o, f, shell_counts))
+            elif s.get("artifact") in LOG_ARTIFACTS:
+                problems.extend("event line %d: %s" % (n, p) for p in check_log_event(h, o, f))
+                log_counts[s["artifact"]] += 1
             else:
                 h.seek(loc["file_offset"])
                 hdr = h.read(24)
@@ -575,20 +705,20 @@ def main(out, inp):
                     if ft != o["written_time"].get("filetime") and o["written_time"]["status"] == "valid":
                         problems.append("event line %d: header FILETIME %d, event says %s" % (n, ft, o["written_time"].get("filetime")))
             for tk in ("time", "written_time"):
-                if tk not in o and s.get("artifact") in ("mft", "usn", "registry_hive") + SHELL_ARTIFACTS:
+                if tk not in o and s.get("artifact") in ("mft", "usn", "registry_hive") + SHELL_ARTIFACTS + LOG_ARTIFACTS:
                     continue
                 t = o[tk]
                 if t["status"] == "valid":
                     if t["value"] != ft_text(t["filetime"]):
                         problems.append("event line %d: %s text %s != %s" % (n, tk, t["value"], ft_text(t["filetime"])))
-                elif t["status"] in ("missing", "invalid"):
+                elif t["status"] in ("missing", "invalid", "local"):
                     if t.get("value") is not None or t.get("filetime") is not None:
                         problems.append("event line %d: %s %s but has a value" % (n, tk, t["status"]))
                 else:
                     problems.append("event line %d: bad time status" % n)
             key = (0, o["time"]["filetime"]) if o["time"]["status"] == "valid" else (1, 0)
             # the new artifacts break ties by the event's index in its file
-            tie = loc["item"] if s.get("artifact") in SHELL_ARTIFACTS else loc["file_offset"]
+            tie = loc["item"] if s.get("artifact") in SHELL_ARTIFACTS + LOG_ARTIFACTS else loc["file_offset"]
             key = key + (s["relative_path"].encode("utf-8"), tie)
             if prev is not None and key < prev:
                 problems.append("event line %d: out of order" % n)
@@ -643,6 +773,7 @@ def main(out, inp):
         "by_disposition": dict(sorted(disp.items())),
         "registry_key_events": dict(sorted(reg_counts.items())),
         "artifact_events": dict(sorted(shell_counts.items())),
+        "log_events_read_back": dict(sorted(log_counts.items())),
         "problems": problems[:50],
         "problem_count": len(problems),
     }

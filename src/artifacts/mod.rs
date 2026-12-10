@@ -19,9 +19,15 @@
 //! of one file at the same time, and `file_offset` where the record has one
 //! position in the file.
 
+pub mod defender;
+pub mod firewall;
+pub mod pca;
 pub mod prefetch;
 pub mod recycle;
+pub mod setupapi;
 pub mod shell_links;
+pub mod text;
+pub mod transcript;
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -39,10 +45,28 @@ pub const PREFETCH: &str = "prefetch";
 pub const LNK: &str = "lnk";
 pub const JUMP_LIST: &str = "jump_list";
 pub const RECYCLE_BIN: &str = "recycle_bin";
+pub const PCA: &str = "pca";
+pub const SETUPAPI: &str = "setupapi";
+pub const FIREWALL_LOG: &str = "firewall_log";
+pub const POWERSHELL_TRANSCRIPT: &str = "powershell_transcript";
+pub const DEFENDER_DETECTION: &str = "defender_detection";
 /// Every artifact type this module writes.
-pub const ARTIFACTS: [&str; 4] = [PREFETCH, LNK, JUMP_LIST, RECYCLE_BIN];
+pub const ARTIFACTS: [&str; 9] = [
+    PREFETCH,
+    LNK,
+    JUMP_LIST,
+    RECYCLE_BIN,
+    PCA,
+    SETUPAPI,
+    FIREWALL_LOG,
+    POWERSHELL_TRANSCRIPT,
+    DEFENDER_DETECTION,
+];
+/// The artifacts whose times may be local (converted with the input's
+/// time zone, or kept local).
+pub const LOCAL_TIME_ARTIFACTS: [&str; 3] = [SETUPAPI, FIREWALL_LOG, POWERSHELL_TRANSCRIPT];
 
-pub const DECODERS: [(&str, &str, &str); 3] = [
+pub const DECODERS: [(&str, &str, &str); 5] = [
     (
         "sootmark-prefetch 0.1.1",
         "registry+https://github.com/rust-lang/crates.io-index#sootmark-prefetch@0.1.1",
@@ -57,6 +81,16 @@ pub const DECODERS: [(&str, &str, &str); 3] = [
         "sootmark-recyclebin 0.1.0",
         "registry+https://github.com/rust-lang/crates.io-index#sootmark-recyclebin@0.1.0",
         RECYCLE_BIN,
+    ),
+    (
+        "WLP text-log readers (src/artifacts/pca.rs, setupapi.rs, firewall.rs, transcript.rs)",
+        "this repository",
+        "pca, setupapi, firewall_log, powershell_transcript",
+    ),
+    (
+        "WLP DetectionHistory reader (src/artifacts/defender.rs, after libyal dtformats)",
+        "this repository",
+        DEFENDER_DETECTION,
     ),
 ];
 
@@ -81,6 +115,11 @@ pub enum Kind {
     CustomJumpList,
     RecycleIndex,
     RecycleInfo2,
+    Pca(pca::PcaFile),
+    SetupApi,
+    FirewallLog,
+    PowerShellTranscript,
+    DefenderDetection,
 }
 
 impl Kind {
@@ -90,6 +129,11 @@ impl Kind {
             Kind::Lnk => LNK,
             Kind::AutomaticJumpList | Kind::CustomJumpList => JUMP_LIST,
             Kind::RecycleIndex | Kind::RecycleInfo2 => RECYCLE_BIN,
+            Kind::Pca(_) => PCA,
+            Kind::SetupApi => SETUPAPI,
+            Kind::FirewallLog => FIREWALL_LOG,
+            Kind::PowerShellTranscript => POWERSHELL_TRANSCRIPT,
+            Kind::DefenderDetection => DEFENDER_DETECTION,
         }
     }
 }
@@ -175,6 +219,27 @@ pub fn detect(rel: &str, size: u64, head: &[u8]) -> Detection {
             )
         };
     }
+    if let Some(which) = pca::by_name(&name) {
+        return if pca::head_fits(which, head) {
+            Detection::Found(Kind::Pca(which))
+        } else {
+            Detection::Unsupported(
+                "named like a Program Compatibility Assistant database (PcaAppLaunchDic.txt, PcaGeneralDb0/1.txt) but its first line is not path|time or time|...; not decoded",
+            )
+        };
+    }
+    if setupapi::head_fits(head) {
+        return Detection::Found(Kind::SetupApi);
+    }
+    if firewall::head_fits(head) {
+        return Detection::Found(Kind::FirewallLog);
+    }
+    if transcript::head_fits(head) {
+        return Detection::Found(Kind::PowerShellTranscript);
+    }
+    if defender::head_fits(head) {
+        return Detection::Found(Kind::DefenderDetection);
+    }
     if name.starts_with("info2") {
         return if u32_at(head, 12) == Some(800) {
             Detection::Found(Kind::RecycleInfo2)
@@ -187,12 +252,15 @@ pub fn detect(rel: &str, size: u64, head: &[u8]) -> Detection {
     Detection::No
 }
 
-/// `detect` for a file on disk (reads its first 64 bytes).
+/// Bytes of a file's start that detection reads.
+pub const HEAD_BYTES: u64 = 512;
+
+/// `detect` for a file on disk (reads its first [`HEAD_BYTES`] bytes).
 pub fn detect_file(rel: &str, path: &Path) -> io::Result<Detection> {
     let mut f = File::open(path)?;
     let size = f.metadata()?.len();
-    let mut head = Vec::with_capacity(64);
-    (&mut f).take(64).read_to_end(&mut head)?;
+    let mut head = Vec::with_capacity(HEAD_BYTES as usize);
+    (&mut f).take(HEAD_BYTES).read_to_end(&mut head)?;
     Ok(detect(rel, size, &head))
 }
 
@@ -208,6 +276,12 @@ pub struct Stats {
     /// Events written, by `kind`.
     pub events_by_kind: BTreeMap<&'static str, u64>,
     pub invalid_times: u64,
+    /// Local times converted to UTC with the input's time zone.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub local_times_converted: u64,
+    /// Local times kept local (not converted; left out of the exports).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub local_times_not_converted: u64,
     #[serde(skip)]
     pub first_time: Option<i64>,
     #[serde(skip)]
@@ -215,6 +289,10 @@ pub struct Stats {
     /// The file could not be read or is not the format at all.
     #[serde(skip)]
     pub unreadable: bool,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// Writes one artifact file's events and errors.
@@ -267,7 +345,11 @@ impl<'a, S: Sink> Emitter<'a, S> {
                 self.stats.last_time = Some(self.stats.last_time.map_or(t, |l| l.max(t)));
             }
             (TimeStatus::Invalid, _) => self.stats.invalid_times += 1,
+            (TimeStatus::Local, _) => self.stats.local_times_not_converted += 1,
             _ => {}
+        }
+        if time.status == TimeStatus::Valid && time.local.is_some() {
+            self.stats.local_times_converted += 1;
         }
         *self.stats.events_by_kind.entry(kind).or_default() += 1;
         let key = event_sort_key(&time, &self.src.relative_path, item);
@@ -331,6 +413,7 @@ pub fn process<S: Sink>(
     kind: Kind,
     path: &Path,
     src: &SourceRef,
+    zone: &Result<crate::localtime::Zone, String>,
     sink: &mut S,
 ) -> io::Result<Stats> {
     let mut em = Emitter::new(src, sink);
@@ -349,6 +432,11 @@ pub fn process<S: Sink>(
         Kind::CustomJumpList => shell_links::decode_custom(&data, &mut em)?,
         Kind::RecycleIndex => recycle::decode_index(&data, &mut em)?,
         Kind::RecycleInfo2 => recycle::decode_info2(&data, &mut em)?,
+        Kind::Pca(which) => pca::decode(which, &data, &mut em)?,
+        Kind::SetupApi => setupapi::decode(&data, zone, &mut em)?,
+        Kind::FirewallLog => firewall::decode(&data, zone, &mut em)?,
+        Kind::PowerShellTranscript => transcript::decode(&data, zone, &mut em)?,
+        Kind::DefenderDetection => defender::decode(&data, &mut em)?,
     }
     Ok(em.stats)
 }

@@ -58,6 +58,9 @@ pub enum TimeStatus {
     /// A value is present but is not a usable timestamp (unparsable, out of
     /// range, or the all-zero FILETIME that means "unset").
     Invalid,
+    /// A local wall-clock time that could not be converted to UTC (no time
+    /// zone in the input); `raw` holds it and `reason` says why.
+    Local,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -75,6 +78,10 @@ pub struct TimeField {
     pub reason: Option<String>,
     /// Where the time comes from.
     pub field: &'static str,
+    /// For a time the source wrote in local time: the wall-clock value and how
+    /// it was converted (see `crate::localtime`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local: Option<crate::localtime::LocalTime>,
 }
 
 impl TimeField {
@@ -87,6 +94,7 @@ impl TimeField {
                 raw: Some("0".into()),
                 reason: Some("FILETIME is zero (unset)".into()),
                 field,
+                local: None,
             };
         }
         match format_ticks(ticks) {
@@ -97,6 +105,7 @@ impl TimeField {
                 raw: None,
                 reason: None,
                 field,
+                local: None,
             },
             None => TimeField {
                 status: TimeStatus::Invalid,
@@ -105,6 +114,7 @@ impl TimeField {
                 raw: Some(ticks.to_string()),
                 reason: Some("FILETIME out of supported range".into()),
                 field,
+                local: None,
             },
         }
     }
@@ -121,11 +131,68 @@ impl TimeField {
                 raw: None,
                 reason: Some("FILETIME out of supported range".into()),
                 field,
+                local: None,
             },
         };
         if f.status == TimeStatus::Invalid {
             f.raw = Some(raw.to_string());
         }
+        f
+    }
+
+    /// A wall-clock time (ticks counted as if the wall clock were UTC),
+    /// converted with the input's time zone when there is one.
+    pub fn from_local(
+        local_ticks: i64,
+        field: &'static str,
+        zone: &Result<crate::localtime::Zone, String>,
+    ) -> TimeField {
+        let Some(wall) = crate::localtime::wall_clock(local_ticks) else {
+            return TimeField {
+                status: TimeStatus::Invalid,
+                value: None,
+                filetime: None,
+                raw: Some(local_ticks.to_string()),
+                reason: Some("local time out of supported range".into()),
+                field,
+                local: None,
+            };
+        };
+        let unconverted = |why: String| TimeField {
+            status: TimeStatus::Local,
+            value: None,
+            filetime: None,
+            raw: Some(wall.clone()),
+            reason: Some(format!("local time, not converted to UTC: {why}")),
+            field,
+            local: Some(crate::localtime::LocalTime {
+                wall_clock: wall.clone(),
+                utc_offset: None,
+                daylight_saving: None,
+                zone: None,
+                note: None,
+            }),
+        };
+        let z = match zone {
+            Ok(z) => z,
+            Err(why) => return unconverted(why.clone()),
+        };
+        let c = match z.to_utc(local_ticks) {
+            Ok(c) => c,
+            Err(why) => return unconverted(why),
+        };
+        let mut f = TimeField::from_ticks(c.utc_ticks, field);
+        if f.status != TimeStatus::Valid {
+            return unconverted("the converted time is out of supported range".into());
+        }
+        f.raw = Some(wall.clone());
+        f.local = Some(crate::localtime::LocalTime {
+            wall_clock: wall,
+            utc_offset: Some(crate::localtime::offset_text(c.offset_minutes)),
+            daylight_saving: Some(c.daylight),
+            zone: Some(z.name.clone()),
+            note: c.note,
+        });
         f
     }
 
@@ -138,6 +205,7 @@ impl TimeField {
             raw: None,
             reason: Some(reason.to_string()),
             field,
+            local: None,
         }
     }
 
@@ -151,6 +219,7 @@ impl TimeField {
                     raw: None,
                     reason: None,
                     field,
+                    local: None,
                 }
             }
             Some("") => {
@@ -161,6 +230,7 @@ impl TimeField {
                     raw: Some(String::new()),
                     reason: Some("empty value".into()),
                     field,
+                    local: None,
                 }
             }
             Some(r) => r,
@@ -183,6 +253,7 @@ impl TimeField {
                 raw: Some(raw.to_string()),
                 reason: Some(reason),
                 field,
+                local: None,
             },
         }
     }
