@@ -2,6 +2,7 @@
   "tag": "v0.1.0",
   "title": "WLP 0.1.0",
   "commit": "8ee4d979c8a9d1b9266335712a3fc16b177f492f9b9e023e8be60a3a691bdb79",
+  "built_from": "PR 11 merge ref f1ba56de3cea50f6e5add8d589b96b298eca0000e4442b2a17330fdfbf62d903, same tree as commit",
   "artifact_run_id": 48477691125,
   "artifact_id": 16371588484,
   "zip": "wlp-0.1.0-windows-x64.zip",
