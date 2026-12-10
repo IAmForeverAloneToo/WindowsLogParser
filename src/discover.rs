@@ -162,6 +162,18 @@ pub fn source_id(rel: &str, content: &str) -> String {
     format!("wlp-src-{}", &hex(&h.finalize())[..16])
 }
 
+/// Suffix a collector gives a copy that failed part-way, so that it is not
+/// mistaken for the whole file. Signature checks would otherwise accept a
+/// truncated EVTX, hive or `$MFT` as healthy.
+pub const PARTIAL_COPY_SUFFIX: &str = ".PARTIAL-DO-NOT-USE";
+
+/// The file name ends with [`PARTIAL_COPY_SUFFIX`] (any letter case).
+pub fn has_partial_copy_marker(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    name.len() > PARTIAL_COPY_SUFFIX.len()
+        && name.to_ascii_uppercase().ends_with(PARTIAL_COPY_SUFFIX)
+}
+
 pub const EVTX_MAGIC: &[u8; 8] = b"ElfFile\0";
 
 /// First 8 bytes equal the EVTX file signature.
@@ -196,6 +208,21 @@ mod tests {
         assert_ne!(a, source_id("y/Security.evtx", "abc"));
         assert_ne!(a, source_id("x/Security.evtx", "abd"));
         assert!(a.starts_with("wlp-src-") && a.len() == 24);
+    }
+
+    #[test]
+    fn partial_copy_marker() {
+        assert!(has_partial_copy_marker(
+            "03_EventLogs/Security.evtx.PARTIAL-DO-NOT-USE"
+        ));
+        assert!(has_partial_copy_marker(
+            "01_FileSystem/$MFT.partial-do-not-use"
+        ));
+        assert!(!has_partial_copy_marker(".PARTIAL-DO-NOT-USE"));
+        assert!(!has_partial_copy_marker(
+            "a.PARTIAL-DO-NOT-USE/Security.evtx"
+        ));
+        assert!(!has_partial_copy_marker("Security.evtx.PARTIAL"));
     }
 
     #[test]

@@ -580,3 +580,86 @@ fn outputs_identical_across_workers_and_working_directory() {
     // 3 journals of 3,000 records, and the synthetic $MFT's own 2,970 events
     assert_eq!(manifest(&outs[0])["totals"]["events"], 9000 + 2970);
 }
+
+/// A collector layout that writes the `$J` stream under the bare name
+/// `$UsnJrnl` and the `$Max` stream as `$UsnJrnl_$Max`, one directory per
+/// volume, and renames a copy that failed part-way to
+/// `<name>.PARTIAL-DO-NOT-USE`.
+#[test]
+fn bare_usnjrnl_name_pairs_per_volume_and_partial_copies_are_excluded() {
+    let root = tmp("usn-collector-layout");
+    let input = root.join("in");
+    let mft = synth_mft();
+    let mut j = Journal::with_zeros(PAGE);
+    j.push(v2(nref(901, 1), nref(5, 5), T0, 0x100, "top.txt"));
+    j.push(v2(nref(902, 1), nref(5, 5), T0 + 10, 0x200, "top.txt"));
+
+    let sys = input.join("01_FileSystem");
+    let other = input.join("11_OtherVolumes/D");
+    for d in [&sys, &other] {
+        fs::create_dir_all(d).unwrap();
+        fs::write(d.join("$MFT"), &mft).unwrap();
+        fs::write(d.join("$UsnJrnl"), &j.b).unwrap();
+        fs::write(d.join("$UsnJrnl_$Max"), [0u8; 32]).unwrap();
+    }
+    // Copies that failed part-way: each still carries its format's signature,
+    // so only the name keeps them from being decoded as whole artifacts.
+    fs::write(sys.join("$MFT.PARTIAL-DO-NOT-USE"), &mft[..4096]).unwrap();
+    let ev = input.join("03_EventLogs");
+    fs::create_dir_all(&ev).unwrap();
+    let mut evtx = b"ElfFile\0".to_vec();
+    evtx.resize(4096, 0);
+    fs::write(ev.join("Security.evtx.PARTIAL-DO-NOT-USE"), &evtx).unwrap();
+    let reg = input.join("02_Registry");
+    fs::create_dir_all(&reg).unwrap();
+    let h = common::hive::hive(&common::hive::key("ROOT", T0), (1, 1), "SOFTWARE");
+    fs::write(reg.join("SOFTWARE.PARTIAL-DO-NOT-USE"), &h).unwrap();
+
+    let before = snapshot(&input);
+    let out = root.join("out");
+    let o = run(&input, &out, &[]);
+    assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(snapshot(&input), before, "input changed");
+    let m = manifest(&out);
+
+    for (vol, mft_rel) in [
+        ("01_FileSystem", "01_FileSystem/$MFT"),
+        ("11_OtherVolumes/D", "11_OtherVolumes/D/$MFT"),
+    ] {
+        let rel = format!("{vol}/$UsnJrnl");
+        let f = file_entry(&m, &rel);
+        assert_eq!(f["artifact"], "usn", "{rel}");
+        assert_eq!(f["disposition"], "parsed_with_events", "{rel}");
+        assert_eq!(f["events"], 2, "{rel}");
+        assert_eq!(f["usn"]["mft"]["status"], "paired", "{rel}");
+        assert_eq!(f["usn"]["mft"]["relative_path"], mft_rel, "{rel}");
+        let evs = events_of(&out, &rel);
+        assert_eq!(evs.len(), 2);
+        assert!(evs
+            .iter()
+            .all(|e| e["usn"]["path"]["full_path"] == "\\top.txt"));
+        assert_eq!(file_entry(&m, mft_rel)["disposition"], "parsed_with_events");
+
+        let max = file_entry(&m, &format!("{vol}/$UsnJrnl_$Max"));
+        assert_eq!(max["disposition"], "unsupported");
+        assert!(max["reason"].as_str().unwrap().contains("$Max"));
+    }
+
+    for rel in [
+        "01_FileSystem/$MFT.PARTIAL-DO-NOT-USE",
+        "03_EventLogs/Security.evtx.PARTIAL-DO-NOT-USE",
+        "02_Registry/SOFTWARE.PARTIAL-DO-NOT-USE",
+    ] {
+        let f = file_entry(&m, rel);
+        assert_eq!(f["disposition"], "excluded", "{rel}");
+        assert_eq!(f["events"], 0, "{rel}");
+        assert_eq!(f["warnings"], 1, "{rel}");
+        assert!(f["sha256"].is_string(), "{rel}");
+        assert!(events_of(&out, rel).is_empty(), "{rel}");
+        let w = errors_of(&out, rel);
+        assert_eq!(w.len(), 1, "{rel}");
+        assert_eq!(w[0]["code"], "input.partial_copy_excluded");
+        assert_eq!(w[0]["severity"], "warning");
+        assert_eq!(w[0]["source"]["source_id"], f["source_id"]);
+    }
+}

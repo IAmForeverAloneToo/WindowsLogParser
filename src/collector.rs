@@ -32,9 +32,6 @@ pub const NOTICES_MAX: usize = 5000;
 /// Characters of one notice kept (a stack trace can be long).
 const NOTICE_CHARS: usize = 4000;
 
-/// The suffix the collector gives a copy that failed part-way.
-const PARTIAL_SUFFIX: &str = ".PARTIAL-DO-NOT-USE";
-
 fn name_of(rel: &str) -> &str {
     rel.rsplit('/').next().unwrap_or(rel)
 }
@@ -53,11 +50,6 @@ pub fn root_of(rel: &str) -> String {
     rel.rsplit_once('/')
         .map(|(d, _)| d.to_string())
         .unwrap_or_default()
-}
-
-pub fn has_partial_suffix(rel: &str) -> bool {
-    let n = name_of(rel);
-    n.len() > PARTIAL_SUFFIX.len() && n.to_ascii_uppercase().ends_with(PARTIAL_SUFFIX)
 }
 
 fn strip_bom(b: &[u8]) -> (&[u8], bool) {
@@ -365,7 +357,9 @@ pub fn assemble<'a>(parts: Vec<Part>, rels: impl Iterator<Item = &'a str>) -> Ve
             Part::Log(l) => c.log = Some(l),
         }
     }
-    let rels: Vec<&str> = rels.filter(|r| has_partial_suffix(r)).collect();
+    let rels: Vec<&str> = rels
+        .filter(|r| crate::discover::has_partial_copy_marker(r))
+        .collect();
     for c in by_root.values_mut() {
         c.partial_copies = rels
             .iter()
@@ -541,7 +535,8 @@ pub fn report_section(cs: &[Collection]) -> String {
         if !c.partial_copies.is_empty() {
             let _ = writeln!(
                 o,
-                "Copies the collector marked as failed part-way (`{PARTIAL_SUFFIX}`):\n"
+                "Copies the collector marked as failed part-way (`{}`):\n",
+                crate::discover::PARTIAL_COPY_SUFFIX
             );
             for p in &c.partial_copies {
                 let _ = writeln!(o, "- `{}`", md(p));

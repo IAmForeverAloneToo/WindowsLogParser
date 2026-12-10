@@ -125,7 +125,7 @@ host's time zone is never used.
 | `partial` | Decoded, events written, but some chunks or records could not be read (see errors). |
 | `failed` | Recognised as EVTX, `$MFT`, a USN journal or a registry file, but nothing could be decoded (for a registry transaction log: its base block is invalid). In a ZIP input also a member that is encrypted, uses a compression method other than Stored, Deflate or Deflate64, or cannot be decompressed. |
 | `unsupported` | Not an artifact type this version decodes, or an old-format (Windows XP to 8.0) or orphan registry transaction log. |
-| `excluded` | Symbolic link or special file; not read. In a ZIP input also a member whose name is not a safe relative path (`..`, absolute, drive letter) or repeats another member's path. |
+| `excluded` | Symbolic link or special file; not read. Also a file whose name ends `.PARTIAL-DO-NOT-USE`, the mark a collector gives a copy that failed part-way: it is hashed but not decoded, because its signature may be intact while its contents are cut short, and a warning `input.partial_copy_excluded` in `errors.jsonl` names it. In a ZIP input also a member whose name is not a safe relative path (`..`, absolute, drive letter) or repeats another member's path. |
 | `not_run` | Not processed because the run stopped early. |
 
 ### Event fields (EVTX)
@@ -138,9 +138,11 @@ such as a chunk checksum mismatch.
 
 ### USN journal input
 
-A file is read as a USN journal when its name is `$J`, or `$UsnJrnl` or `UsnJrnl` followed by
-`:`, `_`, `.` or `-` and `$J` or `J` (also with `%3A` and `%24` as collection tools write them;
-case is ignored). The leading sparse zeros are skipped and counted. V2 and V3 records become
+A file is read as a USN journal when its name is `$J`, a bare `$UsnJrnl` (how some collectors
+name a raw copy of the `$J` stream), or `$UsnJrnl` or `UsnJrnl` followed by `:`, `_`, `.` or `-`
+and `$J` or `J` (also with `%3A` and `%24` as collection tools write them; case is ignored). The
+`$Max` stream under the same spellings (`$UsnJrnl_$Max`, `$UsnJrnl:$Max`, `$Max`) holds the
+journal's ID and size limits and no records, so it is reported as `unsupported` by name. The leading sparse zeros are skipped and counted. V2 and V3 records become
 events; V4 range records become events with their extents and no time. Damage is reported with
 its offset (`usn.unreadable_bytes`, `usn.truncated_record`) and the records around it are still
 decoded.
