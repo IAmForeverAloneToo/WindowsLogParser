@@ -9,7 +9,8 @@ checks, row by row:
     date/time computed here with Python's datetime from the event's FILETIME
     (whole seconds, rounded toward the past), timezone "UTC"; the
     "00/00/0000", "--:--:--", "-" placeholders and a "no valid time" note
-    exactly when the time is not valid; MACB as the artifact's mapping
+    exactly when the time is not valid; a time still in local time (no zone to
+    convert it) in neither export, counted as local_time_not_converted; MACB as the artifact's mapping
     defines it (docs/exports.md, docs/shell-artifacts.md); filename = relative path; inode; version 2;
     extra starting with source_id, then relative_path, evidence_instance,
     artifact and every locator key=value, time_utc at full precision
@@ -84,6 +85,20 @@ def expected_macb(o):
         return ".A.." if b["run_slot"] == 0 else "...."
     if a == "recycle_bin":
         return "M..."  # Plaso: "Content Deletion Time"
+    # The text logs and Defender history, by the description Plaso's parsers
+    # give each time and Plaso's output mediator (GetMACBRepresentation):
+    # "Last Time Executed" and "Start Time" are .A.., "Added Time" ...B,
+    # "Content Modification Time" M..., anything else no letter.
+    if a == "pca":
+        return ".A.."  # Last Time Executed
+    if a == "setupapi":
+        return "...B" if o["setupapi"]["kind"] == "section_start" else "...."  # Added / End / boot session
+    if a == "firewall_log":
+        return "M..."  # Content Modification Time
+    if a == "powershell_transcript":
+        return "...." if o["powershell_transcript"]["kind"] == "transcript_end" else ".A.."  # End / Start Time
+    if a == "defender_detection":
+        return "...."  # Recorded, Initial Detection, Last Threat Status Change, Remediation Time
     if a in ("lnk", "jump_list"):
         b = o[a]
         if b["kind"] in ("tracker_created", "destlist_tracker_created"):
@@ -168,6 +183,11 @@ def check(out, require):
                 t = o["time"]
                 valid = t["status"] == "valid" and t.get("filetime") is not None
                 secs = floor_seconds(t["filetime"]) if valid else None
+                if t["status"] == "local":
+                    # a local time with no zone to convert it is in neither export
+                    skipped[sid] += 1
+                    skip_reasons["local_time_not_converted"] += 1
+                    continue
                 if not is_l2t and (secs is None or secs <= 0):
                     skipped[sid] += 1
                     skip_reasons["no_valid_time" if secs is None else

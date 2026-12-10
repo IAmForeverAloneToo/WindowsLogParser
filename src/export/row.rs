@@ -20,6 +20,10 @@ pub const DESC_NOT_A_TIME: &str = "Not a time";
 pub const DESC_LAST_RUN: &str = "Last Time Executed";
 pub const DESC_PREVIOUS_RUN: &str = "Previous Last Time Executed";
 pub const DESC_DELETED: &str = "Content Deletion Time";
+pub const DESC_ADDED: &str = "Added Time";
+pub const DESC_START: &str = "Start Time";
+pub const DESC_END: &str = "End Time";
+pub const DESC_RECORDED: &str = "Recorded Time";
 
 /// The event's time as recorded in `timeline.jsonl`.
 #[derive(Debug, Clone)]
@@ -213,9 +217,12 @@ fn time_from(v: &Value) -> RowTime {
 /// file-system descriptions only (`GetMACBRepresentationFromDescriptions`).
 fn macb_from_descriptions(d: &[String]) -> [bool; 4] {
     if let [one] = d {
+        // Plaso's output mediator (GetMACBRepresentation) for one
+        // description: these count as an access, a modification or a birth.
         match one.as_str() {
-            DESC_LAST_RUN => return [false, true, false, false],
+            DESC_LAST_RUN | DESC_START => return [false, true, false, false],
             DESC_DELETED => return [true, false, false, false],
+            DESC_ADDED => return [false, false, false, true],
             _ => {}
         }
     }
@@ -283,6 +290,11 @@ pub fn from_event(v: &Value) -> Result<Row, String> {
         "lnk" => lnk(&v["lnk"], &mut row),
         "jump_list" => jump_list(v, &mut row),
         "recycle_bin" => recycle_bin(v, &mut row),
+        "pca" => pca(v, &mut row),
+        "setupapi" => setupapi(v, &mut row),
+        "firewall_log" => firewall_log(v, &mut row),
+        "powershell_transcript" => powershell_transcript(v, &mut row),
+        "defender_detection" => defender_detection(v, &mut row),
         _ => generic(v, &mut row),
     }
     if !row.time.is_valid() {
@@ -715,6 +727,211 @@ fn recycle_bin(v: &Value, row: &mut Row) {
     row.label = format!("{path} (deleted)");
     if let Some(o) = r.as_object() {
         flatten("", o, &[], &mut row.extra);
+    }
+}
+
+fn text_of(v: &Value) -> Option<String> {
+    match v {
+        Value::Null => None,
+        Value::String(t) if t.is_empty() => None,
+        other => Some(scalar_text(other)),
+    }
+}
+
+/// PCA: Plaso data type `windows:pca_log:entry` ("Last Time Executed").
+fn pca(v: &Value, row: &mut Row) {
+    let p = &v["pca"];
+    row.source_short = "LOG";
+    row.source_long = "Program Compatibility Assistant (PCA) Log".into();
+    row.descriptions = vec![DESC_LAST_RUN.into()];
+    let path = p["path"].as_str().unwrap_or("");
+    row.short = format!("{path} was run");
+    let mut desc = format!("[{path}] was executed - ");
+    for (label, key) in [
+        ("Description", "description"),
+        ("Version", "version"),
+        ("Vendor", "vendor"),
+        ("Exit code", "exit_code"),
+    ] {
+        if let Some(t) = text_of(&p[key]) {
+            desc.push_str(&format!(" {label}: {t}"));
+        }
+    }
+    row.desc = desc.trim_end().to_string();
+    row.label = format!("PCA {path}");
+    if let Some(o) = p.as_object() {
+        flatten("", o, &[], &mut row.extra);
+    }
+}
+
+/// SetupAPI: Plaso data type `windows:setupapi:log:line` (the section start
+/// "Added Time", its end "End Time"). Boot session lines are not in Plaso.
+fn setupapi(v: &Value, row: &mut Row) {
+    let p = &v["setupapi"];
+    row.source_short = "LOG";
+    row.source_long = "Setup API Log".into();
+    let title = p["title"].as_str().unwrap_or("");
+    let status = text_of(&p["exit_status"]);
+    match p["kind"].as_str() {
+        Some("boot_session") => {
+            row.descriptions = vec!["Boot Session Time".into()];
+            row.short = "Boot session".into();
+            row.desc = "Boot session".into();
+            row.label = "SetupAPI boot session".into();
+        }
+        k => {
+            row.descriptions = vec![if k == Some("section_end") {
+                DESC_END.into()
+            } else {
+                DESC_ADDED.into()
+            }];
+            // Plaso: message "{entry_type} - {exit_status}", short message
+            // "{exit_status} - {entry_type}".
+            row.desc = [Some(title.to_string()), status.clone()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" - ");
+            row.short = [status, Some(title.to_string())]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" - ");
+            row.label = format!("SetupAPI {title}");
+        }
+    }
+    if let Some(o) = p.as_object() {
+        flatten("", o, &["log_header"], &mut row.extra);
+    }
+}
+
+/// Windows Firewall log: Plaso data type `windows:firewall_log:entry`
+/// ("Content Modification Time"), with Plaso's short message.
+fn firewall_log(v: &Value, row: &mut Row) {
+    let p = &v["firewall_log"];
+    let r = &p["record"];
+    row.source_short = "LOG";
+    row.source_long = "Windows Firewall Log".into();
+    row.descriptions = vec![DESC_MODIFICATION.into()];
+    let f = |k: &str| text_of(&r[k]);
+    let mut parts: Vec<String> = Vec::new();
+    parts.extend(f("action"));
+    parts.extend(f("protocol").map(|x| format!("[{x}]")));
+    parts.extend(f("src_ip"));
+    parts.extend(f("src_port").map(|x| format!(": {x}")));
+    parts.push(">".into());
+    parts.extend(f("dst_ip"));
+    parts.extend(f("dst_port").map(|x| format!(": {x}")));
+    row.short = parts.join(" ");
+    let mut desc = row.short.clone();
+    for (label, key) in [
+        ("Size (bytes)", "size"),
+        ("TCP flags", "tcpflags"),
+        ("TCP sequence number", "tcpsyn"),
+        ("TCP ACK number", "tcpack"),
+        ("TCP window size (bytes)", "tcpwin"),
+        ("ICMP type", "icmptype"),
+        ("ICMP code", "icmpcode"),
+        ("Additional information", "info"),
+        ("Direction", "path"),
+        ("Process ID", "pid"),
+    ] {
+        if let Some(t) = f(key) {
+            desc.push_str(&format!(" {label}: {t}"));
+        }
+    }
+    row.desc = desc;
+    row.size = f("size").and_then(|x| x.parse().ok());
+    row.label = format!("Firewall {}", row.short);
+    if let Some(o) = p.as_object() {
+        flatten("", o, &[], &mut row.extra);
+    }
+}
+
+/// PowerShell transcripts: Plaso data type `powershell:transcript_log:entry`
+/// ("Start Time" for the transcript and for each command block). The end of
+/// a transcript is "End Time" (Plaso does not read it).
+fn powershell_transcript(v: &Value, row: &mut Row) {
+    let p = &v["powershell_transcript"];
+    row.source_short = "LOG";
+    row.source_long = "PowerShell Transcript Event".into();
+    let kind = p["kind"].as_str().unwrap_or("");
+    row.descriptions = vec![if kind == "transcript_end" {
+        DESC_END.into()
+    } else {
+        DESC_START.into()
+    }];
+    row.user = text_of(&p["runas_user"]);
+    let prompts: Vec<String> = p["output"]["prompt_lines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(scalar_text)
+        .collect();
+    row.short = match kind {
+        "transcript_end" => "PowerShell transcript end".to_string(),
+        _ => format!("{} {}", kind.replace('_', " "), prompts.join("; "))
+            .trim_end()
+            .to_string(),
+    };
+    row.desc = format!(
+        "{} session {}{}",
+        kind.replace('_', " "),
+        scalar_text(&p["session"]),
+        if prompts.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", prompts.join("; "))
+        }
+    );
+    row.label = format!("PowerShell transcript {kind}");
+    if let Some(o) = p.as_object() {
+        flatten("", o, &[], &mut row.extra);
+    }
+}
+
+/// Defender DetectionHistory: Plaso data type `av:defender:detection_history`
+/// (the tracking start time is Plaso's "Recorded Time").
+fn defender_detection(v: &Value, row: &mut Row) {
+    let p = &v["defender_detection"];
+    row.source_short = "LOG";
+    row.source_long = "Windows Defender Detection History Log".into();
+    row.descriptions = vec![match p["kind"].as_str() {
+        Some("tracking_start") => DESC_RECORDED.into(),
+        Some("initial_detection") => "Initial Detection Time".into(),
+        Some("last_status_change") => "Last Threat Status Change Time".into(),
+        Some("remediation") => "Remediation Time".into(),
+        _ => row.time.field.clone(),
+    }];
+    let threat = p["threat_name"].as_str().unwrap_or("");
+    let res = p["resource"]
+        .as_u64()
+        .and_then(|i| p["resources"].get(i as usize))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let location = res["location"].as_str().unwrap_or("");
+    row.user = text_of(&res["user"]);
+    row.short = format!("{threat} {location}").trim().to_string();
+    let mut desc = format!(
+        "{threat} [{}] {location}",
+        res["type"].as_str().unwrap_or("")
+    );
+    if let Some(h) = text_of(&res["tracking"]["ThreatTrackingSha256"]) {
+        desc.push_str(&format!(" Hash: {h}"));
+    }
+    if let Some(u) = &row.user {
+        desc.push_str(&format!(" User: {u}"));
+    }
+    if let Some(pr) = text_of(&res["process"]) {
+        desc.push_str(&format!(" Process: {pr}"));
+    }
+    row.desc = desc;
+    row.label = format!("Defender {threat}");
+    if let Some(o) = p.as_object() {
+        flatten("", o, &["resources", "threat_values"], &mut row.extra);
+    }
+    if let Some(o) = res.as_object() {
+        flatten("resource", o, &[], &mut row.extra);
     }
 }
 

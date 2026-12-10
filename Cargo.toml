@@ -37,6 +37,13 @@ sha2 = "0.10"
 # are built: no encryption, no C libraries, nothing for writing.
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64"] }
 
+# Test-only second references for the text logs and Defender DetectionHistory
+# (tests/logs_samples.rs); WLP's own readers are in src/artifacts. Exact
+# versions; the library names are `winlogs` and `defender`.
+[dev-dependencies]
+winlogs = { package = "sootmark-winlogs", version = "=0.4.1" }
+defender = { package = "sootmark-defender", version = "=0.2.0" }
+
 [profile.release]
 opt-level = 3
 lto = "thin"

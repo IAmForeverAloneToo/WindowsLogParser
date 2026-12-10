@@ -7,7 +7,7 @@
 Every `wlp timeline` run writes six filtered views of the timeline it has just written:
 `pivots/execution.jsonl`, `pivots/logon.jsonl`, `pivots/persistence.jsonl`, `pivots/lateral_movement.jsonl`, `pivots/powershell.jsonl`, `pivots/network.jsonl`.
 Each row points at one timeline line that a pivot rule matched. Rule set version
-**2026-12-10.1** (55 rules, schema `wlp.pivot-rules/1`).
+**2026-12-10.2** (58 rules, schema `wlp.pivot-rules/1`).
 
 A pivot row is a lead for an analyst to read, not a detection: most rules select a kind of
 event (a network logon, a service install), and almost all such events are routine. The rules
@@ -66,7 +66,7 @@ timeline, and compares rows, counts and output hashes with the run's files and m
 The rules are data (`src/pivots/rules.json`, compiled into the binary); the semantics are:
 
 - **Artifact.** A rule applies to one artifact: `evtx`, `mft`, `usn`, `registry_hive`, `prefetch`,
-  `lnk`, `jump_list` or `recycle_bin`.
+  `lnk`, `jump_list`, `recycle_bin`, `pca`, `powershell_transcript` or `firewall_log`.
 - **EVTX candidates.** An EVTX event is a candidate for a rule when its provider name is one
   of the rule's providers and its log (channel) is one of the rule's logs, both compared
   ignoring ASCII case. An event with no provider or no channel is never a candidate. The rule's
@@ -86,7 +86,8 @@ The rules are data (`src/pivots/rules.json`, compiled into the binary); the sema
   its path), and `#N` selects the N-th payload entry (1-based) whatever its name, for logs
   whose values are unnamed. A selector starting with `/` is a JSON pointer into the timeline
   event; non-EVTX rules use pointers (`/event/path` for `$MFT`, `/usn/path/full_path` for USN,
-  `/registry/key_path` for hives, `/prefetch/...`, `/lnk/...` for the other artifacts' bodies, and
+  `/registry/key_path` for hives, `/prefetch/...`, `/lnk/...`, `/pca/...`,
+  `/powershell_transcript/...` and `/firewall_log/...` for the other artifacts' bodies, and
   `/source/relative_path` for the file's path in the input, which uses `/`). A field with several
   values holds when any value does.
 - **Paths.** `$MFT` and USN paths are volume-rooted (`\Windows\Prefetch\X.pf`). Registry key
@@ -102,7 +103,7 @@ reference is cited.
 
 ### Execution (`pivots/execution.jsonl`)
 
-Programs that ran: process creation events, scheduled task actions and Prefetch files.
+Programs that ran: process creation events, scheduled task actions, Prefetch files and Program Compatibility Assistant launches.
 
 | Rule | Matches | Fields shown | Sources | Evidence |
 |---|---|---|---|---|
@@ -112,6 +113,7 @@ Programs that ran: process creation events, scheduled task actions and Prefetch 
 | `execution.prefetch_file_mft`<br>Prefetch file ($MFT timestamps) | `$MFT` record; `/event/path` starts with `\Windows\Prefetch\`; `/event/path` ends with `.pf` | `/event/path`, `/event/attribute`, `/event/macb`, `/event/in_use` | [jpcert-wmic](#ref-jpcert-wmic), [jpcert-wmiexec](#ref-jpcert-wmiexec) | 2 cases, 4 look-alikes<br>omerbenamram `$MFT` sample: every `\Windows\Prefetch\*.pf` record, no other |
 | `execution.prefetch_file_usn`<br>Prefetch file change (USN journal) | USN record; `/usn/path/full_path` starts with `\Windows\Prefetch\`; `/usn/path/full_path` ends with `.pf` | `/usn/path/full_path`, `/usn/reasons` | [jpcert-wmic](#ref-jpcert-wmic), [jpcert-wmiexec](#ref-jpcert-wmiexec) | 1 case, 2 look-alikes<br>no labelled public sample |
 | `execution.prefetch_run`<br>Run time recorded in a Prefetch file | Prefetch event; `/prefetch/kind` equals `run` | `/prefetch/executable`, `/prefetch/run_slot`, `/prefetch/run_count`, `/prefetch/prefetch_hash` | [libyal-scca](#ref-libyal-scca), [jpcert-wmic](#ref-jpcert-wmic), [jpcert-wmiexec](#ref-jpcert-wmiexec) | 2 cases, 1 look-alike<br>Plaso and Eric Zimmerman Prefetch samples (Windows XP to 10, MAM compressed included): every one of their 124 run times, no other |
+| `execution.pca_app_launch`<br>Program launch recorded by the Program Compatibility Assistant (PcaAppLaunchDic.txt) | PCA event; `/pca/kind` equals `app_launch` | `/pca/path`, `/pca/time_text` | [fortuna-pca](#ref-fortuna-pca), [velociraptor-pca](#ref-velociraptor-pca) | 1 case, 2 look-alikes<br>Plaso and DFIR Artifact Museum PcaAppLaunchDic.txt samples: every one of their 59 entries, no other |
 
 Notes:
 
@@ -120,6 +122,7 @@ Notes:
 - `execution.prefetch_file_mft`: A Prefetch file's times show when a program ran (creation near the first run, modification near the last). Where the Prefetch files themselves were collected, execution.prefetch_run lists every run time they hold.
 - `execution.prefetch_file_usn`: Only records whose path was resolved from a collected $MFT.
 - `execution.prefetch_run`: One row per recorded run time: run_slot 0 is the last run, 1 to 7 the earlier ones (Windows 8 and later keep eight). run_count is the file's total, which can exceed the times it still records.
+- `execution.pca_app_launch`: Windows 11 22H2 and later. Only programs launched through Explorer are recorded, so a program missing here may still have run. PcaGeneralDb0/1.txt lines (compatibility errors and application exits) stay in the timeline and are not rows here: no public source gives their columns' meaning.
 
 ### Logon and authentication (`pivots/logon.jsonl`)
 
@@ -213,7 +216,7 @@ Notes:
 
 ### PowerShell (`pivots/powershell.jsonl`)
 
-PowerShell script block and module logging, the Windows PowerShell log, and PowerShell process creation.
+PowerShell script block and module logging, the Windows PowerShell log, PowerShell process creation and PowerShell transcripts.
 
 | Rule | Matches | Fields shown | Sources | Evidence |
 |---|---|---|---|---|
@@ -222,6 +225,7 @@ PowerShell script block and module logging, the Windows PowerShell log, and Powe
 | `powershell.classic_log`<br>Windows PowerShell log (engine, provider and pipeline events) | provider `PowerShell`; log `Windows PowerShell`; any event ID | `#1`, `#2`, `#3` | [ms-ps-eventlogs-51](#ref-ms-ps-eventlogs-51), [mandiant-ps-logging](#ref-mandiant-ps-logging) | 2 cases, 2 look-alikes<br>EVTX-ATTACK-SAMPLES: exec_emotet_ps_800_new-object.evtx (1) |
 | `powershell.process_created_security`<br>PowerShell process created (Security 4688) | provider `Microsoft-Windows-Security-Auditing`; log `Security`; event ID 4688; `NewProcessName` path ends with `\powershell.exe` or `\pwsh.exe` or `\powershell_ise.exe` | `NewProcessName`, `CommandLine`, `ParentProcessName`, `SubjectUserName`, `SubjectDomainName` | [ms-4688](#ref-ms-4688), [attack-t1059-001](#ref-attack-t1059-001) | 2 cases, 4 look-alikes<br>no labelled public sample |
 | `powershell.process_created_sysmon`<br>PowerShell process created (Sysmon 1) | provider `Microsoft-Windows-Sysmon`; log `Microsoft-Windows-Sysmon/Operational`; event ID 1; `Image` path ends with `\powershell.exe` or `\pwsh.exe` or `\powershell_ise.exe` | `Image`, `CommandLine`, `ParentImage`, `ParentCommandLine`, `User`, `OriginalFileName` | [ms-sysmon](#ref-ms-sysmon), [attack-t1059-001](#ref-attack-t1059-001) | 1 case, 2 look-alikes<br>EVTX-ATTACK-SAMPLES: babyshark_mimikatz_powershell.evtx (1) |
+| `powershell.transcript_command`<br>PowerShell transcript: session start or command start, with the prompt lines typed | PowerShell transcript event; `/powershell_transcript/kind` equals `transcript_start` or `command_start` | `/powershell_transcript/kind`, `/powershell_transcript/runas_user`, `/powershell_transcript/host_application`, `/powershell_transcript/process_id`, `/powershell_transcript/output/prompt_lines` | [ms-start-transcript](#ref-ms-start-transcript), [ps-source-transcript](#ref-ps-source-transcript) | 2 cases, 2 look-alikes<br>Plaso transcript samples (English and German): their 2 session starts and 2 command starts, no other |
 
 Notes:
 
@@ -230,23 +234,26 @@ Notes:
 - `powershell.classic_log`: Every event of the log: its values are unnamed, so they are shown by position. This log also records PowerShell 2.0 sessions, which bypass script block logging.
 - `powershell.process_created_security`: A renamed copy of PowerShell does not match.
 - `powershell.process_created_sysmon`: Matches by image path; a renamed copy of PowerShell does not match.
+- `powershell.transcript_command`: Command start times are written only with an invocation header (-IncludeInvocationHeader); without one the whole session is a single transcript_start row. prompt_lines are the block's lines that begin with a PS prompt, at most 200 per block. Transcript times are local and are converted with the collection's own time zone.
 
 ### Network (`pivots/network.jsonl`)
 
-Network connections and DNS queries recorded by the Windows Filtering Platform and Sysmon, and BITS transfers.
+Network connections and DNS queries recorded by the Windows Filtering Platform, Sysmon and the Windows Firewall log, and BITS transfers.
 
 | Rule | Matches | Fields shown | Sources | Evidence |
 |---|---|---|---|---|
-| `network.wfp_connection_permitted`<br>Connection permitted by the Windows Filtering Platform (Security 5156) | provider `Microsoft-Windows-Security-Auditing`; log `Security`; event ID 5156 | `Application`, `Direction`, `SourceAddress`, `SourcePort`, `DestAddress`, `DestPort`, `Protocol` | [ms-5156](#ref-ms-5156), [jpcert-winrm](#ref-jpcert-winrm) | 1 case, 1 look-alike<br>EVTX-ATTACK-SAMPLES: DE_RDP_Tunnel_5156.evtx (63) |
+| `network.wfp_connection_permitted`<br>Connection permitted by the Windows Filtering Platform (Security 5156) | provider `Microsoft-Windows-Security-Auditing`; log `Security`; event ID 5156 | `Application`, `Direction`, `SourceAddress`, `SourcePort`, `DestAddress`, `DestPort`, `Protocol` | [ms-5156](#ref-ms-5156), [jpcert-winrm](#ref-jpcert-winrm) | 2 cases, 1 look-alike<br>EVTX-ATTACK-SAMPLES: DE_RDP_Tunnel_5156.evtx (63) |
 | `network.wfp_connection_blocked`<br>Connection blocked by the Windows Filtering Platform (Security 5157) | provider `Microsoft-Windows-Security-Auditing`; log `Security`; event ID 5157 | `Application`, `Direction`, `SourceAddress`, `SourcePort`, `DestAddress`, `DestPort`, `Protocol` | [ms-5157](#ref-ms-5157) | 1 case, 2 look-alikes<br>no labelled public sample |
 | `network.sysmon_connection`<br>Network connection (Sysmon 3) | provider `Microsoft-Windows-Sysmon`; log `Microsoft-Windows-Sysmon/Operational`; event ID 3 | `Image`, `User`, `Protocol`, `Initiated`, `SourceIp`, `SourcePort`, `DestinationIp`, `DestinationHostname`, `DestinationPort` | [ms-sysmon](#ref-ms-sysmon) | 1 case, 1 look-alike<br>EVTX-ATTACK-SAMPLES: DE_sysmon-3-rdp-tun.evtx (42) |
 | `network.sysmon_dns_query`<br>DNS query (Sysmon 22) | provider `Microsoft-Windows-Sysmon`; log `Microsoft-Windows-Sysmon/Operational`; event ID 22 | `Image`, `QueryName`, `QueryStatus`, `QueryResults` | [ms-sysmon](#ref-ms-sysmon) | 1 case, 1 look-alike<br>EVTX-ATTACK-SAMPLES: Sysmon_UACME_64.evtx (1) |
 | `network.bits_transfer`<br>BITS transfer started or stopped (Bits-Client 59, 60) | provider `Microsoft-Windows-Bits-Client`; log `Microsoft-Windows-Bits-Client/Operational`; event ID 59, 60 | `name`, `url`, `bytesTotal`, `bytesTransferred`, `hr` | [attack-t1197](#ref-attack-t1197) | 2 cases, 2 look-alikes<br>EVTX-ATTACK-SAMPLES: windows_bits_4_59_60_lolbas_desktopimgdownldr.evtx (2) |
+| `network.firewall_log_connection`<br>Windows Firewall log line (pfirewall.log) | Windows Firewall log line; `/firewall_log/kind` equals `connection` | `/firewall_log/record/action`, `/firewall_log/record/protocol`, `/firewall_log/record/src_ip`, `/firewall_log/record/src_port`, `/firewall_log/record/dst_ip`, `/firewall_log/record/dst_port`, `/firewall_log/record/path`, `/firewall_log/record/pid` | [ms-firewall-logging](#ref-ms-firewall-logging) | 2 cases, 1 look-alike<br>Plaso pfirewall.log sample: every one of its 15 lines, no other |
 
 Notes:
 
 - `network.wfp_connection_permitted`: Needs 'Audit Filtering Platform Connection'.
 - `network.wfp_connection_blocked`: Needs 'Audit Filtering Platform Connection'.
+- `network.firewall_log_connection`: Nothing is logged until dropped packets or successful connections are set to be logged, so an absent log says nothing about traffic. Every line is a row whatever its action. pid is filled only in logs whose #Fields line declares it. Times are local unless the header says UTC, and are converted with the collection's own time zone.
 
 ## Verification
 
@@ -254,7 +261,7 @@ Every check below runs on Linux and, in CI, natively on Windows x64 (except the 
 failure, which uses a Unix shell file-size limit).
 
 - **Synthetic cases** (`tests/fixtures/pivots/cases.jsonl`, generated by `make_cases.py`
-  beside it): 177 timeline events, each naming exactly the rules it must match (often none).
+  beside it): 187 timeline events, each naming exactly the rules it must match (often none).
   Every rule has at least one true match and at least one look-alike: the same event ID from
   another provider or log (several taken from real records in the pinned benign samples), a
   neighbouring event ID, a near-miss path or value. `tests/pivots.rs` evaluates every case
@@ -514,6 +521,26 @@ Cited by: `execution.prefetch_run`
 <a id="ref-splunk-wmi-5861"></a>**splunk-wmi-5861**: [Splunk Security Content: WMI permanent event subscription (Microsoft-Windows-WMI-Activity/Operational 5861)](https://research.splunk.com/endpoint/71bfdb13-f200-4c6c-b2c9-a2e07adf437d/)  
 Used for: A public detection that keys on WMI-Activity/Operational EventCode 5861 for permanent event subscriptions.  
 Cited by: `persistence.wmi_subscription_wmi_activity`
+
+<a id="ref-fortuna-pca"></a>**fortuna-pca**: [Andrea Fortuna (2026): Windows 11 PCA artifact](https://andreafortuna.org/2026/03/19/windows11-pca-artifact/)  
+Used for: PcaAppLaunchDic.txt in C:\Windows\appcompat\pca records programs launched through Explorer on Windows 11 22H2 and later: the full path and a UTC time, one per line. It is not a universal process execution log: programs started from cmd.exe, PowerShell, WMI, PsExec, scheduled tasks or services need not appear. The PcaGeneralDb files hold compatibility errors and application exits; the page gives no column layout for them.  
+Cited by: `execution.pca_app_launch`
+
+<a id="ref-velociraptor-pca"></a>**velociraptor-pca**: [Velociraptor artifact exchange: Windows.System.AppCompatPCA](https://docs.velociraptor.app/exchange/artifacts/pages/windows.system.appcompatpca)  
+Used for: A second public reader of PcaAppLaunchDic.txt: it splits each line on | into ExePath and LastExecuted. The page does not say more about what the time means.  
+Cited by: `execution.pca_app_launch`
+
+<a id="ref-ms-start-transcript"></a>**ms-start-transcript**: [Microsoft Learn: Start-Transcript (Windows PowerShell 5.1)](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.host/start-transcript?view=powershell-5.1)  
+Used for: A transcript records all commands the user types and all output on the console. The default file is PowerShell_transcript.<computername>.<random>.<timestamp>.txt in $HOME\Documents. -IncludeInvocationHeader logs the time stamp when commands are run.  
+Cited by: `powershell.transcript_command`
+
+<a id="ref-ps-source-transcript"></a>**ps-source-transcript**: [PowerShell source: MshHostUserInterface.cs (transcript prologue, epilogue and command header)](https://github.com/PowerShell/PowerShell/blob/master/src/System.Management.Automation/engine/hostifaces/MshHostUserInterface.cs)  
+Used for: The transcript header (start time, user name, RunAs user, configuration name, machine, host application, process ID, version table) and the 'Command start time' line, all taken from DateTime.Now, so local time. The label texts are in resources/InternalHostUserInterfaceStrings.resx.  
+Cited by: `powershell.transcript_command`
+
+<a id="ref-ms-firewall-logging"></a>**ms-firewall-logging**: [Microsoft Learn: Configure Windows Firewall logging](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/configure-logging)  
+Used for: The default log is %windir%\system32\logfiles\firewall\pfirewall.log, and no logging occurs until Log dropped packets or Log successful connections is set to Yes. The page lists no fields and does not say whether times are local or UTC.  
+Cited by: `network.firewall_log_connection`
 
 ## Changing the rules
 

@@ -7,3 +7,4 @@ __pycache__/
 .samples-pivots/
 log2timeline-*.log.gz
 .samples-shell/
+.samples-logs/

@@ -51,6 +51,7 @@ pub fn time_from_filetime(ft: u64, field: &'static str) -> TimeField {
             raw: Some(ft.to_string()),
             reason: Some("FILETIME out of supported range".into()),
             field,
+            local: None,
         };
     }
     TimeField::from_ticks(ft as i64, field)

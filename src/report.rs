@@ -56,7 +56,12 @@ pub fn render(r: &ReportInput) -> String {
         let what = match what {
             "prefetch" => "Prefetch",
             "recycle_bin" => "Recycle Bin ($I, INFO2)",
-            _ => "LNK and jump list",
+            "lnk, jump_list" => "LNK and jump list",
+            "defender_detection" => "Defender DetectionHistory",
+            "pca, setupapi, firewall_log, powershell_transcript" => {
+                "PCA, SetupAPI, Windows Firewall log and PowerShell transcript"
+            }
+            other => other,
         };
         let _ = writeln!(o, "- {what} decoder: {decoder} (`{source}`)");
     }

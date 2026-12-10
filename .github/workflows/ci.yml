@@ -77,16 +77,18 @@ jobs:
           bash scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
           bash scripts/fetch-samples.sh .samples-pivots tests/fixtures/pivot-samples.lock
           bash scripts/fetch-samples.sh .samples-shell tests/fixtures/shell-samples.lock
+          bash scripts/fetch-samples.sh .samples-logs tests/fixtures/logs-samples.lock
 
       - name: Fetch pinned public USN journal samples and build their evidence tree (verified by SHA-256)
         run: |
           bash scripts/fetch-samples.sh .usn-samples/fetched tests/fixtures/usn-samples.lock
           FSNTFSINFO_OUT="$RUNNER_TEMP/fsntfsinfo-plaso.txt" bash scripts/prepare-usn-samples.sh .usn-samples/fetched .usn-samples/tree
 
-      - name: Sample tests (EVTX mixed tree, determinism, write failure; USN sample journals and damage; registry Windows-recovered hive, mixed tree, determinism; analyst pivots on attack and benign samples; Prefetch, LNK, jump lists, Recycle Bin)
+      - name: Sample tests (EVTX mixed tree, determinism, write failure; USN sample journals and damage; registry Windows-recovered hive, mixed tree, determinism; analyst pivots on attack and benign samples; Prefetch, LNK, jump lists, Recycle Bin; PCA, SetupAPI, firewall log, PowerShell transcripts, Defender DetectionHistory)
         env:
           WLP_SAMPLES: ${{ github.workspace }}/.samples
           WLP_SHELL_SAMPLES: ${{ github.workspace }}/.samples-shell
+          WLP_LOGS_SAMPLES: ${{ github.workspace }}/.samples-logs
           WLP_PIVOT_SAMPLES: ${{ github.workspace }}/.samples-pivots
           WLP_USN_SAMPLES: ${{ github.workspace }}/.usn-samples/tree
           WLP_REGISTRY_SAMPLES: ${{ github.workspace }}/.samples-registry
@@ -233,6 +235,17 @@ jobs:
           python3 -I tools/verify_output.py "$RUNNER_TEMP/out-shell-linux" .samples-shell
           python3 -I tools/verify_pivots.py "$RUNNER_TEMP/out-shell-linux" src/pivots/rules.json
 
+      - name: Run wlp on the text log and Defender samples (expect exit 0) and check the output independently; again without the SYSTEM hive (times stay local)
+        run: |
+          ./target/release/wlp timeline .samples-logs --out "$RUNNER_TEMP/out-logs-linux" --evidence-instance logs-samples --bodyfile
+          cat "$RUNNER_TEMP/out-logs-linux/report.md"
+          python3 -I tools/verify_output.py "$RUNNER_TEMP/out-logs-linux" .samples-logs
+          python3 -I tools/verify_pivots.py "$RUNNER_TEMP/out-logs-linux" src/pivots/rules.json
+          cp -r .samples-logs "$RUNNER_TEMP/logs-nozone" && rm -r "$RUNNER_TEMP/logs-nozone/zone"
+          ./target/release/wlp timeline "$RUNNER_TEMP/logs-nozone" --out "$RUNNER_TEMP/out-logs-nozone" --evidence-instance logs-samples --bodyfile
+          python3 -I tools/verify_output.py "$RUNNER_TEMP/out-logs-nozone" "$RUNNER_TEMP/logs-nozone"
+          python3 -I tools/verify_pivots.py "$RUNNER_TEMP/out-logs-nozone" src/pivots/rules.json
+
       - name: Damaged copies of the Prefetch, LNK, jump list and Recycle Bin samples end in bounded time, with every event still matching the bytes
         run: |
           python3 -I tools/shell-eval/mutate.py .samples-shell "$RUNNER_TEMP/shell-mutated" 12
@@ -277,7 +290,7 @@ jobs:
 
       - name: Check the l2tcsv and bodyfile exports independently, and read every bodyfile with mactime
         run: |
-          for o in out-linux out-synth out-usn-linux out-reg-linux out-shell-linux; do
+          for o in out-linux out-synth out-usn-linux out-reg-linux out-shell-linux out-logs-linux out-logs-nozone; do
             echo "== $o"
             python3 -I tools/verify_exports.py "$RUNNER_TEMP/$o" --require l2tcsv,bodyfile > "$RUNNER_TEMP/$o-exports.json" || { cat "$RUNNER_TEMP/$o-exports.json"; exit 1; }
             python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print({k: (v["rows"], v["skipped"]) for k, v in d["exports"].items()})' "$RUNNER_TEMP/$o-exports.json"
@@ -326,7 +339,7 @@ jobs:
       - name: Read every WLP bodyfile with Plaso's bodyfile parser, every line accounted for
         run: |
           P="$RUNNER_TEMP/plaso-venv/bin"; R="$RUNNER_TEMP/plaso-ref"; mkdir -p "$R"
-          for o in out-linux out-synth out-usn-linux out-reg-linux out-shell-linux; do
+          for o in out-linux out-synth out-usn-linux out-reg-linux out-shell-linux out-logs-linux; do
             echo "== $o"
             "$P/log2timeline" --quiet --status_view none --parsers bodyfile --storage-file "$R/body-$o.plaso" "$RUNNER_TEMP/$o/timeline.body" > /dev/null
             "$P/psort" --status_view none -o l2tcsv -w "$R/body-$o.l2t.csv" "$R/body-$o.plaso" > /dev/null
@@ -334,7 +347,7 @@ jobs:
             rm -f "$R/body-$o.plaso" "$R/body-$o.l2t.csv"
           done
 
-      - name: Compare WLP's l2tcsv with Plaso's own l2tcsv (EVTX, $MFT, USN, registry, Prefetch, LNK, jump lists, Recycle Bin), every row accounted for
+      - name: Compare WLP's l2tcsv with Plaso's own l2tcsv (EVTX, $MFT, USN, registry, Prefetch, LNK, jump lists, Recycle Bin, PCA, SetupAPI, firewall log, PowerShell transcripts, Defender DetectionHistory), every row accounted for
         run: |
           P="$RUNNER_TEMP/plaso-venv/bin"; R="$RUNNER_TEMP/plaso-ref"; mkdir -p "$R"
           l2t() { name=$1; shift; "$P/log2timeline" --quiet --status_view none --parsers "$1" --storage-file "$R/$name.plaso" "$2" > /dev/null
@@ -361,6 +374,27 @@ jobs:
           l2t shell-recycle recycle_bin,recycle_bin_info2 "$PWD/.samples-shell"
           { head -n1 "$R/shell-prefetch.l2t.csv"; for g in prefetch lnk olecf recycle; do tail -n +2 "$R/shell-$g.l2t.csv"; done; } > "$R/shell.l2t.csv"
           compare shell "$RUNNER_TEMP/out-shell-linux/timeline.l2t.csv" "$R/shell.l2t.csv" "$PWD/.samples-shell"
+          # The text logs: one Plaso run per parser, with --timezone America/New_York
+          # (the zone of the SYSTEM hive in zone/, which WLP converts with), and
+          # psort -a so no row is deduplicated away. Plaso 20261027 reads nothing
+          # from its own windows_firewall.log, because it requires a space after
+          # '#Software: Microsoft Windows Firewall' that the file lacks; it also
+          # reads a copy with the space added, which is compared under the
+          # original's path (docs/text-logs.md).
+          l2tl() { name=$1; "$P/log2timeline" --quiet --status_view none --timezone America/New_York --parsers "$2" --storage-file "$R/$name.plaso" "$3" > /dev/null
+                   "$P/psort" --status_view none -a -o l2tcsv -w "$R/$name.l2t.csv" "$R/$name.plaso" > /dev/null; }
+          mkdir -p "$R/fw"
+          sed 's/^#Software: Microsoft Windows Firewall$/& /' .samples-logs/plaso/firewall/windows_firewall.log > "$R/fw/windows_firewall.log"
+          l2tl logs-pca winpca_db0,winpca_dic "$PWD/.samples-logs"
+          l2tl logs-setupapi text/setupapi "$PWD/.samples-logs"
+          l2tl logs-fw text/winfirewall "$PWD/.samples-logs"
+          l2tl logs-fwspace text/winfirewall "$R/fw"
+          l2tl logs-ps text/powershell_transcript "$PWD/.samples-logs"
+          l2tl logs-def windefender_history "$PWD/.samples-logs"
+          test "$(wc -l < "$R/logs-fw.l2t.csv")" -eq 1
+          { head -n1 "$R/logs-pca.l2t.csv"; for g in pca setupapi fw fwspace ps def; do tail -n +2 "$R/logs-$g.l2t.csv"; done; } > "$R/logs.l2t.csv"
+          compare logs "$RUNNER_TEMP/out-logs-linux/timeline.l2t.csv" "$R/logs.l2t.csv" "$PWD/.samples-logs" \
+            --skip zone/ --map "OS:$R/fw/windows_firewall.log=plaso/firewall/windows_firewall.log"
 
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -418,6 +452,19 @@ jobs:
             ${{ runner.temp }}/out-shell-linux/timeline.l2t.csv
             ${{ runner.temp }}/out-shell-linux/timeline.body
             ${{ runner.temp }}/out-shell-linux/pivots/
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-logs-outputs
+          path: |
+            ${{ runner.temp }}/out-logs-linux/timeline.jsonl
+            ${{ runner.temp }}/out-logs-linux/errors.jsonl
+            ${{ runner.temp }}/out-logs-linux/report.md
+            ${{ runner.temp }}/out-logs-linux/manifest.json
+            ${{ runner.temp }}/out-logs-linux/timeline.l2t.csv
+            ${{ runner.temp }}/out-logs-linux/timeline.body
+            ${{ runner.temp }}/out-logs-linux/pivots/
           retention-days: 7
 
       - uses: actions/upload-artifact@v4
@@ -498,6 +545,7 @@ jobs:
           bash scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
           bash scripts/fetch-samples.sh .samples-pivots tests/fixtures/pivot-samples.lock
           bash scripts/fetch-samples.sh .samples-shell tests/fixtures/shell-samples.lock
+          bash scripts/fetch-samples.sh .samples-logs tests/fixtures/logs-samples.lock
 
       - uses: actions/download-artifact@v4
         with:
@@ -514,6 +562,7 @@ jobs:
           export WLP_REGISTRY_SAMPLES="$(cygpath -w "$PWD/.samples-registry")"
           export WLP_PIVOT_SAMPLES="$(cygpath -w "$PWD/.samples-pivots")"
           export WLP_SHELL_SAMPLES="$(cygpath -w "$PWD/.samples-shell")"
+          export WLP_LOGS_SAMPLES="$(cygpath -w "$PWD/.samples-logs")"
           cargo test --locked --release -- --include-ignored --skip disk_full_in_every_write_phase_is_surfaced
 
       # A real NTFS volume of 64 MiB in a VHDX, so WLP runs out of disk space for
@@ -758,6 +807,21 @@ jobs:
           ./winbin/wlp-gnu.exe timeline .samples-shell --out "$RUNNER_TEMP/out-shell-gnu" --evidence-instance shell-samples --bodyfile
           python -I tools/compare_runs.py "$RUNNER_TEMP/out-shell-win" "$RUNNER_TEMP/out-shell-gnu"
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-logs-outputs
+          path: linux-logs-outputs
+
+      - name: PCA, SetupAPI, firewall log, PowerShell transcripts and Defender DetectionHistory natively on Windows (MSVC and cross-built exe), equal to Linux output
+        run: |
+          ./target/release/wlp.exe timeline .samples-logs --out "$RUNNER_TEMP/out-logs-win" --evidence-instance logs-samples --bodyfile
+          python -I tools/verify_output.py "$RUNNER_TEMP/out-logs-win" .samples-logs
+          python -I tools/verify_exports.py "$RUNNER_TEMP/out-logs-win" --require l2tcsv,bodyfile > "$RUNNER_TEMP/out-logs-win-exports.json" || { cat "$RUNNER_TEMP/out-logs-win-exports.json"; exit 1; }
+          python -I tools/verify_pivots.py "$RUNNER_TEMP/out-logs-win" src/pivots/rules.json
+          python -I tools/compare_runs.py linux-logs-outputs "$RUNNER_TEMP/out-logs-win"
+          ./winbin/wlp-gnu.exe timeline .samples-logs --out "$RUNNER_TEMP/out-logs-gnu" --evidence-instance logs-samples --bodyfile
+          python -I tools/compare_runs.py "$RUNNER_TEMP/out-logs-win" "$RUNNER_TEMP/out-logs-gnu"
+
       - name: Refuses the live event log directory without reading it
         run: |
           out="$RUNNER_TEMP/out-live"
@@ -999,7 +1063,7 @@ jobs:
           "timeline.jsonl sha256 $h"
           if ($h -ne '7d243d8fb73e3aa476479f8313aaff2a47be621eba1a93f9ca2017f015999844') { throw "timeline.jsonl differs from docs/release.md" }
           $r = (Get-FileHash -Algorithm SHA256 C:\wlp-smoke\pc-check\out\report.md).Hash.ToLower()
-          if ($r -ne 'f1169a6a275369a5a40e163568c345f483352969e364eb9620167aa2a4fcf906') { throw "report.md differs from docs/release.md ($r)" }
+          if ($r -ne 'a4dddf760770ebec4a345d252ef9a46777277e4745e6d4fb9f8cba631670a9c5') { throw "report.md differs from docs/release.md ($r)" }
 
   # Eric Zimmerman's PECmd, LECmd, JLECmd and RBCmd are the second public
   # reference for Prefetch, LNK, jump lists and the Recycle Bin (Plaso is the

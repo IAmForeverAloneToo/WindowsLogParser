@@ -285,6 +285,11 @@ fn tool_meta() -> Value {
             "lnk": {"decoder": crate::artifacts::DECODERS[1].0, "source": crate::artifacts::DECODERS[1].1},
             "jump_list": {"decoder": crate::artifacts::DECODERS[1].0, "source": crate::artifacts::DECODERS[1].1},
             "recycle_bin": {"decoder": crate::artifacts::DECODERS[2].0, "source": crate::artifacts::DECODERS[2].1},
+            "pca": {"decoder": crate::artifacts::DECODERS[3].0, "source": crate::artifacts::DECODERS[3].1},
+            "setupapi": {"decoder": crate::artifacts::DECODERS[3].0, "source": crate::artifacts::DECODERS[3].1},
+            "firewall_log": {"decoder": crate::artifacts::DECODERS[3].0, "source": crate::artifacts::DECODERS[3].1},
+            "powershell_transcript": {"decoder": crate::artifacts::DECODERS[3].0, "source": crate::artifacts::DECODERS[3].1},
+            "defender_detection": {"decoder": crate::artifacts::DECODERS[4].0, "source": crate::artifacts::DECODERS[4].1},
             "zip": {"decoder": crate::zip_input::DECODER, "source": crate::zip_input::DECODER_SOURCE},
         },
     })
@@ -333,6 +338,13 @@ struct JobResult {
     input_changed: bool,
     /// What a collector metadata or log file said (see `collector`).
     collector: Option<crate::collector::Part>,
+}
+
+/// What every job reads: the named $MFTs (for USN journals) and the input's
+/// time zone (for local times), or why there is none.
+pub struct JobCx<'a> {
+    pub mfts: &'a [(String, PathBuf)],
+    pub zone: Result<crate::localtime::Zone, String>,
 }
 
 /// A ZIP input, shared by the workers.
@@ -446,6 +458,22 @@ fn run_inner(
         .filter(|d| d.kind == Kind::File && named_mft(d))
         .map(|d| (d.rel.clone(), d.abs.clone()))
         .collect();
+    // Registry hives (regf) are decoded first, so the input's time zone,
+    // from its SYSTEM hive(s), is known before any file that records local
+    // time (see crate::localtime).
+    let mut hive_head = |d: &Discovered| -> bool {
+        if d.kind != Kind::File {
+            return false;
+        }
+        match &mut zip {
+            None => crate::registry::has_regf_magic(&d.abs),
+            Some(z) => z.members.get(&d.rel).is_some_and(|m| {
+                crate::zip_input::Spooler::prefix(&mut z.archive, *m, 4)
+                    .is_some_and(|b| b.starts_with(b"regf"))
+            }),
+        }
+    };
+    let (wave_hives, wave_rest): (Vec<&Job>, Vec<&Job>) = jobs.iter().partition(|j| hive_head(j.d));
     let workers = opts.workers.max(1).min(jobs.len().max(1));
     let per_worker = (opts.sort_memory_bytes / (2 * workers)).max(64 * 1024);
 
@@ -458,100 +486,128 @@ fn run_inner(
     let mut runs_errors = Vec::new();
     let zip_ref = zip.as_ref();
 
-    std::thread::scope(|scope| {
-        let mut handles = Vec::new();
-        for w in 0..workers {
-            let (next, abort, results, fatal_err, jobs, found, mfts) =
-                (&next, &abort, &results, &fatal_err, &jobs, &found, &mfts);
-            handles.push(
-                scope.spawn(move || -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
-                    let mut sink = WorkerSink {
-                        events: SpillSorter::new(work, &format!("w{w}-ev"), per_worker),
-                        errors: SpillSorter::new(work, &format!("w{w}-er"), per_worker),
-                        n_events: 0,
-                        n_errors: 0,
-                        n_warnings: 0,
-                    };
-                    // each worker reads the archive through its own cursor
-                    let mut archive = zip_ref.map(|z| z.archive.clone());
-                    loop {
-                        if abort.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        let i = next.fetch_add(1, Ordering::SeqCst);
-                        if i >= jobs.len() {
-                            break;
-                        }
-                        let r = match (zip_ref, archive.as_mut()) {
-                            (Some(z), Some(a)) => {
-                                let mut sp = crate::zip_input::Spooler::new(
-                                    a,
-                                    &z.members,
-                                    &z.spool_dir,
-                                    w,
-                                    &z.usage,
-                                );
-                                let r = process_job(
-                                    &jobs[i],
-                                    found,
-                                    ev,
-                                    mfts,
-                                    &mut sink,
-                                    Some(ZipJob {
-                                        sp: &mut sp,
-                                        notes: &z.notes,
-                                    }),
-                                );
-                                // spool files go before the next job starts
-                                let c = sp.cleanup();
-                                r.and_then(|x| c.map(|_| x))
-                            }
-                            _ => process_job(&jobs[i], found, ev, mfts, &mut sink, None),
+    for (wave_no, jobs) in [wave_hives, wave_rest].into_iter().enumerate() {
+        if abort.load(Ordering::SeqCst) {
+            break;
+        }
+        next.store(0, Ordering::SeqCst);
+        let zone = if wave_no == 0 {
+            Err("registry hives are decoded before the time zone is known".to_string())
+        } else {
+            let done: Vec<FileEntry> = results
+                .lock()
+                .unwrap()
+                .iter()
+                .flatten()
+                .map(|r| r.entry.clone())
+                .collect();
+            crate::localtime::Zone::from_evidence(&crate::registry::time_zone_summary(ev, &done))
+        };
+        let cx = JobCx { mfts: &mfts, zone };
+        let workers = workers.min(jobs.len().max(1));
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for w in 0..workers {
+                let (next, abort, results, fatal_err, jobs, found, cx) =
+                    (&next, &abort, &results, &fatal_err, &jobs, &found, &cx);
+                handles.push(scope.spawn(
+                    move || -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+                        let mut sink = WorkerSink {
+                            events: SpillSorter::new(
+                                work,
+                                &format!("v{wave_no}w{w}-ev"),
+                                per_worker,
+                            ),
+                            errors: SpillSorter::new(
+                                work,
+                                &format!("v{wave_no}w{w}-er"),
+                                per_worker,
+                            ),
+                            n_events: 0,
+                            n_errors: 0,
+                            n_warnings: 0,
                         };
-                        match r {
-                            Ok(rs) => {
-                                let mut g = results.lock().unwrap();
-                                for (k, r) in rs {
-                                    g[k] = Some(r);
-                                }
-                            }
-                            Err(e) => {
-                                abort.store(true, Ordering::SeqCst);
-                                fatal_err
-                                    .lock()
-                                    .unwrap()
-                                    .get_or_insert(format!("writing intermediate data: {e}"));
+                        // each worker reads the archive through its own cursor
+                        let mut archive = zip_ref.map(|z| z.archive.clone());
+                        loop {
+                            if abort.load(Ordering::SeqCst) {
                                 break;
                             }
+                            let i = next.fetch_add(1, Ordering::SeqCst);
+                            if i >= jobs.len() {
+                                break;
+                            }
+                            let r = match (zip_ref, archive.as_mut()) {
+                                (Some(z), Some(a)) => {
+                                    let mut sp = crate::zip_input::Spooler::new(
+                                        a,
+                                        &z.members,
+                                        &z.spool_dir,
+                                        w,
+                                        &z.usage,
+                                    );
+                                    let r = process_job(
+                                        jobs[i],
+                                        found,
+                                        ev,
+                                        cx,
+                                        &mut sink,
+                                        Some(ZipJob {
+                                            sp: &mut sp,
+                                            notes: &z.notes,
+                                        }),
+                                    );
+                                    // spool files go before the next job starts
+                                    let c = sp.cleanup();
+                                    r.and_then(|x| c.map(|_| x))
+                                }
+                                _ => process_job(jobs[i], found, ev, cx, &mut sink, None),
+                            };
+                            match r {
+                                Ok(rs) => {
+                                    let mut g = results.lock().unwrap();
+                                    for (k, r) in rs {
+                                        g[k] = Some(r);
+                                    }
+                                }
+                                Err(e) => {
+                                    abort.store(true, Ordering::SeqCst);
+                                    fatal_err
+                                        .lock()
+                                        .unwrap()
+                                        .get_or_insert(format!("writing intermediate data: {e}"));
+                                    break;
+                                }
+                            }
                         }
+                        let ev_runs = sink.events.finish().map_err(|e| e.to_string())?;
+                        let er_runs = sink.errors.finish().map_err(|e| e.to_string())?;
+                        Ok((ev_runs, er_runs))
+                    },
+                ));
+            }
+            for h in handles {
+                match h.join() {
+                    Ok(Ok((a, b))) => {
+                        runs_events.extend(a);
+                        runs_errors.extend(b);
                     }
-                    let ev_runs = sink.events.finish().map_err(|e| e.to_string())?;
-                    let er_runs = sink.errors.finish().map_err(|e| e.to_string())?;
-                    Ok((ev_runs, er_runs))
-                }),
-            );
-        }
-        for h in handles {
-            match h.join() {
-                Ok(Ok((a, b))) => {
-                    runs_events.extend(a);
-                    runs_errors.extend(b);
-                }
-                Ok(Err(e)) => {
-                    fatal_err
-                        .lock()
-                        .unwrap()
-                        .get_or_insert(format!("writing intermediate data: {e}"));
-                }
-                Err(_) => {
-                    fatal_err
-                        .lock()
-                        .unwrap()
-                        .get_or_insert("a worker thread panicked".into());
+                    Ok(Err(e)) => {
+                        fatal_err
+                            .lock()
+                            .unwrap()
+                            .get_or_insert(format!("writing intermediate data: {e}"));
+                    }
+                    Err(_) => {
+                        fatal_err
+                            .lock()
+                            .unwrap()
+                            .get_or_insert("a worker thread panicked".into());
+                    }
                 }
             }
-        }
-    });
+        });
+    }
     if let Some(e) = fatal_err.into_inner().unwrap() {
         return Err(e);
     }
@@ -806,6 +862,8 @@ fn run_inner(
             "evtx", "mft", "usn", crate::registry::ARTIFACT_HIVE, crate::registry::ARTIFACT_LOG,
             crate::collector::ARTIFACT_METADATA, crate::collector::ARTIFACT_LOG,
             crate::artifacts::PREFETCH, crate::artifacts::LNK, crate::artifacts::JUMP_LIST, crate::artifacts::RECYCLE_BIN,
+            crate::artifacts::PCA, crate::artifacts::SETUPAPI, crate::artifacts::FIREWALL_LOG,
+            crate::artifacts::POWERSHELL_TRANSCRIPT, crate::artifacts::DEFENDER_DETECTION,
         ],
         "collections": collections,
         "time_zone": &time_zone,
@@ -860,7 +918,7 @@ fn process_job(
     job: &Job,
     found: &[Discovered],
     ev: &str,
-    mfts: &[(String, PathBuf)],
+    cx: &JobCx,
     sink: &mut WorkerSink,
     zip: Option<ZipJob>,
 ) -> io::Result<Vec<(usize, JobResult)>> {
@@ -868,7 +926,7 @@ fn process_job(
     let Some(z) = zip else {
         let logs: Vec<(usize, &Discovered)> = job.logs.iter().map(|&k| (k, &found[k])).collect();
         let mut same = |_: &str, abs: &Path| Ok(abs.to_path_buf());
-        return process_group(job.i, job.d, &logs, ev, mfts, sink, &mut same);
+        return process_group(job.i, job.d, &logs, ev, cx, sink, &mut same);
     };
     // ZIP: decompress the job's members first; one that cannot be read is
     // reported as failed and the rest go on without it.
@@ -896,11 +954,11 @@ fn process_job(
     match main {
         Some(d) => {
             let logs: Vec<(usize, &Discovered)> = ok_logs.iter().map(|(k, d)| (*k, d)).collect();
-            out.extend(process_group(job.i, &d, &logs, ev, mfts, sink, &mut spool)?);
+            out.extend(process_group(job.i, &d, &logs, ev, cx, sink, &mut spool)?);
         }
         None => {
             for (k, d) in &ok_logs {
-                out.push((*k, process_one(d, ev, mfts, sink, &mut spool)?));
+                out.push((*k, process_one(d, ev, cx, sink, &mut spool)?));
             }
         }
     }
@@ -995,7 +1053,7 @@ fn process_group(
     d: &Discovered,
     logs: &[(usize, &Discovered)],
     ev: &str,
-    mfts: &[(String, PathBuf)],
+    cx: &JobCx,
     sink: &mut WorkerSink,
     mat: &mut Materialize,
 ) -> io::Result<Vec<(usize, JobResult)>> {
@@ -1019,13 +1077,13 @@ fn process_group(
                 .collect());
         }
         // not a registry hive: every file on its own
-        let mut out = vec![(i, process_one(d, ev, mfts, sink, mat)?)];
+        let mut out = vec![(i, process_one(d, ev, cx, sink, mat)?)];
         for (k, l) in logs {
-            out.push((*k, process_one(l, ev, mfts, sink, mat)?));
+            out.push((*k, process_one(l, ev, cx, sink, mat)?));
         }
         return Ok(out);
     }
-    Ok(vec![(i, process_one(d, ev, mfts, sink, mat)?)])
+    Ok(vec![(i, process_one(d, ev, cx, sink, mat)?)])
 }
 
 /// Per-artifact decoder statistics.
@@ -1039,7 +1097,7 @@ enum Stats {
 fn process_one(
     d: &Discovered,
     ev: &str,
-    mfts: &[(String, PathBuf)],
+    cx: &JobCx,
     sink: &mut WorkerSink,
     mat: &mut Materialize,
 ) -> io::Result<JobResult> {
@@ -1218,7 +1276,7 @@ fn process_one(
                 Ok(k.artifact())
             }
             Ok(crate::artifacts::Detection::Unsupported(why)) => Err(why),
-            _ => Err("not a recognised artifact (no EVTX, $MFT, registry, Prefetch, LNK, jump list or Recycle Bin signature, and not named like a USN journal); this release decodes EVTX, $MFT, USN journals, registry hives with their transaction logs, Prefetch, LNK, jump lists and Recycle Bin index files"),
+            _ => Err("not a recognised artifact (no EVTX, $MFT, registry, Prefetch, LNK, jump list, Recycle Bin, SetupAPI, Windows Firewall log, PowerShell transcript or Defender DetectionHistory signature, not named like a PCA database, and not named like a USN journal); this release decodes EVTX, $MFT, USN journals, registry hives with their transaction logs, Prefetch, LNK, jump lists, Recycle Bin index files, PCA databases, SetupAPI logs, Windows Firewall logs, PowerShell transcripts and Defender DetectionHistory files"),
         }
     };
     let artifact = match artifact {
@@ -1250,7 +1308,7 @@ fn process_one(
     // The $MFT a journal is paired with, and its identity (hashed before
     // and after, like every input, so a change is caught).
     let mft_choice = if is_usn {
-        match usn_source::choose_mft(&d.rel, mfts) {
+        match usn_source::choose_mft(&d.rel, cx.mfts) {
             MftChoice::One { rel, abs } => match mat(&rel, &abs) {
                 Ok(abs) => MftChoice::One { rel, abs },
                 Err(crate::zip_input::SpoolError::Output(e)) => return Err(e),
@@ -1272,7 +1330,8 @@ fn process_one(
     };
     let res = catch_unwind(AssertUnwindSafe(|| match artifact {
         _ if shell_kind.is_some() => {
-            crate::artifacts::process(shell_kind.unwrap(), &d.abs, &src, sink).map(Stats::Shell)
+            crate::artifacts::process(shell_kind.unwrap(), &d.abs, &src, &cx.zone, sink)
+                .map(Stats::Shell)
         }
         "mft" => mft_source::process(&d.abs, &src, sink).map(Stats::Mft),
         "usn" => usn_source::process(&d.abs, &src, &mft_choice, mft_identity.clone(), sink)
@@ -1654,6 +1713,7 @@ fn reconcile(
             raw: None,
             reason: None,
             field: "",
+            local: None,
         };
         if status == "valid" && (tf.filetime.is_none() || v["time"]["value"].as_str().is_none()) {
             return Err(format!("timeline.jsonl line {n}: valid time without value"));

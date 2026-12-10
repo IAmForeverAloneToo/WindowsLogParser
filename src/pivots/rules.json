@@ -1,13 +1,13 @@
 {
   "schema": "wlp.pivot-rules/1",
-  "version": "2026-12-10.1",
+  "version": "2026-12-10.2",
   "pivots": [
-    {"name": "execution", "title": "Execution", "summary": "Programs that ran: process creation events, scheduled task actions and Prefetch files."},
+    {"name": "execution", "title": "Execution", "summary": "Programs that ran: process creation events, scheduled task actions, Prefetch files and Program Compatibility Assistant launches."},
     {"name": "logon", "title": "Logon and authentication", "summary": "Logons, failed logons, logoffs, explicit-credential use, privileged logons, Kerberos and NTLM validation, and session reconnects."},
     {"name": "persistence", "title": "Persistence", "summary": "Services, scheduled tasks, accounts and group membership, WMI event subscriptions, autostart registry keys and Startup folder files."},
     {"name": "lateral_movement", "title": "Lateral movement", "summary": "Traces of remote logons, RDP, admin-share and PsExec use, remote services and tasks, WMI and WinRM/WinRS execution."},
-    {"name": "powershell", "title": "PowerShell", "summary": "PowerShell script block and module logging, the Windows PowerShell log, and PowerShell process creation."},
-    {"name": "network", "title": "Network", "summary": "Network connections and DNS queries recorded by the Windows Filtering Platform and Sysmon, and BITS transfers."}
+    {"name": "powershell", "title": "PowerShell", "summary": "PowerShell script block and module logging, the Windows PowerShell log, PowerShell process creation and PowerShell transcripts."},
+    {"name": "network", "title": "Network", "summary": "Network connections and DNS queries recorded by the Windows Filtering Platform, Sysmon and the Windows Firewall log, and BITS transfers."}
   ],
   "references": {
     "ms-4624": {"title": "Microsoft Learn: 4624(S) An account was successfully logged on", "url": "https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4624", "used_for": "Event meaning, the LogonType values (3 Network, 10 RemoteInteractive) and the EventData names TargetUserName, TargetDomainName, LogonType, IpAddress, WorkstationName, LogonProcessName, AuthenticationPackageName."},
@@ -56,7 +56,12 @@
     "attack-t1059-001": {"title": "MITRE ATT&CK T1059.001 Command and Scripting Interpreter: PowerShell", "url": "https://attack.mitre.org/techniques/T1059/001/", "used_for": "PowerShell execution, with powershell.exe as the example process in its analytic."},
     "attack-t1197": {"title": "MITRE ATT&CK T1197 BITS Jobs", "url": "https://attack.mitre.org/techniques/T1197/", "used_for": "Its analytic names BITS-Client operational events. The page names no event ID; WLP takes 59 and 60 because those records carry the job's url in the public sample (see docs/pivots.md)."},
     "libyal-scca": {"title": "libyal libscca: Windows Prefetch File (PF) format (Joachim Metz)", "url": "https://github.com/libyal/libscca/blob/main/documentation/Windows%20Prefetch%20File%20(PF)%20format.asciidoc", "used_for": "A Prefetch file holds the executable name, the run count and the last run time: one in format versions 17 and 23, eight from version 26 on (file information offsets 36 and 44)."},
-    "splunk-wmi-5861": {"title": "Splunk Security Content: WMI permanent event subscription (Microsoft-Windows-WMI-Activity/Operational 5861)", "url": "https://research.splunk.com/endpoint/71bfdb13-f200-4c6c-b2c9-a2e07adf437d/", "used_for": "A public detection that keys on WMI-Activity/Operational EventCode 5861 for permanent event subscriptions."}
+    "splunk-wmi-5861": {"title": "Splunk Security Content: WMI permanent event subscription (Microsoft-Windows-WMI-Activity/Operational 5861)", "url": "https://research.splunk.com/endpoint/71bfdb13-f200-4c6c-b2c9-a2e07adf437d/", "used_for": "A public detection that keys on WMI-Activity/Operational EventCode 5861 for permanent event subscriptions."},
+    "fortuna-pca": {"title": "Andrea Fortuna (2026): Windows 11 PCA artifact", "url": "https://andreafortuna.org/2026/03/19/windows11-pca-artifact/", "used_for": "PcaAppLaunchDic.txt in C:\\Windows\\appcompat\\pca records programs launched through Explorer on Windows 11 22H2 and later: the full path and a UTC time, one per line. It is not a universal process execution log: programs started from cmd.exe, PowerShell, WMI, PsExec, scheduled tasks or services need not appear. The PcaGeneralDb files hold compatibility errors and application exits; the page gives no column layout for them."},
+    "velociraptor-pca": {"title": "Velociraptor artifact exchange: Windows.System.AppCompatPCA", "url": "https://docs.velociraptor.app/exchange/artifacts/pages/windows.system.appcompatpca", "used_for": "A second public reader of PcaAppLaunchDic.txt: it splits each line on | into ExePath and LastExecuted. The page does not say more about what the time means."},
+    "ms-start-transcript": {"title": "Microsoft Learn: Start-Transcript (Windows PowerShell 5.1)", "url": "https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.host/start-transcript?view=powershell-5.1", "used_for": "A transcript records all commands the user types and all output on the console. The default file is PowerShell_transcript.<computername>.<random>.<timestamp>.txt in $HOME\\Documents. -IncludeInvocationHeader logs the time stamp when commands are run."},
+    "ps-source-transcript": {"title": "PowerShell source: MshHostUserInterface.cs (transcript prologue, epilogue and command header)", "url": "https://github.com/PowerShell/PowerShell/blob/master/src/System.Management.Automation/engine/hostifaces/MshHostUserInterface.cs", "used_for": "The transcript header (start time, user name, RunAs user, configuration name, machine, host application, process ID, version table) and the 'Command start time' line, all taken from DateTime.Now, so local time. The label texts are in resources/InternalHostUserInterfaceStrings.resx."},
+    "ms-firewall-logging": {"title": "Microsoft Learn: Configure Windows Firewall logging", "url": "https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/configure-logging", "used_for": "The default log is %windir%\\system32\\logfiles\\firewall\\pfirewall.log, and no logging occurs until Log dropped packets or Log successful connections is set to Yes. The page lists no fields and does not say whether times are local or UTC."}
   },
   "rules": [
     {"id": "execution.process_created_security", "pivot": "execution", "title": "Process created (Security 4688)", "artifact": "evtx",
@@ -85,6 +90,10 @@
      "where": [{"field": "/prefetch/kind", "op": "equals", "values": ["run"]}],
      "fields": ["/prefetch/executable", "/prefetch/run_slot", "/prefetch/run_count", "/prefetch/prefetch_hash"],
      "refs": ["libyal-scca", "jpcert-wmic", "jpcert-wmiexec"], "note": "One row per recorded run time: run_slot 0 is the last run, 1 to 7 the earlier ones (Windows 8 and later keep eight). run_count is the file's total, which can exceed the times it still records."},
+    {"id": "execution.pca_app_launch", "pivot": "execution", "title": "Program launch recorded by the Program Compatibility Assistant (PcaAppLaunchDic.txt)", "artifact": "pca",
+     "where": [{"field": "/pca/kind", "op": "equals", "values": ["app_launch"]}],
+     "fields": ["/pca/path", "/pca/time_text"],
+     "refs": ["fortuna-pca", "velociraptor-pca"], "note": "Windows 11 22H2 and later. Only programs launched through Explorer are recorded, so a program missing here may still have run. PcaGeneralDb0/1.txt lines (compatibility errors and application exits) stay in the timeline and are not rows here: no public source gives their columns' meaning."},
 
     {"id": "logon.success", "pivot": "logon", "title": "Successful logon (Security 4624)", "artifact": "evtx",
      "provider": ["Microsoft-Windows-Security-Auditing"], "channel": ["Security"], "event_id": ["4624"],
@@ -292,6 +301,10 @@
      "where": [{"field": "Image", "op": "path_suffix", "values": ["\\powershell.exe", "\\pwsh.exe", "\\powershell_ise.exe"]}],
      "fields": ["Image", "CommandLine", "ParentImage", "ParentCommandLine", "User", "OriginalFileName"],
      "refs": ["ms-sysmon", "attack-t1059-001"], "note": "Matches by image path; a renamed copy of PowerShell does not match."},
+    {"id": "powershell.transcript_command", "pivot": "powershell", "title": "PowerShell transcript: session start or command start, with the prompt lines typed", "artifact": "powershell_transcript",
+     "where": [{"field": "/powershell_transcript/kind", "op": "equals", "values": ["transcript_start", "command_start"]}],
+     "fields": ["/powershell_transcript/kind", "/powershell_transcript/runas_user", "/powershell_transcript/host_application", "/powershell_transcript/process_id", "/powershell_transcript/output/prompt_lines"],
+     "refs": ["ms-start-transcript", "ps-source-transcript"], "note": "Command start times are written only with an invocation header (-IncludeInvocationHeader); without one the whole session is a single transcript_start row. prompt_lines are the block's lines that begin with a PS prompt, at most 200 per block. Transcript times are local and are converted with the collection's own time zone."},
 
     {"id": "network.wfp_connection_permitted", "pivot": "network", "title": "Connection permitted by the Windows Filtering Platform (Security 5156)", "artifact": "evtx",
      "provider": ["Microsoft-Windows-Security-Auditing"], "channel": ["Security"], "event_id": ["5156"],
@@ -312,6 +325,10 @@
     {"id": "network.bits_transfer", "pivot": "network", "title": "BITS transfer started or stopped (Bits-Client 59, 60)", "artifact": "evtx",
      "provider": ["Microsoft-Windows-Bits-Client"], "channel": ["Microsoft-Windows-Bits-Client/Operational"], "event_id": ["59", "60"],
      "fields": ["name", "url", "bytesTotal", "bytesTransferred", "hr"],
-     "refs": ["attack-t1197"]}
+     "refs": ["attack-t1197"]},
+    {"id": "network.firewall_log_connection", "pivot": "network", "title": "Windows Firewall log line (pfirewall.log)", "artifact": "firewall_log",
+     "where": [{"field": "/firewall_log/kind", "op": "equals", "values": ["connection"]}],
+     "fields": ["/firewall_log/record/action", "/firewall_log/record/protocol", "/firewall_log/record/src_ip", "/firewall_log/record/src_port", "/firewall_log/record/dst_ip", "/firewall_log/record/dst_port", "/firewall_log/record/path", "/firewall_log/record/pid"],
+     "refs": ["ms-firewall-logging"], "note": "Nothing is logged until dropped packets or successful connections are set to be logged, so an absent log says nothing about traffic. Every line is a row whatever its action. pid is filled only in logs whose #Fields line declares it. Times are local unless the header says UTC, and are converted with the collection's own time zone."}
   ]
 }
