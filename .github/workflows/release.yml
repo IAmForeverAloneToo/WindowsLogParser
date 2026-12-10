@@ -46,6 +46,10 @@ jobs:
         run: |
           if [ -n "$INPUT" ]; then req="$INPUT"
           else req=$(git diff --name-only --diff-filter=AM HEAD~1 HEAD -- 'release/*.json' | head -n1); fi
+          # A pull request that changes only this workflow dry-runs the newest request.
+          if [ -z "$req" ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            req=$(ls release/*.json 2>/dev/null | sort -V | tail -n1)
+          fi
           test -n "$req" && test -f "$req" || { echo "no release request in this push"; exit 1; }
           echo "REQ=$GITHUB_WORKSPACE/$req" >> "$GITHUB_ENV"
           cat "$req"
@@ -62,7 +66,12 @@ jobs:
             test "$existing" = "$COMMIT" || { echo "tag $TAG already exists at $existing; not touching it"; exit 1; }
             echo "tag $TAG already points at $COMMIT"
           fi
-          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" >/dev/null 2>&1; then echo "release $TAG already exists"; exit 1; fi
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists"
+            # A workflow-only pull request may dry-run a request that is already published.
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then echo "already published; not checked again"; exit 0; fi
+            exit 1
+          fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$(j artifact_id)" --jq .workflow_run.id)" = "$(j artifact_run_id)"
           mkdir -p "$RUNNER_TEMP/a" && cd "$RUNNER_TEMP/a"
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$(j artifact_id)/zip" > artifact.zip
