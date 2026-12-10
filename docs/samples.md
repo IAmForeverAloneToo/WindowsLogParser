@@ -2,7 +2,9 @@
 
 No sample log, `$MFT`, USN journal or hive is committed to this repository.
 `tests/fixtures/samples.lock` (EVTX, `$MFT`), `tests/fixtures/usn-samples.lock` (USN journals) and
-`tests/fixtures/registry-samples.lock` (registry, see the last section) pin every sample to an
+`tests/fixtures/registry-samples.lock` (registry), `tests/fixtures/shell-samples.lock` (Prefetch,
+LNK, jump lists, Recycle Bin) and `tests/fixtures/logs-samples.lock` (PCA, SetupAPI, firewall log,
+transcripts, Defender) pin every sample to an
 upstream commit, path, size and SHA-256, and `scripts/fetch-samples.sh` downloads them
 from that commit and refuses any file whose hash differs. Tests and CI use the fetched copies.
 
@@ -260,3 +262,23 @@ differs. What each file is used to prove is in [pivots.md](pivots.md).
 As with the other sets, a code licence does not state terms for the sample files, so none is
 committed. What WLP reads from them and how the output is checked is in
 [shell-artifacts.md](shell-artifacts.md).
+
+## PCA, SetupAPI, firewall log, transcript and Defender samples
+
+`tests/fixtures/logs-samples.lock` pins 30 files, fetched with `bash scripts/fetch-samples.sh
+.samples-logs tests/fixtures/logs-samples.lock`, which refuses any file whose SHA-256 differs. The
+Defender files from the DFIR Artifact Museum are members of a ZIP there: the lock's seventh column
+(`zip:<member>|<SHA-256>`) names the member, and the script checks the ZIP's hash, then the
+member's, and keeps only the member.
+
+| Local path | Upstream repository and commit | Files | Code licence | What it covers |
+|---|---|---:|---|---|
+| `plaso/` | [log2timeline/plaso](https://github.com/log2timeline/plaso) `34d63daad1beee52006f93de75ff17934700e3af`, `test_data/` | 10 | Apache-2.0 | `PcaAppLaunchDic.txt` and `PcaGeneralDb0.txt` (UTF-8), `setupapi.dev.log` and `setupapi.setup.log` (Windows 10), `windows_firewall.log`, an English and a German Windows PowerShell 5.1 transcript, and three DetectionHistory files |
+| `zone/SYSTEM` | the same, `test_data/SYSTEM` | 1 | Apache-2.0 | a SYSTEM hive whose time zone (US Eastern) the local times are converted with |
+| `museum/` | [AndrewRathbun/DFIRArtifactMuseum](https://github.com/AndrewRathbun/DFIRArtifactMuseum) `b26e860e0168a47870da9ce8e7681b87691c7ab7` | 19 | MIT | Windows 11 PCA files (`PcaGeneralDb0/1.txt` in UTF-16LE with no byte order mark), Windows 10 and 11 `setupapi.dev.log`, and 14 DetectionHistory files from an APT Simulator run (from `Windows/WindowsDefender/APTSimulatorVM/Windows Defender/APTSimulatorVM_WindowsDefenderArtifacts.zip`) |
+
+No public firewall log with a `pid` column, PowerShell 7 transcript or SetupAPI log in the form
+Microsoft's documentation shows was found; those are covered by inputs written in
+`tests/text_logs.rs`. As with the other sets, a code licence does not state terms for the sample
+files, so none is committed. What WLP reads from them and how the output is checked is in
+[text-logs.md](text-logs.md).

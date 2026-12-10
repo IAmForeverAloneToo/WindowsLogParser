@@ -107,7 +107,7 @@ fetch a public sample; everything after it can run with the network off.
    ```
    Expected: `wlp: complete: 1 file(s), 2261 event(s), 0 error line(s), ...`, exit status `0`,
    timeline.jsonl `7d243d8fb73e3aa476479f8313aaff2a47be621eba1a93f9ca2017f015999844`, and report.md
-   `a4dddf760770ebec4a345d252ef9a46777277e4745e6d4fb9f8cba631670a9c5`.
+   `a4f3988cca09497abb6081f2b93b1ebd093ffd44388cc4a7c89147e9bad9e9ca`.
 6. Send back the Windows edition, version and architecture from the last command, the exit
    status and the two hashes. Matching hashes mean the PC produced byte-for-byte the output that
    Linux and the CI Windows runners produce. Delete `$HOME\wlp-check` afterwards.
