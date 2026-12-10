@@ -1,0 +1,12 @@
+# regipy and its dependencies, pinned (test reference only: WLP never runs or links regipy).
+# Install into its own venv: python -m venv V && V/bin/python -m pip install -r tools/registry-eval/requirements-regipy.txt
+# regipy is installed from the commit whose test hives are pinned in tests/fixtures/registry-artifact-samples.lock,
+# with the "full" extra's shell item libraries (libfwsi, libfwps), which its shellbag plugins need.
+regipy[full] @ git+https://github.com/mkorman90/regipy@c6de929abc37d8315d1c31aba5e937db636f3303
+libfwsi-python==20260522
+libfwps-python==20260522
+construct==2.10.70
+inflection==0.6.1
+pytz==2026.6
+click==8.5.1
+tabulate==0.10.0

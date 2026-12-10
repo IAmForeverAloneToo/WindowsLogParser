@@ -75,6 +75,7 @@ jobs:
         run: |
           bash scripts/fetch-samples.sh .samples
           bash scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
+          bash scripts/fetch-samples.sh .samples-registry-artifacts tests/fixtures/registry-artifact-samples.lock
           bash scripts/fetch-samples.sh .samples-pivots tests/fixtures/pivot-samples.lock
           bash scripts/fetch-samples.sh .samples-shell tests/fixtures/shell-samples.lock
 
@@ -275,9 +276,43 @@ jobs:
           "$RUNNER_TEMP/yarp-venv/bin/python" -m pip install -q "$YARP"
           "$RUNNER_TEMP/yarp-venv/bin/python" -I tools/registry-eval/yarp_check.py .samples-registry "$RUNNER_TEMP/out-reg-linux" tests/fixtures/registry-expected-differences.json
 
+      - name: Run wlp on the registry value-parser samples (expect exit 3) and check the output independently
+        run: |
+          # Exit 3: three of these hives are dirty and their logs are not published with them.
+          set +e
+          ./target/release/wlp timeline .samples-registry-artifacts/input --out "$RUNNER_TEMP/out-art-linux" --evidence-instance registry-artifact-samples --bodyfile
+          rc=$?
+          set -e
+          echo "wlp exit status: $rc"
+          test "$rc" -eq 3
+          python3 -I tools/verify_output.py "$RUNNER_TEMP/out-art-linux" .samples-registry-artifacts/input
+          python3 -I tools/verify_pivots.py "$RUNNER_TEMP/out-art-linux" src/pivots/rules.json
+          # The registry samples again without their transaction logs, for the value-parser
+          # comparisons below: neither Plaso nor regipy replays logs.
+          cp -r .samples-registry/input "$RUNNER_TEMP/reg-primary"
+          find "$RUNNER_TEMP/reg-primary" -type f -iname '*.log[12]' -print -delete | wc -l
+          set +e
+          ./target/release/wlp timeline "$RUNNER_TEMP/reg-primary" --out "$RUNNER_TEMP/out-regp-linux"
+          rc=$?
+          set -e
+          echo "wlp exit status (registry samples without logs): $rc"
+          test "$rc" -eq 3
+          python3 -I tools/verify_output.py "$RUNNER_TEMP/out-regp-linux" "$RUNNER_TEMP/reg-primary"
+
+      - name: src/registry/artifacts/folders.rs is generated from the pinned winshl-kb commit
+        run: |
+          commit=$(sed -n 's/^COMMIT = "\([0-9a-f]*\)"$/\1/p' tools/gen_folder_tables.py)
+          echo "winshl-kb commit: $commit"
+          git init -q "$RUNNER_TEMP/winshl-kb"
+          git -C "$RUNNER_TEMP/winshl-kb" fetch -q --depth 1 https://github.com/libyal/winshl-kb "$commit"
+          git -C "$RUNNER_TEMP/winshl-kb" checkout -q FETCH_HEAD
+          python3 -I tools/gen_folder_tables.py "$RUNNER_TEMP/winshl-kb" > "$RUNNER_TEMP/folders.rs"
+          rustfmt --edition 2021 "$RUNNER_TEMP/folders.rs"
+          diff "$RUNNER_TEMP/folders.rs" src/registry/artifacts/folders.rs
+
       - name: Check the l2tcsv and bodyfile exports independently, and read every bodyfile with mactime
         run: |
-          for o in out-linux out-synth out-usn-linux out-reg-linux out-shell-linux; do
+          for o in out-linux out-synth out-usn-linux out-reg-linux out-art-linux out-shell-linux; do
             echo "== $o"
             python3 -I tools/verify_exports.py "$RUNNER_TEMP/$o" --require l2tcsv,bodyfile > "$RUNNER_TEMP/$o-exports.json" || { cat "$RUNNER_TEMP/$o-exports.json"; exit 1; }
             python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print({k: (v["rows"], v["skipped"]) for k, v in d["exports"].items()})' "$RUNNER_TEMP/$o-exports.json"
@@ -326,7 +361,7 @@ jobs:
       - name: Read every WLP bodyfile with Plaso's bodyfile parser, every line accounted for
         run: |
           P="$RUNNER_TEMP/plaso-venv/bin"; R="$RUNNER_TEMP/plaso-ref"; mkdir -p "$R"
-          for o in out-linux out-synth out-usn-linux out-reg-linux out-shell-linux; do
+          for o in out-linux out-synth out-usn-linux out-reg-linux out-art-linux out-shell-linux; do
             echo "== $o"
             "$P/log2timeline" --quiet --status_view none --parsers bodyfile --storage-file "$R/body-$o.plaso" "$RUNNER_TEMP/$o/timeline.body" > /dev/null
             "$P/psort" --status_view none -o l2tcsv -w "$R/body-$o.l2t.csv" "$R/body-$o.plaso" > /dev/null
@@ -361,6 +396,37 @@ jobs:
           l2t shell-recycle recycle_bin,recycle_bin_info2 "$PWD/.samples-shell"
           { head -n1 "$R/shell-prefetch.l2t.csv"; for g in prefetch lnk olecf recycle; do tail -n +2 "$R/shell-$g.l2t.csv"; done; } > "$R/shell.l2t.csv"
           compare shell "$RUNNER_TEMP/out-shell-linux/timeline.l2t.csv" "$R/shell.l2t.csv" "$PWD/.samples-shell"
+
+      - name: Compare registry value events with Plaso's winreg plugins, every event accounted for
+        run: |
+          P="$RUNNER_TEMP/plaso-venv/bin"; R="$RUNNER_TEMP/plaso-ref"; mkdir -p "$R"
+          check() { name=$1 input=$2 out=$3
+                  "$P/log2timeline" --quiet --status_view none --parsers winreg --storage-file "$R/values-$name.plaso" "$input" > /dev/null
+                  # -a: psort drops duplicate events otherwise
+                  "$P/psort" --status_view none -a -o json_line -w "$R/values-$name.jsonl" "$R/values-$name.plaso" > /dev/null
+                  set +e; python3 -I tools/registry-eval/plaso_artifacts.py "$RUNNER_TEMP/$out/timeline.jsonl" "$R/values-$name.jsonl" "$input" \
+                    --expect tests/fixtures/registry-artifacts-plaso-expected.json --name "$name" > "$R/values-$name-compare.json"; rc=$?; set -e
+                  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps({k: d[k] for k in ("categories", "unexplained", "count_differences")}, indent=1))' "$R/values-$name-compare.json"
+                  return $rc; }
+          check art "$PWD/.samples-registry-artifacts/input" out-art-linux
+          check registry_primary_only "$RUNNER_TEMP/reg-primary" out-regp-linux
+
+      - name: Install regipy at the pinned commit and its pinned dependencies (test reference only)
+        run: |
+          "${{ steps.py313.outputs.python-path }}" -m venv "$RUNNER_TEMP/regipy-venv"
+          "$RUNNER_TEMP/regipy-venv/bin/python" -m pip install -q -r tools/registry-eval/requirements-regipy.txt
+          "$RUNNER_TEMP/regipy-venv/bin/python" -m pip freeze
+
+      - name: Compare registry value events with regipy's plugins, every entry accounted for
+        run: |
+          R="$RUNNER_TEMP/plaso-ref"; mkdir -p "$R"
+          check() { name=$1 input=$2 out=$3
+                  set +e; "$RUNNER_TEMP/regipy-venv/bin/python" -I tools/registry-eval/regipy_artifacts.py "$RUNNER_TEMP/$out/timeline.jsonl" "$input" \
+                    --expect tests/fixtures/registry-artifacts-regipy-expected.json --name "$name" > "$R/regipy-$name-compare.json"; rc=$?; set -e
+                  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps({k: d[k] for k in ("categories", "unexplained", "count_differences")}, indent=1))' "$R/regipy-$name-compare.json"
+                  return $rc; }
+          check art "$PWD/.samples-registry-artifacts/input" out-art-linux
+          check registry_primary_only "$RUNNER_TEMP/reg-primary" out-regp-linux
 
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -405,6 +471,19 @@ jobs:
             ${{ runner.temp }}/out-reg-linux/timeline.l2t.csv
             ${{ runner.temp }}/out-reg-linux/timeline.body
             ${{ runner.temp }}/out-reg-linux/pivots/
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-registry-artifact-outputs
+          path: |
+            ${{ runner.temp }}/out-art-linux/timeline.jsonl
+            ${{ runner.temp }}/out-art-linux/errors.jsonl
+            ${{ runner.temp }}/out-art-linux/report.md
+            ${{ runner.temp }}/out-art-linux/manifest.json
+            ${{ runner.temp }}/out-art-linux/timeline.l2t.csv
+            ${{ runner.temp }}/out-art-linux/timeline.body
+            ${{ runner.temp }}/out-art-linux/pivots/
           retention-days: 7
 
       - uses: actions/upload-artifact@v4
@@ -496,6 +575,7 @@ jobs:
         run: |
           bash scripts/fetch-samples.sh .samples
           bash scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
+          bash scripts/fetch-samples.sh .samples-registry-artifacts tests/fixtures/registry-artifact-samples.lock
           bash scripts/fetch-samples.sh .samples-pivots tests/fixtures/pivot-samples.lock
           bash scripts/fetch-samples.sh .samples-shell tests/fixtures/shell-samples.lock
 
@@ -679,6 +759,26 @@ jobs:
 
       - name: Windows registry output equals Linux registry output (run metadata excluded)
         run: python -I tools/compare_runs.py linux-registry-outputs "$RUNNER_TEMP/out-reg-win"
+
+      - name: Smoke run of wlp.exe on the registry value-parser samples (expect exit 3) and output check
+        run: |
+          set +e
+          ./target/release/wlp.exe timeline .samples-registry-artifacts/input --out "$RUNNER_TEMP/out-art-win" --evidence-instance registry-artifact-samples --bodyfile
+          rc=$?
+          set -e
+          echo "wlp.exe exit status: $rc"
+          test "$rc" -eq 3
+          python -I tools/verify_output.py "$RUNNER_TEMP/out-art-win" .samples-registry-artifacts/input
+          python -I tools/verify_exports.py "$RUNNER_TEMP/out-art-win" --require l2tcsv,bodyfile > "$RUNNER_TEMP/out-art-win-exports.json" || { cat "$RUNNER_TEMP/out-art-win-exports.json"; exit 1; }
+          python -I tools/verify_pivots.py "$RUNNER_TEMP/out-art-win" src/pivots/rules.json
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-registry-artifact-outputs
+          path: linux-registry-artifact-outputs
+
+      - name: Windows registry value-parser output equals Linux output (run metadata excluded)
+        run: python -I tools/compare_runs.py linux-registry-artifact-outputs "$RUNNER_TEMP/out-art-win"
 
       - uses: actions/download-artifact@v4
         with:
@@ -999,7 +1099,7 @@ jobs:
           "timeline.jsonl sha256 $h"
           if ($h -ne '7d243d8fb73e3aa476479f8313aaff2a47be621eba1a93f9ca2017f015999844') { throw "timeline.jsonl differs from docs/release.md" }
           $r = (Get-FileHash -Algorithm SHA256 C:\wlp-smoke\pc-check\out\report.md).Hash.ToLower()
-          if ($r -ne 'f1169a6a275369a5a40e163568c345f483352969e364eb9620167aa2a4fcf906') { throw "report.md differs from docs/release.md ($r)" }
+          if ($r -ne 'e35b54eb95adbbdba41e83b0e3af03d67b383e3eaf5319415764ec965c2bcee7') { throw "report.md differs from docs/release.md ($r)" }
 
   # Eric Zimmerman's PECmd, LECmd, JLECmd and RBCmd are the second public
   # reference for Prefetch, LNK, jump lists and the Recycle Bin (Plaso is the

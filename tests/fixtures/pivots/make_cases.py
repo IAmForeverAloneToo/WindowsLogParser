@@ -85,6 +85,19 @@ def hive(key_path, root="ROOT"):
                          "subkey_count": 0, "value_count": 1, "flags": 32, "values": []}}
 
 
+def value_event(event_type, key_path, parsed, value_name=None, hive_path="C/Windows/System32/config/SOFTWARE"):
+    """A registry value-parser event (docs/registry-artifacts.md)."""
+    e = hive(key_path)
+    e["source"]["relative_path"] = hive_path
+    r = e["registry"]
+    e["registry"] = {"event_type": event_type, "key_path": key_path, "path_status": "valid",
+                     "root_key_name": r["root_key_name"], "hive_file_name": r["hive_file_name"],
+                     "key_last_write": {**TIME, "field": "key last-write time"}, "parsed": parsed}
+    if value_name is not None:
+        e["registry"]["value_name"] = value_name
+    return e
+
+
 def prefetch(kind="run", exe="PSEXESVC.EXE", slot=0):
     N[0] += 1
     body = {"kind": kind, "executable": exe, "prefetch_hash": "0x0A1B2C3D", "format_version": 30, "compressed": True,
@@ -150,6 +163,24 @@ case("Prefetch file in USN", usn("\\Windows\\Prefetch\\EVIL.EXE-12345678.pf", ["
 case("USN .pf elsewhere", usn("\\Temp\\EVIL.EXE-12345678.pf"), [], ["execution.prefetch_file_usn"])
 case("Prefetch file in a registry key name", hive("Software\\Windows\\Prefetch\\A.pf"), [],
      ["execution.prefetch_file_mft", "execution.prefetch_file_usn"], "registry events are not file-system events")
+BAM = "ControlSet001\\Services\\bam\\State\\UserSettings\\S-1-5-21-1-2-3-1001"
+case("BAM entry", value_event("bam_entry", BAM, {"service": "bam", "control_set": 1, "sid": "S-1-5-21-1-2-3-1001",
+                                                  "path": "\\Device\\HarddiskVolume2\\Users\\bob\\x.exe"},
+                              "\\Device\\HarddiskVolume2\\Users\\bob\\x.exe", "C/Windows/System32/config/SYSTEM"),
+     ["execution.bam_registry"])
+case("BAM key's own last-write", hive(BAM), [], ["execution.bam_registry"], "the key event is not a BAM entry")
+UA = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist\\{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}\\Count"
+case("UserAssist entry", value_event("userassist_entry", UA, {"guid": "{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}", "format_version": 5,
+                                                              "name": "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\cmd.exe", "run_count": 3},
+                                     "{1NP14R77-02R7-4R5Q-O744-2RO1NR5198O7}\\pzq.rkr", "Users/bob/NTUSER.DAT"),
+     ["execution.userassist_registry"])
+case("UserAssist counter value", value_event("userassist_entry", UA, {"format_version": 5, "name": "UEME_CTLCUACount:ctor", "run_count": 0},
+                                             "HRZR_PGYPHNPbhag:pgbe", "Users/bob/NTUSER.DAT"), [],
+     ["execution.userassist_registry"], "UEME_CTL values are Explorer's own counters, not programs")
+case("ShimCache entry", value_event("appcompatcache_entry", "ControlSet001\\Control\\Session Manager\\AppCompatCache",
+                                    {"format": "10_creators_update", "path": "C:\\x.exe"}, "AppCompatCache",
+                                    "C/Windows/System32/config/SYSTEM"), [],
+     ["execution.bam_registry", "execution.userassist_registry"], "a ShimCache entry is not on its own evidence that the file ran")
 
 case("Prefetch last run", prefetch(), ["execution.prefetch_run"])
 case("Prefetch earlier run (slot 7)", prefetch(slot=7), ["execution.prefetch_run"])
@@ -290,6 +321,23 @@ case("IFEO-like key name", hive("Microsoft\\Windows NT\\CurrentVersion\\Image Fi
 case("CurrentVersion key itself", hive("Microsoft\\Windows\\CurrentVersion"), [], ["persistence.autostart_registry_key"], "parent of Run")
 case("RunMRU key", hive("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RunMRU"), [], ["persistence.autostart_registry_key"])
 case("Key named like Run under another vendor", hive("Contoso\\Microsoft\\Windows\\CurrentVersion\\Runner"), [], ["persistence.autostart_registry_key"])
+case("Run value", value_event("autostart_entry", "Microsoft\\Windows\\CurrentVersion\\Run",
+                              {"location": "run", "name": "Updater", "command": "C:\\Users\\Public\\u.exe"}, "Updater"),
+     ["persistence.autostart_registry_value"], ["persistence.autostart_registry_key"], "a value event on the Run key is not the key's own event")
+case("IFEO Debugger value", value_event("autostart_entry", "Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\sethc.exe",
+                                        {"location": "image_file_execution_options", "name": "Debugger", "command": "cmd.exe",
+                                         "subkey": "sethc.exe"}, "Debugger"),
+     ["persistence.autostart_registry_value"], ["persistence.autostart_registry_subkey"])
+case("Service key", value_event("service", "ControlSet001\\Services\\Updater",
+                                {"control_set": 1, "name": "Updater", "service_type": 16, "start_type": 2,
+                                 "start_type_name": "SERVICE_AUTO_START", "image_path": "C:\\u.exe"},
+                                hive_path="C/Windows/System32/config/SYSTEM"),
+     ["persistence.service_registry"])
+case("Service key's own last-write", hive("ControlSet001\\Services\\Updater"), [], ["persistence.service_registry"],
+     "the key event is not the service event")
+case("USB device", value_event("usb_device", "ControlSet001\\Enum\\USBSTOR\\Disk&Ven_X\\1&0", {"bus": "usbstor"},
+                               hive_path="C/Windows/System32/config/SYSTEM"), [],
+     ["persistence.service_registry", "persistence.autostart_registry_value"], "device history is in no pivot")
 STARTUP = "C:\\Users\\bob\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\u.lnk"
 case("Sysmon 11 in user Startup folder", evtx(SYSMON, 11, [("Image", "C:\\x.exe"), ("TargetFilename", STARTUP)]), ["persistence.startup_folder_sysmon"])
 case("Sysmon 11 in all-users StartUp (case)", evtx(SYSMON, 11, [("TargetFilename",

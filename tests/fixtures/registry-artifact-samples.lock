@@ -1,0 +1,15 @@
+# Pinned public registry hives used to check WLP's registry value parsers (ShimCache, Amcache, BAM,
+# UserAssist, shellbags, autostarts, services, USB). Not redistributed in this repository (terms unclear,
+# see docs/samples.md): scripts/fetch-samples.sh downloads them from the pinned upstream commit and checks SHA-256.
+# Fetch: scripts/fetch-samples.sh .samples-registry-artifacts tests/fixtures/registry-artifact-samples.lock
+# columns: local_path<TAB>upstream_repo<TAB>commit<TAB>upstream_path<TAB>bytes<TAB>sha256[<TAB>sha256 after xz decompression]
+input/plaso/SYSTEM	log2timeline/plaso	34d63daad1beee52006f93de75ff17934700e3af	test_data/SYSTEM	15990784	96dc1f1cc3c0b44ef9af72d1c18a8e6a4338c67988f303d05693ca4be6bf7eb9
+input/plaso/NTUSER.DAT	log2timeline/plaso	34d63daad1beee52006f93de75ff17934700e3af	test_data/NTUSER.DAT	786432	4a3232850f9677de96774b4de0020ac7f5e2efeb5e4576a200bb751d9e1c9d1d
+input/plaso/NTUSER-WIN7.DAT	log2timeline/plaso	34d63daad1beee52006f93de75ff17934700e3af	test_data/NTUSER-WIN7.DAT	1310720	672abb15ae62fa8c002c5ee0a730cf83cd5f40706d5ffdec8f1179cf47a0bd03
+input/plaso/NTUSER-RunTests.DAT	log2timeline/plaso	34d63daad1beee52006f93de75ff17934700e3af	test_data/NTUSER-RunTests.DAT	262144	638474ac2314a3213b42b4c98758fa580ff9c8ec1547c76fcc1b93895e437ed7
+input/plaso/winreg/Amcache.hve	log2timeline/plaso	34d63daad1beee52006f93de75ff17934700e3af	test_data/winreg/Amcache.hve	2097152	bd77d59379c4be223b41aa69dddae52269e8af78f429eabee89b56e6bcd52833
+input/plaso/winreg/win10-Amcache.hve	log2timeline/plaso	34d63daad1beee52006f93de75ff17934700e3af	test_data/winreg/win10-Amcache.hve	524288	4e574ac939d423947701302bc35d9a0da0b669a5fb86dbf8157a46c6f38f2c6d
+input/plaso/regf/UsrClass.dat	log2timeline/plaso	34d63daad1beee52006f93de75ff17934700e3af	test_data/regf/UsrClass.dat	3670016	6fde8416390655766f69ce3fe871c2b28e72103919083730197d0d556611abe5
+input/plaso/regf/NTUSER.DAT	log2timeline/plaso	34d63daad1beee52006f93de75ff17934700e3af	test_data/regf/NTUSER.DAT	524288	490ba00a82808753d38e243b2aed2b9ad647e435a03f3b2e09a36bd34efd8607
+input/regipy/amcache.hve	mkorman90/regipy	c6de929abc37d8315d1c31aba5e937db636f3303	regipy_tests/data/amcache.hve.xz	245736	68b2df6983e48e9143c4154a16c3804515033e77eb88ec006afd49a12b3382ae	bd77d59379c4be223b41aa69dddae52269e8af78f429eabee89b56e6bcd52833
+input/regipy/NTUSER_BAGMRU.DAT	mkorman90/regipy	c6de929abc37d8315d1c31aba5e937db636f3303	regipy_tests/data/NTUSER_BAGMRU.DAT.xz	636936	53ee3905ba84da92034f2c430cb353fd7574a89e8c40e67f62211895b0559637	5fb553dcc3231500e57212d984321610d790d467965ace2c5f770ef7903e9fc1

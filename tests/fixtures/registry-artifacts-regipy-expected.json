@@ -1,0 +1,59 @@
+{
+ "about": "Expected categories for tools/registry-eval/regipy_artifacts.py: WLP's registry value-parser events against regipy's plugins on the same hives as the Plaso comparison.",
+ "explanations": {
+  "amcache_equal": "Amcache file entry equals regipy's (path, key last-write to the microsecond, values 11, 12, 17 and SHA-1).",
+  "autostart_equal": "Run/RunOnce value (key, value name, key last-write) equals regipy's persistence plugins.",
+  "autostart_only_in_wlp:winlogon": "Winlogon Shell, Userinit and VmApplet: regipy has no plugin for them (its persistence lists name only Winlogon\\Notify). Plaso's winlogon plugin agrees with WLP on these.",
+  "bam_equal": "BAM/DAM entry (SID, executable, key path, time) equals regipy's.",
+  "ifeo_regipy_entry_without_debugger": "regipy lists every Image File Execution Options subkey; WLP emits only subkeys with a Debugger value, which is the persistence mechanism (MITRE T1546.012). None of these has one.",
+  "regipy_plugin_error": "regipy's shimcache plugin stops on corrupted_system_hive because the AppCompatCache key is in a part of the hive neither tool can read; WLP reports those keys as unreadable.",
+  "service_equal": "Service key (control set, name, last-write to the microsecond) equals regipy's.",
+  "service_regipy_subkey_without_type_and_start": "regipy lists every subkey of Services; WLP emits a service only when the key has both Type and Start values, as Plaso does.",
+  "service_only_in_regipy_subkey_wlp_reports_unreadable": "corrupted_system_hive: regipy returns subkeys with empty or binary names from cells that fail validation in WLP's reader; WLP reports the parent's missing subkeys as registry.subkeys_unreadable instead of guessing.",
+  "shellbag_equal": "Shellbag entry (key, value name and the three shell item times) equals regipy's.",
+  "shellbag_only_in_wlp:software\\microsoft\\windows\\shellnoroam\\bagmru": "regipy's NTUSER shellbag plugin reads Shell\\BagMRU only, not ShellNoRoam\\BagMRU (Windows XP). Plaso reads it and agrees with WLP on these items.",
+  "shimcache_equal": "Cache entry path and modification time equal regipy's (regipy prints whole seconds).",
+  "shimcache_only_in_wlp_zero_time_skipped_by_regipy": "Windows 10 packaged-app entries with a zero FILETIME: regipy's read_win10_entries skips them ('unrecognized Microsoft App entry format'); WLP keeps them without a valid time.",
+  "usb_equal": "Device instance and key last-write (and on USBSTOR the install dates) equal regipy's.",
+  "usb_equal_but:usbstor:last_installed_regipy_reads_win8_layout_only+first_installed_regipy_reads_win8_layout_only": "Same device and key time. regipy reads install dates only from the Windows 8 and later layout (4 digit subkey, default value) and returns null for the Windows 7 layout (8 digit subkey with Type and Data); Plaso reads that layout and agrees with WLP's dates.",
+  "userassist_equal": "UserAssist entry (name as regipy prints it, time, run count, focus count and time) equals regipy's.",
+  "userassist_equal_but:run_count_raw_below_5": "Windows XP (version 3) count: regipy subtracts 5 from every count and prints -3 for a raw 2; WLP floors at 0 and keeps the raw count.",
+  "userassist_regipy_second_reading_of_key_listed_twice": "regipy's GUIDS list names the Windows XP and Windows 7 UserAssist keys twice, so it reports each of their entries a second time; every second reading equals the first."
+ },
+ "art": {
+  "categories": {
+   "amcache_equal": 2764,
+   "autostart_equal": 13,
+   "service_equal": 831,
+   "service_regipy_subkey_without_type_and_start": 102,
+   "shellbag_equal": 111,
+   "shellbag_only_in_wlp:software\\microsoft\\windows\\shellnoroam\\bagmru": 5,
+   "shimcache_equal": 660,
+   "usb_equal:usb": 14,
+   "usb_equal_but:usbstor:last_installed_regipy_reads_win8_layout_only+first_installed_regipy_reads_win8_layout_only": 2,
+   "userassist_equal": 275,
+   "userassist_equal_but:run_count_raw_below_5": 1,
+   "userassist_regipy_second_reading_of_key_listed_twice": 276
+  }
+ },
+ "registry_primary_only": {
+  "categories": {
+   "autostart_equal": 9,
+   "autostart_only_in_wlp:winlogon": 3,
+   "bam_equal": 97,
+   "ifeo_regipy_entry_without_debugger": 32,
+   "regipy_plugin_error:shimcache": 1,
+   "service_equal": 3817,
+   "service_only_in_regipy_subkey_wlp_reports_unreadable": 25,
+   "service_regipy_subkey_without_type_and_start": 404,
+   "shellbag_equal": 29,
+   "shimcache_equal": 3027,
+   "shimcache_only_in_wlp_zero_time_skipped_by_regipy": 322,
+   "usb_equal:usb": 41,
+   "usb_equal:usbstor": 3,
+   "usb_equal_but:usbstor:last_installed_regipy_reads_win8_layout_only+first_installed_regipy_reads_win8_layout_only": 2,
+   "userassist_equal": 51,
+   "userassist_regipy_second_reading_of_key_listed_twice": 51
+  }
+ }
+}
