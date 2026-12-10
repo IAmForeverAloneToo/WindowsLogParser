@@ -314,3 +314,9 @@ on Windows x64. The method and every rule's evidence are in [pivots.md](pivots.m
   400, as before). All samples with the default 256 MiB budget: 190.7 MiB.
 - Not verified: the rules on real incident evidence or private logs (none used, by design), and
   15 rules have no labelled public sample (listed in [pivots.md](pivots.md#verification)).
+
+## ZIP input and collector metadata
+
+A collection read from its ZIP must give the outputs of the directory it extracts to. How that is
+checked, the archive problems tested and what is not verified are in
+[zip-input.md](zip-input.md#verification).

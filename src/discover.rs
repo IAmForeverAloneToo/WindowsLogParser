@@ -26,9 +26,12 @@ pub struct Discovered {
     pub lossy_name: bool,
 }
 
+/// A run-level problem found while listing the input (not tied to one file).
 #[derive(Debug, Clone)]
 pub struct DiscoverError {
     pub rel: String,
+    pub code: &'static str,
+    pub severity: crate::model::Severity,
     pub message: String,
 }
 
@@ -51,6 +54,9 @@ fn rel_of(root: &Path, p: &Path) -> (String, bool) {
     (parts.join("/"), lossy)
 }
 
+/// Code of a directory or entry that could not be listed.
+pub const UNREADABLE: &str = "discover.unreadable";
+
 pub fn walk(root: &Path) -> (Vec<Discovered>, Vec<DiscoverError>) {
     let mut files = Vec::new();
     let mut errors = Vec::new();
@@ -61,6 +67,8 @@ pub fn walk(root: &Path) -> (Vec<Discovered>, Vec<DiscoverError>) {
             Err(e) => {
                 errors.push(DiscoverError {
                     rel: rel_of(root, &dir).0,
+                    code: UNREADABLE,
+                    severity: crate::model::Severity::Error,
                     message: format!("cannot list directory: {e}"),
                 });
                 continue;
@@ -72,6 +80,8 @@ pub fn walk(root: &Path) -> (Vec<Discovered>, Vec<DiscoverError>) {
                 Err(e) => {
                     errors.push(DiscoverError {
                         rel: rel_of(root, &dir).0,
+                        code: UNREADABLE,
+                        severity: crate::model::Severity::Error,
                         message: format!("cannot read directory entry: {e}"),
                     });
                     continue;
@@ -112,6 +122,8 @@ pub fn walk(root: &Path) -> (Vec<Discovered>, Vec<DiscoverError>) {
                 }
                 Err(e) => errors.push(DiscoverError {
                     rel,
+                    code: UNREADABLE,
+                    severity: crate::model::Severity::Error,
                     message: format!("cannot stat: {e}"),
                 }),
             }
