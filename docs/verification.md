@@ -101,8 +101,8 @@ check fails on any change in these counts, in either direction.
   [48255410966](https://github.com/IAmForeverAloneToo/WindowsLogParser/actions/runs/48255410966)
   ran natively on GitHub's `windows-2025` image (Rust 1.97.0, x86_64-pc-windows-msvc):
   - 14 unit, 5 CLI and 2 sample tests passed. The 3 Unix-only tests (symbolic links and the two
-    `ulimit` write-failure tests) do not run on Windows, so **write-failure handling is tested on
-    Linux only**.
+    `ulimit` write-failure tests) do not run on Windows. Write failures on Windows are now covered
+    by the [disk-full test](#disk-full) on a real NTFS volume.
   - `wlp.exe` (MSVC, static CRT) on all 45 samples: exit 3, 109,151 events, 18 error and 17
     warning lines; the independent output check and the Windows-rendering comparison passed.
   - Its `timeline.jsonl`, `errors.jsonl` and `report.md` are byte-identical to the Linux run's, and
@@ -114,7 +114,54 @@ check fails on any change in these counts, in either direction.
   memory should not grow with input size, but nothing over about 100 MB of input was run.
 - **Long paths and non-Unicode names on Windows.** Discovery records non-Unicode names with
   replacement characters (`path_not_unicode` in the manifest); this was not exercised on Windows.
+- **Windows 10, and Windows 11 on x64.** No GitHub-hosted runner offers them for this repository.
+  The release zip is smoke-tested on Windows Server 2025 and 2022 (x64) and on Windows 11 ARM64,
+  where `wlp.exe` runs under x64 emulation ([release.md](release.md#how-the-release-is-checked)).
+  A real Windows 10 or 11 x64 PC is still to be checked, with the steps in
+  [release.md](release.md#check-it-on-your-own-windows-10-or-11-pc).
 - **Private or customer evidence.** None was used, by design.
+
+<a id="disk-full"></a>
+## Disk full: write and finalization failures (Linux and native Windows)
+
+`tests/disk_full.rs` runs WLP with its output directory on a dedicated small volume, a 64 MiB NTFS
+VHDX attached with `diskpart` on Windows and a 64 MiB tmpfs on Linux (`WLP_SMALL_VOLUME`). A filler
+file leaves a chosen number of bytes free, and WLP runs out of space for real (`ERROR_DISK_FULL`,
+os error 112, or `ENOSPC`); nothing is injected. The test bisects the free space until it has a
+run that fails in each write phase, in the order WLP writes:
+
+| Phase | Input that reaches it |
+|---|---|
+| before any output (sort spill files while decoding, or the output directory itself) | any input with 0 bytes free; the attack samples with `--sort-memory-mb 1` |
+| `timeline.jsonl` | synthetic `$MFT` |
+| `errors.jsonl` | 4,000 damaged logs and no events |
+| `timeline.l2t.csv`, `timeline.body` | synthetic `$MFT` (its export rows outweigh its timeline lines) |
+| `pivots/*.jsonl` | the pinned attack samples and two synthetic `$MFT`s |
+| `report.md`, `manifest.json` (finalization) | synthetic `$MFT` |
+| complete | every input, with enough space |
+
+WLP's disk use peaks while the sorted runs are merged into `timeline.jsonl` (both are on disk) and
+drops when the runs are deleted, so a fixed free-space budget can only stop a later phase whose
+output outgrows that peak; hence one input shaped for each phase. Small files are written from a
+1 MiB buffer when they are finished, which is why the errors input needs 1.5 MB of error lines.
+
+Every failed run must exit 2, print `wlp: FAILED: <file>: <disk-full error>` and "must not be used
+as a result", never print `complete`, write nothing to stdout, leave the file it failed on absent
+under its final name, leave the earlier outputs complete and byte-identical to a complete run's,
+leave no later output, and, where a `manifest.json` exists, give `"status": "failed"` with the same
+failure text. Inputs are unchanged afterwards. A phase with no failing run fails the test, so it
+cannot pass by skipping one.
+
+Run on Linux during development (64 MiB tmpfs): 26 runs; every phase above reached, all checks
+passed. Natively on Windows (GitHub `windows-2025`, 64 MiB NTFS VHDX, 4 KiB clusters), run
+[48465072904](https://github.com/IAmForeverAloneToo/WindowsLogParser/actions/runs/48465072904):
+25 runs; every phase reached, each failure reported as `There is not enough space on the disk.
+(os error 112)`, all checks passed. CI runs it in the Linux job (tmpfs) and in the Windows job
+(NTFS volume `W:`).
+
+Two NTFS behaviours the test has to allow for: a truncated file's clusters are not counted as free
+while the file is still open, and freed space can be reported a moment after a delete. The test
+waits until the free space it expects is reported before sizing the next run.
 
 <a id="mft"></a>
 ## `$MFT` input

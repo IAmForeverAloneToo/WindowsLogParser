@@ -22,6 +22,13 @@ so the outputs are the same ([docs/zip-input.md](docs/zip-input.md)). The DFIR c
 `collection_metadata.json` and `collection.log` (host, collection time, options, whether it
 finished, its warnings and errors) are read into `manifest.json` and `report.md`.
 
+## Download
+
+Each CI run builds the portable release, `wlp-<version>-windows-x64.zip` (one `wlp.exe`, the docs,
+third-party licenses and SHA-256 sums), as the workflow artifact `wlp-windows-x64-release`, and
+smoke-tests it on Windows. What is in it, how it is built and checked, what is not verified, and
+how to check it on your own PC: [docs/release.md](docs/release.md).
+
 ## Usage
 
 ```
@@ -208,8 +215,16 @@ scripts/fetch-samples.sh .samples-shell tests/fixtures/shell-samples.lock
 WLP_SHELL_SAMPLES=.samples-shell cargo test --test shell_samples -- --include-ignored
 ```
 
+Write and finalization failures are tested by running out of disk space for real: the output goes
+to a dedicated small volume (a 64 MiB NTFS VHD on Windows, a 64 MiB tmpfs on Linux), and the test
+finds a run that fails in each write phase (see [docs/verification.md](docs/verification.md#disk-full)):
+
+```
+WLP_SMALL_VOLUME=/mnt/wlp-small WLP_PIVOT_SAMPLES=.samples-pivots cargo test --test disk_full -- --include-ignored --nocapture
+```
+
 `.github/workflows/ci.yml` runs these on Linux and natively on Windows, plus the comparisons in
-[docs/verification.md](docs/verification.md).
+[docs/verification.md](docs/verification.md), and builds and smoke-tests the release zip.
 
 ## Documents
 
@@ -223,3 +238,4 @@ WLP_SHELL_SAMPLES=.samples-shell cargo test --test shell_samples -- --include-ig
 - [docs/zip-input.md](docs/zip-input.md): reading a collection's ZIP in place, and the collector's metadata and log.
 - [docs/samples.md](docs/samples.md): sample provenance, hashes and redistribution terms.
 - [docs/verification.md](docs/verification.md): what was checked, how, the results, and what is not verified.
+- [docs/release.md](docs/release.md): the portable Windows x64 release zip: contents, build, checks, and a check to run on your own PC.
