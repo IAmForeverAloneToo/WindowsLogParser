@@ -1,6 +1,7 @@
 """Generate src/registry/artifacts/folders.rs from libyal winshl-kb data files.
 
 usage: python3 -I tools/gen_folder_tables.py <winshl-kb checkout> > src/registry/artifacts/folders.rs
+       rustfmt --edition 2021 src/registry/artifacts/folders.rs
 
 winshl-kb (https://github.com/libyal/winshl-kb, Apache-2.0, by Joachim Metz) lists
 the shell folder class identifiers observed on Windows versions

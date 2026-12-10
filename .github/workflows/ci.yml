@@ -227,7 +227,9 @@ jobs:
           git init -q "$RUNNER_TEMP/winshl-kb"
           git -C "$RUNNER_TEMP/winshl-kb" fetch -q --depth 1 https://github.com/libyal/winshl-kb "$commit"
           git -C "$RUNNER_TEMP/winshl-kb" checkout -q FETCH_HEAD
-          python3 -I tools/gen_folder_tables.py "$RUNNER_TEMP/winshl-kb" | diff - src/registry/artifacts/folders.rs
+          python3 -I tools/gen_folder_tables.py "$RUNNER_TEMP/winshl-kb" > "$RUNNER_TEMP/folders.rs"
+          rustfmt --edition 2021 "$RUNNER_TEMP/folders.rs"
+          diff "$RUNNER_TEMP/folders.rs" src/registry/artifacts/folders.rs
 
       - name: Check the l2tcsv and bodyfile exports independently, and read every bodyfile with mactime
         run: |
