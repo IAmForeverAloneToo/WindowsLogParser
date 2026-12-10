@@ -52,6 +52,14 @@ pub fn render(r: &ReportInput) -> String {
         crate::registry::DECODER,
         crate::registry::DECODER_SOURCE
     );
+    for (decoder, source, what) in crate::artifacts::DECODERS {
+        let what = match what {
+            "prefetch" => "Prefetch",
+            "recycle_bin" => "Recycle Bin ($I, INFO2)",
+            _ => "LNK and jump list",
+        };
+        let _ = writeln!(o, "- {what} decoder: {decoder} (`{source}`)");
+    }
     let _ = writeln!(
         o,
         "- Output verification: {}",

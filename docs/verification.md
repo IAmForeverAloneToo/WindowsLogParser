@@ -362,6 +362,21 @@ on Windows x64. The method and every rule's evidence are in [pivots.md](pivots.m
 - Not verified: the rules on real incident evidence or private logs (none used, by design), and
   15 rules have no labelled public sample (listed in [pivots.md](pivots.md#verification)).
 
+## Prefetch, LNK, jump lists and the Recycle Bin
+
+The checks, their results on the 1,101 pinned samples and on 13,212 damaged copies, and every
+difference from Plaso and from Eric Zimmerman's tools are in
+[shell-artifacts.md](shell-artifacts.md#how-it-is-checked). Run locally on Linux: the unit, CLI
+and synthetic artifact tests; the public-sample test (`tests/shell_samples.rs`); the independent
+byte check (`tools/verify_output.py`, 0 problems on both trees); the export readbacks and Plaso's
+bodyfile parser; and the Plaso l2tcsv comparison (every row in an explained category).
+
+Not verified outside CI: Eric Zimmerman's tools ran only in the `ez-reference` CI job on Windows
+(no compared field differs; 9 cases explained in `tests/fixtures/ez-expected.json`), and the native
+Windows runs only in the Windows CI job. `tools/verify_output.py` counts but does
+not re-read MAM-compressed Prefetch files (56 events) or the links inside automatic jump lists
+(195 events); those rest on the Plaso and Eric Zimmerman comparisons.
+
 ## ZIP input and collector metadata
 
 A collection read from its ZIP must give the outputs of the directory it extracts to. How that is

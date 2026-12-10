@@ -316,6 +316,7 @@ fn entry(
             mft: None,
             usn: None,
             registry: Some(stats),
+            details: None,
             path_not_unicode: inp.d.lossy_name,
         },
         input_changed: changed,

@@ -23,6 +23,13 @@ Rows are joined per artifact:
             rows only, also on the time meaning (the type column), and then
             MACB, source and sourcetype are compared; key rows are matched
             against whatever is left
+  prefetch, lnk, jump_list, recycle_bin
+            (file, sourcetype, the set of types, MACB, date, time, identity),
+            where identity is what names the row in both tools' short text:
+            the executable (Prefetch runs), the device path (volumes), the
+            UUID (tracker times), the shell item's name, the DestList entry
+            number, the deleted file's original path and a link's local
+            (else network) path.
 
 Every row on either side ends up in exactly one named category. With
 --expect, the counts must equal the recorded ones for NAME, and every
@@ -307,6 +314,81 @@ def compare(wlp_path, plaso_path, root):
                     note("registry_only_in_plaso%s:%s:%s:%s" % ("" if path is not None else "_no_key_path",
                                                              r["format"], r["type"], rel_of(r["filename"], root)),
                          [r["filename"], path, r["date"], r["time"]])
+    # ---------------- Prefetch, LNK, jump lists, Recycle Bin ----------------
+    SHELL_WLP = ("wlp/prefetch", "wlp/lnk", "wlp/jump_list", "wlp/recycle_bin")
+    SHELL_PLASO = ("prefetch", "lnk", "olecf", "custom_destinations", "recycle_bin", "recycle_bin_info2")
+    if any(wlp.get(f) for f in SHELL_WLP) or any(plaso.get(f) for f in SHELL_PLASO):
+        def ident(r):
+            st, short = r["sourcetype"], r["short"]
+            if st == "WinPrefetch":
+                return short.split(" was run ")[0]
+            if st == "System":
+                return short.split(" ")[0].lower().strip("{}")
+            if st == "File entry shell item":
+                m = re.match(r"Name: (.*?)(?: NTFS file reference: | Origin: |$)", short)
+                return m.group(1) if m else short
+            if st == "OLECF Dest list entry":
+                m = re.match(r"Entry: (\d+)", short)
+                return m.group(1) if m else short
+            if st == "Windows Shortcut":
+                # the local or network path, from the full description
+                labels = ("Network path|cmd arguments|env location|Relative path|Working dir"
+                          "|Icon location|Link target")
+                m = re.search(r"(?:Local|Network) path: (.*?)(?: (?:%s): |$)" % labels, r["desc"])
+                # Plaso's LNK message doubles every backslash of a path
+                path = m.group(1) if m else ""
+                return path if r["format"].startswith("wlp/") else path.replace("\\\\", "\\")
+            if st == "Recycle Bin":
+                return short[len("Deleted file: "):] if short.startswith("Deleted file: ") else short
+            return ""
+
+        def key(r, rel):
+            # psort groups events of identical data and time into one row
+            # ("Creation Time; Creation Time; Last Access Time"), so a row is
+            # keyed by the set of its descriptions
+            types = "; ".join(sorted(set(r["type"].split("; "))))
+            return (rel, r["sourcetype"], types, r["MACB"], r["date"], r["time"], ident(r))
+        a = collections.Counter(key(r, r["filename"]) for f in SHELL_WLP for r in wlp.get(f, []))
+        b = collections.Counter()
+        for f in SHELL_PLASO:
+            for r in plaso.get(f, []):
+                rel = rel_of(r["filename"], root) or r["filename"]
+                if r["sourcetype"] == "OLECF Item":
+                    # the compound file's own directory entry times (olecf_default)
+                    note("shell_only_in_plaso_olecf_item:" + rel, [rel, r["date"], r["time"]])
+                    continue
+                b[key(r, rel)] += 1
+        # Plaso writes a name holding an unpaired UTF-16 surrogate with a
+        # Python escape ("\\U0000d800"); WLP writes U+FFFD
+        SURR = re.compile(r"\\U0000d[89a-f][0-9a-f]{2}")
+        def surr(k):
+            return k[:6] + (SURR.sub("\ufffd", k[6]),)
+        b_surr = {surr(k): k for k in b if SURR.search(k[6])}
+        # psort merges events of identical data and time into one row, also
+        # across the links of one jump list that point at the same folder
+        b_loose = collections.defaultdict(list)
+        for k in b:
+            b_loose[(k[0], k[1], k[4], k[5], k[6])].append(k)
+        used_surr = set()
+        for k in set(a) | set(b):
+            if k in a and k in b:
+                cat["shell_rows_equal:" + k[1]] += 1
+            elif k in a and k in b_surr:
+                note("shell_rows_equal_but_unpaired_surrogate:%s:%s" % (k[1], k[0]), list(k))
+                used_surr.add(b_surr[k])
+            elif k in a and any(set(k[2].split("; ")) < set(q[2].split("; ")) and q in a
+                                for q in b_loose.get((k[0], k[1], k[4], k[5], k[6]), [])):
+                note("shell_wlp_row_merged_by_psort:%s:%s" % (k[1], k[0]), list(k))
+            elif k in a:
+                note("shell_only_in_wlp:%s:%s" % (k[1], k[0]), list(k))
+            elif k not in used_surr and not (k in b_surr.values() and surr(k) in a):
+                note("shell_only_in_plaso:%s:%s" % (k[1], k[0]), list(k))
+            # psort drops an event identical to one already written (the same
+            # link stored twice in one jump list); WLP writes each
+            if a.get(k, 0) > 1:
+                cat["shell_wlp_repeated_row:%s:%s" % (k[1], k[0])] += a[k] - 1
+            if b.get(k, 0) > 1:
+                cat["shell_plaso_repeated_row:%s:%s" % (k[1], k[0])] += b[k] - 1
     return cat, examples
 
 

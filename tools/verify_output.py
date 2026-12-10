@@ -30,6 +30,16 @@ input files and checks:
     data (read here, big-data cells included): the 8 FILETIME bytes, the FAT
     or POSIX integer in time.raw, or the date text in time.raw as UTF-16;
     a time placed at the key's last-write time must equal the nk's
+  - Prefetch, LNK, jump list and Recycle Bin events (artifacts/ in WLP), read here
+    from the bytes: an uncompressed Prefetch file's run time or volume creation
+    time at the event's offset; a shortcut's header times ([MS-SHLLINK] 2.1),
+    the time inside its tracker UUID (RFC 9562 5.1, the UUID found in the file's
+    bytes) and its shell items' FAT times (libyal libfwsi: the item's FAT
+    modification time, and the 0xbeef0004 block its last two bytes point at for
+    creation and access); a $I or INFO2 deletion time and original path.
+    Events inside a compound file stream (automatic jump lists) and from MAM
+    compressed Prefetch files are counted, not read: the Plaso comparison in CI
+    covers them
   - every valid time's text equals its FILETIME computed here with integer arithmetic
   - the timeline is in order
   - output SHA-256s and line counts equal the manifest's
@@ -316,6 +326,177 @@ def check_mft_event(h, o, f):
     return probs
 
 
+SHELL_ARTIFACTS = ("prefetch", "lnk", "jump_list", "recycle_bin")
+UUID_TO_FILETIME = 5748192000000000
+
+
+def event_ft(o):
+    t = o["time"]
+    if t["status"] == "valid":
+        return t["filetime"]
+    return int(t["raw"]) if t.get("raw", "").isdigit() else None
+
+
+def fat_ft(b):
+    """A FAT date then time (little-endian u16 each) as FILETIME ticks, or None."""
+    date, time = struct.unpack("<HH", b)
+    if date == 0:
+        return None
+    try:
+        dt = datetime.datetime(1980 + (date >> 9), (date >> 5) & 15, date & 31,
+                               time >> 11, (time >> 5) & 63, (time & 31) * 2)
+    except ValueError:
+        return None
+    d = dt - EPOCH
+    return (d.days * 86400 + d.seconds) * 10_000_000
+
+
+def guid_bytes(text):
+    """A GUID's 16 bytes as stored (first three groups little-endian)."""
+    h = text.strip("{}").replace("-", "")
+    b = bytes.fromhex(h)
+    return b[3::-1] + b[5:3:-1] + b[7:5:-1] + b[8:]
+
+
+def check_link(data, at, o, body, probs, counts=None):
+    """A shortcut at `at` in `data`: header, tracker or shell item times."""
+    kind = body["kind"]
+    if data[at:at + 4] != b"\x4c\x00\x00\x00":
+        probs.append("no shortcut header at offset %d" % at)
+        return
+    if kind == "target_times":
+        hdr = dict(zip(("created", "accessed", "modified"), struct.unpack_from("<3Q", data, at + 28)))
+        if o["time"]["status"] != "valid":
+            if "times" not in body:
+                # the one event of a link whose three times are all zero
+                if any(hdr.values()):
+                    probs.append("invalid target time but the header has %r" % hdr)
+                return
+            # a non-zero value that is not a usable FILETIME: its raw value
+            ft = int(o["time"]["raw"])
+        else:
+            ft = o["time"]["filetime"]
+        for name, v in hdr.items():
+            if (name in body["times"]) != (v == ft):
+                probs.append("header %s is %d, event %d with times %s" % (name, v, ft, body["times"]))
+    elif kind in ("tracker_created", "destlist_tracker_created"):
+        u = body["uuid"].replace("-", "")
+        hi = int(u[12:16], 16)
+        if hi >> 12 != 1:
+            probs.append("uuid %s is not version 1" % body["uuid"])
+            return
+        ft = ((hi & 0xFFF) << 48 | int(u[8:12], 16) << 32 | int(u[0:8], 16)) - UUID_TO_FILETIME
+        if ft != event_ft(o):
+            probs.append("uuid time %d, event %s" % (ft, event_ft(o)))
+        if kind == "tracker_created" and guid_bytes(body["uuid"]) not in data[at:]:
+            probs.append("uuid %s not in the shortcut's bytes" % body["uuid"])
+    elif kind == "shell_item_times":
+        flags = struct.unpack_from("<I", data, at + 20)[0]
+        if not flags & 1:
+            probs.append("shell item event but the shortcut has no target ID list")
+            return
+        size = struct.unpack_from("<H", data, at + 76)[0]
+        pos, end, idx = at + 78, at + 78 + size, 0
+        want = o["locator"]["shell_item"]
+        while pos + 2 <= end:
+            n = struct.unpack_from("<H", data, pos)[0]
+            if n < 2:
+                break
+            if idx == want:
+                item = data[pos:pos + n]
+                base = 10 if item[2] == 0x74 and item[6:10] == b"CFSF" else 0
+                times = {"modified": fat_ft(item[base + 8:base + 12])}
+                # The item's last two bytes give the offset of its first extension
+                # block (libyal libfwsi); a 0xbeef0004 block of version 3 or later
+                # holds the creation and access times at 8 and 12. When no such
+                # block is where the item says (damaged items), WLP keeps the
+                # decoder's reading, which this check cannot repeat: it then checks
+                # the modification time only and counts the item.
+                ext = struct.unpack_from("<H", item, n - 2)[0]
+                checked = ("created", "accessed", "modified")
+                if 14 <= ext and ext + 8 <= n:
+                    bsize, bver = struct.unpack_from("<HH", item, ext)
+                    ok = (bsize >= 22 and ext + bsize <= n and bver >= 3
+                          and struct.unpack_from("<I", item, ext + 4)[0] == 0xBEEF0004)
+                else:
+                    ok = False
+                if ok:
+                    times["created"] = fat_ft(item[ext + 8:ext + 12])
+                    times["accessed"] = fat_ft(item[ext + 12:ext + 16])
+                elif any(t in body["times"] for t in ("created", "accessed")):
+                    checked = ("modified",)
+                    if counts is not None:
+                        counts["shell_item_extension_block_not_at_recorded_offset"] += 1
+                ft = event_ft(o)
+                for name in checked:
+                    if (name in body["times"]) != (times.get(name) == ft):
+                        probs.append("shell item %d %s is %s, event %s with times %s" % (
+                            idx, name, times.get(name), ft, body["times"]))
+                return
+            pos += n
+            idx += 1
+        probs.append("shell item %d not found" % want)
+    else:
+        probs.append("unknown link event kind %r" % kind)
+
+
+def check_shell_event(h, o, f, counts):
+    """Prefetch, LNK, jump list and Recycle Bin events, from the bytes."""
+    probs = []
+    a = o["source"]["artifact"]
+    loc = o["locator"]
+    body = o[a]
+    kind = body["kind"]
+    h.seek(0)
+    data = h.read()
+    if a == "prefetch":
+        if body["compressed"]:
+            counts["prefetch_compressed_not_read"] += 1
+            return probs
+        if data[4:8] != b"SCCA" or "file_offset" not in loc:
+            probs.append("uncompressed Prefetch event without SCCA header or file offset")
+            return probs
+        v = struct.unpack_from("<Q", data, loc["file_offset"])[0]
+        if v != event_ft(o):
+            probs.append("Prefetch %s: %d at offset %d, event %s" % (kind, v, loc["file_offset"], event_ft(o)))
+        if kind == "run":
+            version = struct.unpack_from("<I", data, 0)[0]
+            # file information starts at 84: last run time(s) at 36 (version 17) or 44
+            first = 84 + (36 if version == 17 else 44)
+            if loc["file_offset"] != first + 8 * body["run_slot"]:
+                probs.append("run slot %d at offset %d, expected %d" % (body["run_slot"], loc["file_offset"], first + 8 * body["run_slot"]))
+        counts["prefetch_read"] += 1
+    elif a == "recycle_bin":
+        if data[:8] in (b"\x01" + b"\x00" * 7, b"\x02" + b"\x00" * 7):
+            version = data[0]
+            v = struct.unpack_from("<Q", data, 16)[0]
+            if version == 1:
+                path = data[24:24 + 520].decode("utf-16-le", "replace").split("\x00")[0]
+            else:
+                n = struct.unpack_from("<I", data, 24)[0]
+                path = data[28:28 + 2 * n].decode("utf-16-le", "replace").rstrip("\x00")
+        else:
+            rec = loc["file_offset"]
+            v = struct.unpack_from("<Q", data, rec + 268)[0]
+            path = data[rec + 280:rec + 800].decode("utf-16-le", "replace").split("\x00")[0]
+        if v != event_ft(o):
+            probs.append("deletion time %d, event %s" % (v, event_ft(o)))
+        if path != body["original_path"]:
+            probs.append("original path %r, event %r" % (path, body["original_path"]))
+        counts["recycle_bin_read"] += 1
+    elif a == "lnk":
+        check_link(data, 0, o, body, probs, counts)
+        counts["lnk_read"] += 1
+    elif a == "jump_list":
+        if kind == "destlist_entry" or "stream" in loc:
+            counts["jump_list_in_compound_file_not_read"] += 1
+            return probs
+        link = dict(body["link"], kind=kind)
+        check_link(data, loc["file_offset"], o, link, probs, counts)
+        counts["jump_list_custom_read"] += 1
+    return probs
+
+
 def main(out, inp):
     problems = []
     m = json.load(open(os.path.join(out, "manifest.json"), encoding="utf-8"))
@@ -342,6 +523,7 @@ def main(out, inp):
             problems.append(name + ": line or byte count differs from manifest")
     ev = collections.Counter()
     reg_counts = collections.Counter()
+    shell_counts = collections.Counter()
     handles = {}
     prev = None
     n = 0
@@ -372,6 +554,8 @@ def main(out, inp):
                 problems.extend("event line %d: %s" % (n, p) for p in check_mft_event(h, o, f))
             elif s.get("artifact") == "usn":
                 problems.extend(check_usn_record(h, n, f["relative_path"], o))
+            elif s.get("artifact") in SHELL_ARTIFACTS:
+                problems.extend("event line %d: %s" % (n, p) for p in check_shell_event(h, o, f, shell_counts))
             else:
                 h.seek(loc["file_offset"])
                 hdr = h.read(24)
@@ -391,7 +575,7 @@ def main(out, inp):
                     if ft != o["written_time"].get("filetime") and o["written_time"]["status"] == "valid":
                         problems.append("event line %d: header FILETIME %d, event says %s" % (n, ft, o["written_time"].get("filetime")))
             for tk in ("time", "written_time"):
-                if tk not in o and s.get("artifact") in ("mft", "usn", "registry_hive"):
+                if tk not in o and s.get("artifact") in ("mft", "usn", "registry_hive") + SHELL_ARTIFACTS:
                     continue
                 t = o[tk]
                 if t["status"] == "valid":
@@ -403,7 +587,9 @@ def main(out, inp):
                 else:
                     problems.append("event line %d: bad time status" % n)
             key = (0, o["time"]["filetime"]) if o["time"]["status"] == "valid" else (1, 0)
-            key = key + (s["relative_path"].encode("utf-8"), loc["file_offset"])
+            # the new artifacts break ties by the event's index in its file
+            tie = loc["item"] if s.get("artifact") in SHELL_ARTIFACTS else loc["file_offset"]
+            key = key + (s["relative_path"].encode("utf-8"), tie)
             if prev is not None and key < prev:
                 problems.append("event line %d: out of order" % n)
             prev = key
@@ -456,6 +642,7 @@ def main(out, inp):
         "files": len(files),
         "by_disposition": dict(sorted(disp.items())),
         "registry_key_events": dict(sorted(reg_counts.items())),
+        "artifact_events": dict(sorted(shell_counts.items())),
         "problems": problems[:50],
         "problem_count": len(problems),
     }

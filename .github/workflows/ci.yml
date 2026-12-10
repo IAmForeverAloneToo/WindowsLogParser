@@ -60,6 +60,9 @@ jobs:
             | sha256sum -c -
           sudo apt-get install -y -q ./libfsntfs-utils_20200921-2.1build1_amd64.deb ./libfsntfs1t64_20200921-2.1build1_amd64.deb
 
+      - name: The vendored sootmark-shell is the published 0.3.0 crate plus vendor/sootmark-shell.patch only
+        run: bash scripts/check-vendor.sh
+
       - name: Format and lint
         run: |
           cargo fmt --check
@@ -74,15 +77,17 @@ jobs:
           bash scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
           bash scripts/fetch-samples.sh .samples-registry-artifacts tests/fixtures/registry-artifact-samples.lock
           bash scripts/fetch-samples.sh .samples-pivots tests/fixtures/pivot-samples.lock
+          bash scripts/fetch-samples.sh .samples-shell tests/fixtures/shell-samples.lock
 
       - name: Fetch pinned public USN journal samples and build their evidence tree (verified by SHA-256)
         run: |
           bash scripts/fetch-samples.sh .usn-samples/fetched tests/fixtures/usn-samples.lock
           FSNTFSINFO_OUT="$RUNNER_TEMP/fsntfsinfo-plaso.txt" bash scripts/prepare-usn-samples.sh .usn-samples/fetched .usn-samples/tree
 
-      - name: Sample tests (EVTX mixed tree, determinism, write failure; USN sample journals and damage; registry Windows-recovered hive, mixed tree, determinism; analyst pivots on attack and benign samples)
+      - name: Sample tests (EVTX mixed tree, determinism, write failure; USN sample journals and damage; registry Windows-recovered hive, mixed tree, determinism; analyst pivots on attack and benign samples; Prefetch, LNK, jump lists, Recycle Bin)
         env:
           WLP_SAMPLES: ${{ github.workspace }}/.samples
+          WLP_SHELL_SAMPLES: ${{ github.workspace }}/.samples-shell
           WLP_PIVOT_SAMPLES: ${{ github.workspace }}/.samples-pivots
           WLP_USN_SAMPLES: ${{ github.workspace }}/.usn-samples/tree
           WLP_REGISTRY_SAMPLES: ${{ github.workspace }}/.samples-registry
@@ -222,7 +227,26 @@ jobs:
           python3 -I tools/verify_output.py "$RUNNER_TEMP/out-reg-linux" .samples-registry/input
           python3 -I tools/verify_pivots.py "$RUNNER_TEMP/out-reg-linux" src/pivots/rules.json
 
-      - name: Registry and USN sample trees as ZIPs equal their directory runs
+      - name: Run wlp on the Prefetch, LNK, jump list and Recycle Bin samples (expect exit 0) and check the output independently
+        run: |
+          ./target/release/wlp timeline .samples-shell --out "$RUNNER_TEMP/out-shell-linux" --evidence-instance shell-samples --bodyfile
+          cat "$RUNNER_TEMP/out-shell-linux/report.md"
+          python3 -I tools/verify_output.py "$RUNNER_TEMP/out-shell-linux" .samples-shell
+          python3 -I tools/verify_pivots.py "$RUNNER_TEMP/out-shell-linux" src/pivots/rules.json
+
+      - name: Damaged copies of the Prefetch, LNK, jump list and Recycle Bin samples end in bounded time, with every event still matching the bytes
+        run: |
+          python3 -I tools/shell-eval/mutate.py .samples-shell "$RUNNER_TEMP/shell-mutated" 12
+          set +e
+          timeout 600 ./target/release/wlp timeline "$RUNNER_TEMP/shell-mutated" --out "$RUNNER_TEMP/out-shell-mutated" --evidence-instance mutated
+          rc=$?
+          set -e
+          echo "wlp exit status: $rc"
+          test "$rc" -eq 3
+          python3 -I tools/verify_output.py "$RUNNER_TEMP/out-shell-mutated" "$RUNNER_TEMP/shell-mutated" > "$RUNNER_TEMP/out-shell-mutated-check.json" || { cat "$RUNNER_TEMP/out-shell-mutated-check.json"; exit 1; }
+          python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m["status"], m["totals"])' "$RUNNER_TEMP/out-shell-mutated/manifest.json"
+
+      - name: Registry, USN and shell sample trees as ZIPs equal their directory runs
         run: |
           Z="$RUNNER_TEMP/zips"; mkdir -p "$Z"
           (cd .samples-registry/input && zip -qr -X "$Z/registry.zip" .)
@@ -235,6 +259,16 @@ jobs:
           (cd .usn-samples/tree && zip -qr -X "$Z/usn.zip" .)
           ./target/release/wlp timeline "$Z/usn.zip" --out "$RUNNER_TEMP/out-usn-zip" --evidence-instance usn-samples --bodyfile
           python3 -I tools/compare_runs.py --input-may-differ "$RUNNER_TEMP/out-usn-linux" "$RUNNER_TEMP/out-usn-zip"
+          # Python's zipfile marks non-ASCII names as UTF-8; Info-ZIP here leaves
+          # them unmarked, which WLP reads as code page 437 (with a warning).
+          python3 -I -c 'import os, sys, zipfile
+          z = zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED)
+          for d, _, fs in os.walk(sys.argv[1]):
+              for f in sorted(fs):
+                  z.write(os.path.join(d, f), os.path.relpath(os.path.join(d, f), sys.argv[1]))
+          z.close()' .samples-shell "$Z/shell.zip"
+          ./target/release/wlp timeline "$Z/shell.zip" --out "$RUNNER_TEMP/out-shell-zip" --evidence-instance shell-samples --bodyfile
+          python3 -I tools/compare_runs.py --input-may-differ "$RUNNER_TEMP/out-shell-linux" "$RUNNER_TEMP/out-shell-zip"
 
       - name: Compare with yarp key by key, Windows-recovered hives and published time-zone values
         run: |
@@ -278,7 +312,7 @@ jobs:
 
       - name: Check the l2tcsv and bodyfile exports independently, and read every bodyfile with mactime
         run: |
-          for o in out-linux out-synth out-usn-linux out-reg-linux out-art-linux; do
+          for o in out-linux out-synth out-usn-linux out-reg-linux out-art-linux out-shell-linux; do
             echo "== $o"
             python3 -I tools/verify_exports.py "$RUNNER_TEMP/$o" --require l2tcsv,bodyfile > "$RUNNER_TEMP/$o-exports.json" || { cat "$RUNNER_TEMP/$o-exports.json"; exit 1; }
             python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print({k: (v["rows"], v["skipped"]) for k, v in d["exports"].items()})' "$RUNNER_TEMP/$o-exports.json"
@@ -327,7 +361,7 @@ jobs:
       - name: Read every WLP bodyfile with Plaso's bodyfile parser, every line accounted for
         run: |
           P="$RUNNER_TEMP/plaso-venv/bin"; R="$RUNNER_TEMP/plaso-ref"; mkdir -p "$R"
-          for o in out-linux out-synth out-usn-linux out-reg-linux out-art-linux; do
+          for o in out-linux out-synth out-usn-linux out-reg-linux out-art-linux out-shell-linux; do
             echo "== $o"
             "$P/log2timeline" --quiet --status_view none --parsers bodyfile --storage-file "$R/body-$o.plaso" "$RUNNER_TEMP/$o/timeline.body" > /dev/null
             "$P/psort" --status_view none -o l2tcsv -w "$R/body-$o.l2t.csv" "$R/body-$o.plaso" > /dev/null
@@ -335,7 +369,7 @@ jobs:
             rm -f "$R/body-$o.plaso" "$R/body-$o.l2t.csv"
           done
 
-      - name: Compare WLP's l2tcsv with Plaso's own l2tcsv (EVTX, $MFT, USN, registry), every row accounted for
+      - name: Compare WLP's l2tcsv with Plaso's own l2tcsv (EVTX, $MFT, USN, registry, Prefetch, LNK, jump lists, Recycle Bin), every row accounted for
         run: |
           P="$RUNNER_TEMP/plaso-venv/bin"; R="$RUNNER_TEMP/plaso-ref"; mkdir -p "$R"
           l2t() { name=$1; shift; "$P/log2timeline" --quiet --status_view none --parsers "$1" --storage-file "$R/$name.plaso" "$2" > /dev/null
@@ -353,6 +387,15 @@ jobs:
             --map 'NTFS:\$Extend\$UsnJrnl:$J=vol/$Extend/$J' --map 'NTFS:\$MFT=vol/$MFT'
           l2t registry winreg "$PWD/.samples-registry/input"
           compare registry "$RUNNER_TEMP/out-reg-linux/timeline.l2t.csv" "$R/registry.l2t.csv" "$PWD/.samples-registry/input"
+          # One Plaso run per parser group: with all of them in one run over the tree,
+          # Plaso 20261027 leaves ez-prefetch/Win10/DEVENV.EXE-854D7862.pf unparsed
+          # (docs/shell-artifacts.md). The four outputs are joined under one header.
+          l2t shell-prefetch prefetch "$PWD/.samples-shell"
+          l2t shell-lnk lnk "$PWD/.samples-shell"
+          l2t shell-olecf olecf,custom_destinations "$PWD/.samples-shell"
+          l2t shell-recycle recycle_bin,recycle_bin_info2 "$PWD/.samples-shell"
+          { head -n1 "$R/shell-prefetch.l2t.csv"; for g in prefetch lnk olecf recycle; do tail -n +2 "$R/shell-$g.l2t.csv"; done; } > "$R/shell.l2t.csv"
+          compare shell "$RUNNER_TEMP/out-shell-linux/timeline.l2t.csv" "$R/shell.l2t.csv" "$PWD/.samples-shell"
 
       - name: Compare registry value events with Plaso's winreg plugins, every event accounted for
         run: |
@@ -445,6 +488,19 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
+          name: linux-shell-outputs
+          path: |
+            ${{ runner.temp }}/out-shell-linux/timeline.jsonl
+            ${{ runner.temp }}/out-shell-linux/errors.jsonl
+            ${{ runner.temp }}/out-shell-linux/report.md
+            ${{ runner.temp }}/out-shell-linux/manifest.json
+            ${{ runner.temp }}/out-shell-linux/timeline.l2t.csv
+            ${{ runner.temp }}/out-shell-linux/timeline.body
+            ${{ runner.temp }}/out-shell-linux/pivots/
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
           name: usn-linux-outputs
           path: |
             ${{ runner.temp }}/out-usn-linux/timeline.jsonl
@@ -521,6 +577,7 @@ jobs:
           bash scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
           bash scripts/fetch-samples.sh .samples-registry-artifacts tests/fixtures/registry-artifact-samples.lock
           bash scripts/fetch-samples.sh .samples-pivots tests/fixtures/pivot-samples.lock
+          bash scripts/fetch-samples.sh .samples-shell tests/fixtures/shell-samples.lock
 
       - uses: actions/download-artifact@v4
         with:
@@ -536,6 +593,7 @@ jobs:
           export WLP_USN_SAMPLES="$(cygpath -w "$PWD/.usn-samples/tree")"
           export WLP_REGISTRY_SAMPLES="$(cygpath -w "$PWD/.samples-registry")"
           export WLP_PIVOT_SAMPLES="$(cygpath -w "$PWD/.samples-pivots")"
+          export WLP_SHELL_SAMPLES="$(cygpath -w "$PWD/.samples-shell")"
           cargo test --locked --release -- --include-ignored --skip disk_full_in_every_write_phase_is_surfaced
 
       # A real NTFS volume of 64 MiB in a VHDX, so WLP runs out of disk space for
@@ -785,6 +843,21 @@ jobs:
           ./winbin/wlp-gnu.exe timeline .samples-pivots --out "$RUNNER_TEMP/out-pivots-gnu" --evidence-instance pivot-samples
           python -I tools/compare_runs.py "$RUNNER_TEMP/out-pivots-win" "$RUNNER_TEMP/out-pivots-gnu"
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-shell-outputs
+          path: linux-shell-outputs
+
+      - name: Prefetch, LNK, jump lists and Recycle Bin natively on Windows (MSVC and cross-built exe), equal to Linux output
+        run: |
+          ./target/release/wlp.exe timeline .samples-shell --out "$RUNNER_TEMP/out-shell-win" --evidence-instance shell-samples --bodyfile
+          python -I tools/verify_output.py "$RUNNER_TEMP/out-shell-win" .samples-shell
+          python -I tools/verify_exports.py "$RUNNER_TEMP/out-shell-win" --require l2tcsv,bodyfile > "$RUNNER_TEMP/out-shell-win-exports.json" || { cat "$RUNNER_TEMP/out-shell-win-exports.json"; exit 1; }
+          python -I tools/verify_pivots.py "$RUNNER_TEMP/out-shell-win" src/pivots/rules.json
+          python -I tools/compare_runs.py linux-shell-outputs "$RUNNER_TEMP/out-shell-win"
+          ./winbin/wlp-gnu.exe timeline .samples-shell --out "$RUNNER_TEMP/out-shell-gnu" --evidence-instance shell-samples --bodyfile
+          python -I tools/compare_runs.py "$RUNNER_TEMP/out-shell-win" "$RUNNER_TEMP/out-shell-gnu"
+
       - name: Refuses the live event log directory without reading it
         run: |
           out="$RUNNER_TEMP/out-live"
@@ -1026,4 +1099,96 @@ jobs:
           "timeline.jsonl sha256 $h"
           if ($h -ne '7d243d8fb73e3aa476479f8313aaff2a47be621eba1a93f9ca2017f015999844') { throw "timeline.jsonl differs from docs/release.md" }
           $r = (Get-FileHash -Algorithm SHA256 C:\wlp-smoke\pc-check\out\report.md).Hash.ToLower()
-          if ($r -ne '4af09058eedad74f0164360ba9101c7850d64e6d72707b2e9109bfbacca9938e') { throw "report.md differs from docs/release.md ($r)" }
+          if ($r -ne 'e35b54eb95adbbdba41e83b0e3af03d67b383e3eaf5319415764ec965c2bcee7') { throw "report.md differs from docs/release.md ($r)" }
+
+  # Eric Zimmerman's PECmd, LECmd, JLECmd and RBCmd are the second public
+  # reference for Prefetch, LNK, jump lists and the Recycle Bin (Plaso is the
+  # first, in the Linux job). They are test references only; WLP never runs or
+  # links them. The download URLs are not versioned, so each zip is pinned by
+  # SHA-256: a new release fails this job until the pin is updated and every
+  # difference it brings is accounted for again.
+  ez-reference:
+    name: Compare with Eric Zimmerman's tools (Prefetch, LNK, jump lists, Recycle Bin), native Windows
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      EZ_DT: "yyyy-MM-dd HH:mm:ss.fffffff"
+    steps:
+      - name: Check out (SHA-256 object format)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git config --global core.autocrlf false
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Build release binary (MSVC, static CRT)
+        run: cargo build --locked --release
+
+      - name: Fetch the pinned Prefetch, LNK, jump list and Recycle Bin samples (verified by SHA-256)
+        run: bash scripts/fetch-samples.sh .samples-shell tests/fixtures/shell-samples.lock
+
+      - name: Run wlp.exe on the samples (expect exit 0)
+        run: ./target/release/wlp.exe timeline .samples-shell --out "$RUNNER_TEMP/out-shell" --evidence-instance shell-samples
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Download PECmd, LECmd, JLECmd and RBCmd (pinned by SHA-256)
+        run: |
+          mkdir -p "$RUNNER_TEMP/ez" && cd "$RUNNER_TEMP/ez"
+          for t in PECmd LECmd JLECmd RBCmd; do
+            curl -sSfL --retry 4 -o "$t.zip" "https://download.ericzimmermanstools.com/net/$t.zip"
+          done
+          printf '%s  %s\n' \
+            d5a7c0bfb45c854076829bbb11ad73eb68cf977328ffad64b833aeacdcec50ea PECmd.zip \
+            629efb8851444e1f027cf50fb4267adb58152d0ca0cef34f35d2a14fa078df92 LECmd.zip \
+            cb36bda2bb2a254b2b886c4a31dfa481fec20ae41a68a5744a9522dedaef54cd JLECmd.zip \
+            556acae3b192bddc4b320245112d3fa1c06492e6e9b23d1391b80347bf26bac5 RBCmd.zip \
+            | sha256sum -c -
+          # Python's zipfile, not unzip: Git Bash on some runner images has no unzip.
+          for t in PECmd LECmd JLECmd RBCmd; do python -I -m zipfile -e "$t.zip" "$t"; done
+          ls PECmd LECmd JLECmd RBCmd
+
+      - name: Run the four tools on the staged samples
+        run: |
+          S="$RUNNER_TEMP/ez-stage"; C="$RUNNER_TEMP/ez-csv"; E="$RUNNER_TEMP/ez"
+          python -I tools/shell-eval/ez_compare.py stage .samples-shell "$RUNNER_TEMP/out-shell" "$S"
+          # The tools print times in the machine's zone (DateTimeOffset.FromFileTime): require UTC.
+          tz=$(MSYS_NO_PATHCONV=1 tzutil /g); echo "time zone: $tz"
+          test "$tz" = "UTC"
+          for t in PECmd LECmd JLECmd RBCmd; do
+            l=$(echo "$t" | tr 'A-Z' 'a-z')
+            mkdir -p "$C/$l"
+            echo "== $t"
+            set +e
+            dotnet "$E/$t/$t.dll" -d "$(cygpath -w "$S/$l")" --csv "$(cygpath -w "$C/$l")" --dt "$EZ_DT" -q > "$C/$l.log" 2>&1
+            rc=$?
+            set -e
+            tail -n 25 "$C/$l.log"
+            echo "$t exit status: $rc"
+            test "$rc" -eq 0
+          done
+
+      - name: Compare, every field of every file accounted for
+        run: |
+          python -I tools/shell-eval/ez_compare.py compare "$RUNNER_TEMP/out-shell" "$RUNNER_TEMP/ez-stage" "$RUNNER_TEMP/ez-csv" \
+            --expect tests/fixtures/ez-expected.json --observed "$RUNNER_TEMP/ez-csv/observed.json"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ez-comparison
+          path: ${{ runner.temp }}/ez-csv/
+          retention-days: 7

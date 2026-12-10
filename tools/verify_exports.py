@@ -10,7 +10,7 @@ checks, row by row:
     (whole seconds, rounded toward the past), timezone "UTC"; the
     "00/00/0000", "--:--:--", "-" placeholders and a "no valid time" note
     exactly when the time is not valid; MACB as the artifact's mapping
-    defines it (docs/exports.md); filename = relative path; inode; version 2;
+    defines it (docs/exports.md, docs/shell-artifacts.md); filename = relative path; inode; version 2;
     extra starting with source_id, then relative_path, evidence_instance,
     artifact and every locator key=value, time_utc at full precision
   - body file: 11 '|'-separated fields, the name decoded from %XX as mactime
@@ -77,6 +77,22 @@ def expected_macb(o):
     if a == "registry_hive":
         # key_last_write, and the value parsers' times (docs/exports.md)
         return REGISTRY_FIELD_MACB.get(o["time"]["field"], "....")
+    if a == "prefetch":
+        b = o["prefetch"]
+        if b["kind"] == "volume_created":
+            return "...B"
+        # Plaso: "Last Time Executed" is .A..; "Previous Last Time Executed" has no letter
+        return ".A.." if b["run_slot"] == 0 else "...."
+    if a == "recycle_bin":
+        return "M..."  # Plaso: "Content Deletion Time"
+    if a in ("lnk", "jump_list"):
+        b = o[a]
+        if b["kind"] in ("tracker_created", "destlist_tracker_created"):
+            return "...B"
+        if b["kind"] == "destlist_entry":
+            return "M..."
+        link = b if a == "lnk" else b["link"]
+        return link["macb"]
     return "...."
 
 
