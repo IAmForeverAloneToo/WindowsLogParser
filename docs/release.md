@@ -60,10 +60,22 @@ and no Rust toolchain is used. On each:
 
 ## Not verified
 
-- **Windows 10, and Windows 11 on x64.** GitHub has no Windows 10 or Windows 11 x64 runner image
-  for this repository (its x64 Windows images are Windows Server; the Windows 11 Desktop image
-  exists only for paid larger runners of organizations). Windows 11 is covered only on ARM64,
-  with `wlp.exe` emulated. The check below is how to close this on a real PC.
+- **Windows 11 on x64.** GitHub has no Windows 10 or Windows 11 x64 runner image for this
+  repository (its x64 Windows images are Windows Server; the Windows 11 Desktop image exists only
+  for paid larger runners of organizations). Windows 11 is covered only on ARM64, with `wlp.exe`
+  emulated. Windows 10 was checked by hand once (below); later builds are not re-checked there.
+
+## Checked on a Windows 10 PC
+
+On 2026-12-10 the 0.1.0 zip from CI run
+[48477691125](https://github.com/IAmForeverAloneToo/WindowsLogParser/actions/runs/48477691125)
+(zip SHA-256 `4e4d4a65cc8ba75a02000b94a4a9a06007996aabd07373f5eee08269a8ecb433`, built from commit
+`8ee4d97`) was run by hand with the steps below on a Windows 10 Pro x64 PC, version 10.0.19045
+(22H2), as the signed-in user from a normal PowerShell window: the zip hash matched,
+`wlp.exe --version` ran, and the PC check exited 0 with `wlp: complete: 1 file(s), 2261
+event(s)`; the sample, `timeline.jsonl` (`7d243d8f…`) and `report.md` (`8643d8b2…`, the 0.1.0
+value) hashes all matched. That PC's output is byte-for-byte the output of Linux and of the CI
+Windows runners for that input.
 - **Code signing.** `wlp.exe` is not signed. Windows SmartScreen may warn when it is started from
   Explorer after a download; running it from a PowerShell or Command Prompt window is the
   expected use.

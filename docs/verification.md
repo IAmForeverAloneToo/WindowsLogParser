@@ -114,11 +114,12 @@ check fails on any change in these counts, in either direction.
   memory should not grow with input size, but nothing over about 100 MB of input was run.
 - **Long paths and non-Unicode names on Windows.** Discovery records non-Unicode names with
   replacement characters (`path_not_unicode` in the manifest); this was not exercised on Windows.
-- **Windows 10, and Windows 11 on x64.** No GitHub-hosted runner offers them for this repository.
+- **Windows 11 on x64.** No GitHub-hosted runner offers Windows 10 or 11 x64 for this repository.
   The release zip is smoke-tested on Windows Server 2025 and 2022 (x64) and on Windows 11 ARM64,
   where `wlp.exe` runs under x64 emulation ([release.md](release.md#how-the-release-is-checked)).
-  A real Windows 10 or 11 x64 PC is still to be checked, with the steps in
-  [release.md](release.md#check-it-on-your-own-windows-10-or-11-pc).
+  The 0.1.0 zip was also run by hand on a Windows 10 Pro 22H2 x64 PC, with matching output
+  hashes ([release.md](release.md#checked-on-a-windows-10-pc)); Windows 11 on x64 hardware has not
+  been run.
 - **Private or customer evidence.** None was used, by design.
 
 <a id="disk-full"></a>
