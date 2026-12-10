@@ -107,7 +107,10 @@ fetch a public sample; everything after it can run with the network off.
    ```
    Expected: `wlp: complete: 1 file(s), 2261 event(s), 0 error line(s), ...`, exit status `0`,
    timeline.jsonl `7d243d8fb73e3aa476479f8313aaff2a47be621eba1a93f9ca2017f015999844`, and report.md
-   `8643d8b24f503716a06800e29c2c92777552cc6c1cde56baadcd107846b6588c`.
+   `4af09058eedad74f0164360ba9101c7850d64e6d72707b2e9109bfbacca9938e`. A zip built before the
+   registry value parsers were added (PR 15), such as the one in run 48477691125, gives the same
+   timeline.jsonl and report.md `8643d8b24f503716a06800e29c2c92777552cc6c1cde56baadcd107846b6588c`:
+   its report lists fewer pivot rules and a shorter scope line.
 6. Send back the Windows edition, version and architecture from the last command, the exit
    status and the two hashes. Matching hashes mean the PC produced byte-for-byte the output that
    Linux and the CI Windows runners produce. Delete `$HOME\wlp-check` afterwards.

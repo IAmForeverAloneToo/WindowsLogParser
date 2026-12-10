@@ -1026,4 +1026,4 @@ jobs:
           "timeline.jsonl sha256 $h"
           if ($h -ne '7d243d8fb73e3aa476479f8313aaff2a47be621eba1a93f9ca2017f015999844') { throw "timeline.jsonl differs from docs/release.md" }
           $r = (Get-FileHash -Algorithm SHA256 C:\wlp-smoke\pc-check\out\report.md).Hash.ToLower()
-          if ($r -ne '8643d8b24f503716a06800e29c2c92777552cc6c1cde56baadcd107846b6588c') { throw "report.md differs from docs/release.md ($r)" }
+          if ($r -ne '4af09058eedad74f0164360ba9101c7850d64e6d72707b2e9109bfbacca9938e') { throw "report.md differs from docs/release.md ($r)" }
