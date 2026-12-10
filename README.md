@@ -14,7 +14,11 @@ which are replayed in memory only ([docs/registry.md](docs/registry.md)), and Pr
 (Windows XP to 11, compressed ones included), shortcuts (LNK), automatic and custom jump lists and
 the Recycle Bin's `$I` and `INFO2` files ([docs/shell-artifacts.md](docs/shell-artifacts.md)),
 and the Program Compatibility Assistant's databases, SetupAPI logs, the Windows Firewall log,
-PowerShell transcripts and Defender's DetectionHistory files ([docs/text-logs.md](docs/text-logs.md)).
+PowerShell transcripts and Defender's DetectionHistory files ([docs/text-logs.md](docs/text-logs.md)),
+and the browser databases of Chromium-family browsers (Chrome, Edge, Brave, Vivaldi, Opera) and
+Firefox: history, downloads, cookies, autofill, bookmarks and extension activity, read from the file
+alone and, when the `-wal` or a hot `-journal` was collected beside it, also as the browser would
+see it, with every event saying which ([docs/browser.md](docs/browser.md)).
 It records the time zone that the collected SYSTEM hive was set to, and uses it for one thing
 only: converting the times that SetupAPI, the firewall log and transcripts write in local time,
 which keep the time as written beside the UTC value. The analysis host's zone is never used.
@@ -223,6 +227,8 @@ scripts/fetch-samples.sh .samples-shell tests/fixtures/shell-samples.lock
 WLP_SHELL_SAMPLES=.samples-shell cargo test --test shell_samples -- --include-ignored
 scripts/fetch-samples.sh .samples-logs tests/fixtures/logs-samples.lock
 WLP_LOGS_SAMPLES=.samples-logs cargo test --test logs_samples -- --include-ignored
+scripts/fetch-samples.sh .samples-browser tests/fixtures/browser-samples.lock
+WLP_BROWSER_SAMPLES=.samples-browser cargo test --test browser_samples -- --include-ignored
 ```
 
 Write and finalization failures are tested by running out of disk space for real: the output goes
@@ -246,6 +252,7 @@ WLP_SMALL_VOLUME=/mnt/wlp-small WLP_PIVOT_SAMPLES=.samples-pivots cargo test --t
 - [docs/shell-artifacts.md](docs/shell-artifacts.md): Prefetch, LNK, jump lists and the Recycle Bin: detection, events, the decoder fixes, and their verification against Plaso and Eric Zimmerman's tools.
 - [docs/shell-decoder-evaluation.md](docs/shell-decoder-evaluation.md): why those decoders are the `sootmark-*` crates.
 - [docs/text-logs.md](docs/text-logs.md): PCA, SetupAPI, the Windows Firewall log, PowerShell transcripts and Defender detection history: why WLP reads them itself, local time conversion, and their verification against Plaso and a second reference.
+- [docs/browser.md](docs/browser.md): Chromium-family and Firefox databases: what is read, time encodings, write-ahead logs and hot journals, and their verification against Plaso and Hindsight.
 - [docs/zip-input.md](docs/zip-input.md): reading a collection's ZIP in place, and the collector's metadata and log.
 - [docs/samples.md](docs/samples.md): sample provenance, hashes and redistribution terms.
 - [docs/verification.md](docs/verification.md): what was checked, how, the results, and what is not verified.

@@ -30,6 +30,15 @@ Rows are joined per artifact:
             (SetupAPI, firewall), the user (transcripts) and the SHA-256
             (Defender); Plaso's Defender "Recorded Time" row is compared with
             WLP's tracking-start row of the last resource that has one
+  browser   (WEBHIST rows) as sets of (file, sourcetype, type, date, time):
+            psort groups a record's same-second times into one row and drops
+            repeated events, so a Plaso row adds one key per type; Plaso's
+            rows for "<db>-wal" (its pass with the WAL applied) count under
+            <db>, where WLP writes both views; the MACB letters of
+            single-type rows are compared per (sourcetype, type). Being a
+            set comparison at whole seconds, it cannot see a row whose key
+            another row of the same file already supplies: the exact,
+            event-by-event comparison is tools/browser-eval/plaso_browser.py
   prefetch, lnk, jump_list, recycle_bin
             (file, sourcetype, the set of types, MACB, date, time, identity),
             where identity is what names the row in both tools' short text:
@@ -476,6 +485,55 @@ def compare(wlp_path, plaso_path, root):
         for k, n in (b - a).items():
             for _ in range(n):
                 note("logs_only_in_plaso:%s:%s" % (k[1], k[0]), list(k))
+    # ---------- browser databases (WEBHIST) ----------
+    w_web = [r for f, rs in wlp.items() for r in rs if r["source"] == "WEBHIST"]
+    p_web = [r for rs in plaso.values() for r in rs if r["source"] == "WEBHIST"]
+    if w_web or p_web:
+        # psort writes one row for an event's times that fall in the same
+        # second ("Creation Time; Last Access Time") and drops repeated
+        # events; WLP writes a row per time. So both sides are compared as
+        # sets of (file, sourcetype, time meaning, date, time), and the MACB
+        # letters of every single-meaning Plaso row are checked against
+        # WLP's for the same meaning.
+        def st(x):
+            # Plaso names its Firefox cookie rows "Firefox Cache"
+            return "Firefox Cookies" if x == "Firefox Cache" else x
+        a, b = collections.Counter(), set()
+        macb_w, macb_p = {}, {}
+        w_files = {r["filename"] for r in w_web}
+        for r in w_web:
+            k = (r["filename"], r["sourcetype"], r["type"], r["date"], r["time"])
+            a[k] += 1
+            macb_w.setdefault((r["sourcetype"], r["type"]), set()).add(r["MACB"])
+        for r in p_web:
+            rel = rel_of(r["filename"], root) or r["filename"]
+            # Plaso reads a database alone and again with its -wal applied,
+            # naming the second pass after the -wal file; WLP writes both
+            # views under the database's own path.
+            for suf in ("-wal", "-journal"):
+                if rel.endswith(suf) and rel[: -len(suf)] in w_files:
+                    rel = rel[: -len(suf)]
+            if r["sourcetype"] == "Google Analytics Cookies":
+                note("webhist_only_in_plaso_google_analytics:" + rel)
+                continue
+            types = r["type"].split("; ")
+            for t in types:
+                b.add((rel, st(r["sourcetype"]), t, r["date"], r["time"]))
+            if len(types) == 1:
+                macb_p.setdefault((st(r["sourcetype"]), types[0]), set()).add(r["MACB"])
+        for k, n in a.items():
+            if k in b:
+                cat["webhist_rows_equal:" + k[1]] += n
+            else:
+                for _ in range(n):
+                    note("webhist_only_in_wlp:%s:%s:%s" % (k[1], k[2], k[0]), list(k))
+        for k in b - set(a):
+            note("webhist_only_in_plaso:%s:%s:%s" % (k[1], k[2], k[0]), list(k))
+        for k in sorted(set(macb_w) & set(macb_p)):
+            if macb_w[k] == macb_p[k]:
+                cat["webhist_macb_equal:%s:%s" % k] += 1
+            else:
+                note("webhist_macb_differs:%s:%s" % k, {"wlp": sorted(macb_w[k]), "plaso": sorted(macb_p[k])})
     return cat, examples
 
 

@@ -282,6 +282,10 @@ pub struct Stats {
     /// Local times kept local (not converted; left out of the exports).
     #[serde(skip_serializing_if = "is_zero")]
     pub local_times_not_converted: u64,
+    /// Browser databases: the SQLite facts and records per view
+    /// (`crate::browser::DbStats`), or what a WAL or journal held.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sqlite: Option<serde_json::Value>,
     #[serde(skip)]
     pub first_time: Option<i64>,
     #[serde(skip)]

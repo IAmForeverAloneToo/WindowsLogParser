@@ -28,6 +28,10 @@ sootmark-usn = "=0.1.0"
 prefetch = { package = "sootmark-prefetch", version = "=0.1.1" }
 shell = { package = "sootmark-shell", version = "=0.3.0" }
 recyclebin = { package = "sootmark-recyclebin", version = "=0.1.0" }
+# SQLite reader for browser databases (see docs/browser.md): the SQLite library
+# itself, compiled from the amalgamation that libsqlite3-sys bundles and linked
+# statically, so the release needs no sqlite3.dll. Exact version.
+rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
 quick-xml = "0.38"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

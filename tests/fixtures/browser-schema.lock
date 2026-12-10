@@ -1,0 +1,8 @@
+# Chromium's own schema dumps of the current History (version 70) and Web Data (version 163)
+# databases, from chromium/chromium (BSD-3-Clause). Not redistributed here:
+# scripts/fetch-samples.sh .samples-browser-schema tests/fixtures/browser-schema.lock fetches them,
+# and tools/browser-eval/make_synthetic.py builds the synthetic WAL, journal and cookie samples
+# from them (see docs/browser.md).
+# columns: local_path<TAB>upstream_repo<TAB>commit<TAB>upstream_path<TAB>bytes<TAB>sha256
+history.70.sql	chromium/chromium	b57da4e8340358ba364a0c8623a6e81b977dceb2	components/test/data/history/history.70.sql	7227	8ca9c0ee703e74538ccf9ba0a387b24eb396f77f8be75b4a719cee386de228e7
+version_163.sql	chromium/chromium	b57da4e8340358ba364a0c8623a6e81b977dceb2	components/test/data/web_database/version_163.sql	7174	6c4dbd5c821424388a58cce475dcf4d20d3faf0660023f738f1a23588d702338

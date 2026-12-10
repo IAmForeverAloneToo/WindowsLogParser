@@ -9,3 +9,5 @@ __pycache__/
 log2timeline-*.log.gz
 .samples-shell/
 .samples-logs/
+.samples-browser/
+.samples-browser-schema/

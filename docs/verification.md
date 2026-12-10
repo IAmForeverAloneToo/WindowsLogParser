@@ -390,6 +390,17 @@ comparison (618 rows equal, every other row in an explained category). Not verif
 the native Windows runs. What has no public sample is listed in
 [text-logs.md](text-logs.md#not-verified).
 
+## Browser databases
+
+The checks, their results on the 24 pinned databases and on the synthetic write-ahead log and hot
+journal tree, and every difference from Plaso and from Hindsight are in
+[browser.md](browser.md#verification). Run locally on Linux: the synthetic tests
+(`tests/browser.rs`), the public-sample test (`tests/browser_samples.rs`), the independent re-read
+with Python's `sqlite3` (`tools/verify_output.py`, all 2,908 public and 44 synthetic events read
+back), the synthetic tree's own ground truth (`make_synthetic.py check`, 44 of 44), the pivot
+check, the Plaso comparisons (event by event, and l2tcsv) and the Hindsight comparison, each with
+every difference in an explained category. Not verified outside CI: the native Windows runs.
+
 ## ZIP input and collector metadata
 
 A collection read from its ZIP must give the outputs of the directory it extracts to. How that is

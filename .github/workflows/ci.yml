@@ -79,15 +79,18 @@ jobs:
           bash scripts/fetch-samples.sh .samples-pivots tests/fixtures/pivot-samples.lock
           bash scripts/fetch-samples.sh .samples-shell tests/fixtures/shell-samples.lock
           bash scripts/fetch-samples.sh .samples-logs tests/fixtures/logs-samples.lock
+          bash scripts/fetch-samples.sh .samples-browser tests/fixtures/browser-samples.lock
+          bash scripts/fetch-samples.sh .samples-browser-schema tests/fixtures/browser-schema.lock
 
       - name: Fetch pinned public USN journal samples and build their evidence tree (verified by SHA-256)
         run: |
           bash scripts/fetch-samples.sh .usn-samples/fetched tests/fixtures/usn-samples.lock
           FSNTFSINFO_OUT="$RUNNER_TEMP/fsntfsinfo-plaso.txt" bash scripts/prepare-usn-samples.sh .usn-samples/fetched .usn-samples/tree
 
-      - name: Sample tests (EVTX mixed tree, determinism, write failure; USN sample journals and damage; registry Windows-recovered hive, mixed tree, determinism; analyst pivots on attack and benign samples; Prefetch, LNK, jump lists, Recycle Bin; PCA, SetupAPI, firewall log, PowerShell transcripts, Defender DetectionHistory)
+      - name: Sample tests (EVTX mixed tree, determinism, write failure; USN sample journals and damage; registry Windows-recovered hive, mixed tree, determinism; analyst pivots on attack and benign samples; Prefetch, LNK, jump lists, Recycle Bin; PCA, SetupAPI, firewall log, PowerShell transcripts, Defender DetectionHistory; Chromium and Firefox databases)
         env:
           WLP_SAMPLES: ${{ github.workspace }}/.samples
+          WLP_BROWSER_SAMPLES: ${{ github.workspace }}/.samples-browser
           WLP_SHELL_SAMPLES: ${{ github.workspace }}/.samples-shell
           WLP_LOGS_SAMPLES: ${{ github.workspace }}/.samples-logs
           WLP_PIVOT_SAMPLES: ${{ github.workspace }}/.samples-pivots
@@ -247,6 +250,21 @@ jobs:
           python3 -I tools/verify_output.py "$RUNNER_TEMP/out-logs-nozone" "$RUNNER_TEMP/logs-nozone"
           python3 -I tools/verify_pivots.py "$RUNNER_TEMP/out-logs-nozone" src/pivots/rules.json
 
+      # The synthetic tree is built from Chromium's own schema files (pinned by SHA-256),
+      # with every value written by the generator recorded in truth.json and checked back.
+      - name: Run wlp on the browser samples and a synthetic tree built from Chromium's current schemas (expect exit 0), and check the output independently
+        run: |
+          ./target/release/wlp timeline .samples-browser --out "$RUNNER_TEMP/out-br-linux" --evidence-instance browser-samples --bodyfile
+          cat "$RUNNER_TEMP/out-br-linux/report.md"
+          python3 -I tools/verify_output.py "$RUNNER_TEMP/out-br-linux" .samples-browser
+          python3 -I tools/verify_pivots.py "$RUNNER_TEMP/out-br-linux" src/pivots/rules.json
+          python3 -I tools/browser-eval/make_synthetic.py make "$RUNNER_TEMP/brsyn" .samples-browser-schema/history.70.sql .samples-browser-schema/version_163.sql
+          ./target/release/wlp timeline "$RUNNER_TEMP/brsyn/input" --out "$RUNNER_TEMP/out-brsyn-linux" --evidence-instance browser-synthetic --bodyfile
+          cat "$RUNNER_TEMP/out-brsyn-linux/report.md"
+          python3 -I tools/browser-eval/make_synthetic.py check "$RUNNER_TEMP/brsyn" "$RUNNER_TEMP/out-brsyn-linux"
+          python3 -I tools/verify_output.py "$RUNNER_TEMP/out-brsyn-linux" "$RUNNER_TEMP/brsyn/input"
+          python3 -I tools/verify_pivots.py "$RUNNER_TEMP/out-brsyn-linux" src/pivots/rules.json
+
       - name: Damaged copies of the Prefetch, LNK, jump list and Recycle Bin samples end in bounded time, with every event still matching the bytes
         run: |
           python3 -I tools/shell-eval/mutate.py .samples-shell "$RUNNER_TEMP/shell-mutated" 12
@@ -259,7 +277,7 @@ jobs:
           python3 -I tools/verify_output.py "$RUNNER_TEMP/out-shell-mutated" "$RUNNER_TEMP/shell-mutated" > "$RUNNER_TEMP/out-shell-mutated-check.json" || { cat "$RUNNER_TEMP/out-shell-mutated-check.json"; exit 1; }
           python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m["status"], m["totals"])' "$RUNNER_TEMP/out-shell-mutated/manifest.json"
 
-      - name: Registry, USN and shell sample trees as ZIPs equal their directory runs
+      - name: Registry, USN, shell and browser sample trees as ZIPs equal their directory runs
         run: |
           Z="$RUNNER_TEMP/zips"; mkdir -p "$Z"
           (cd .samples-registry/input && zip -qr -X "$Z/registry.zip" .)
@@ -282,6 +300,12 @@ jobs:
           z.close()' .samples-shell "$Z/shell.zip"
           ./target/release/wlp timeline "$Z/shell.zip" --out "$RUNNER_TEMP/out-shell-zip" --evidence-instance shell-samples --bodyfile
           python3 -I tools/compare_runs.py --input-may-differ "$RUNNER_TEMP/out-shell-linux" "$RUNNER_TEMP/out-shell-zip"
+          python3 -I tools/zip_tree.py .samples-browser "$Z/browser.zip"
+          ./target/release/wlp timeline "$Z/browser.zip" --out "$RUNNER_TEMP/out-br-zip" --evidence-instance browser-samples --bodyfile
+          python3 -I tools/compare_runs.py --input-may-differ "$RUNNER_TEMP/out-br-linux" "$RUNNER_TEMP/out-br-zip"
+          python3 -I tools/zip_tree.py "$RUNNER_TEMP/brsyn/input" "$Z/brsyn.zip"
+          ./target/release/wlp timeline "$Z/brsyn.zip" --out "$RUNNER_TEMP/out-brsyn-zip" --evidence-instance browser-synthetic --bodyfile
+          python3 -I tools/compare_runs.py --input-may-differ "$RUNNER_TEMP/out-brsyn-linux" "$RUNNER_TEMP/out-brsyn-zip"
 
       - name: Compare with yarp key by key, Windows-recovered hives and published time-zone values
         run: |
@@ -325,7 +349,7 @@ jobs:
 
       - name: Check the l2tcsv and bodyfile exports independently, and read every bodyfile with mactime
         run: |
-          for o in out-linux out-synth out-usn-linux out-reg-linux out-art-linux out-shell-linux out-logs-linux out-logs-nozone; do
+          for o in out-linux out-synth out-usn-linux out-reg-linux out-art-linux out-shell-linux out-logs-linux out-logs-nozone out-br-linux out-brsyn-linux; do
             echo "== $o"
             python3 -I tools/verify_exports.py "$RUNNER_TEMP/$o" --require l2tcsv,bodyfile > "$RUNNER_TEMP/$o-exports.json" || { cat "$RUNNER_TEMP/$o-exports.json"; exit 1; }
             python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print({k: (v["rows"], v["skipped"]) for k, v in d["exports"].items()})' "$RUNNER_TEMP/$o-exports.json"
@@ -374,7 +398,7 @@ jobs:
       - name: Read every WLP bodyfile with Plaso's bodyfile parser, every line accounted for
         run: |
           P="$RUNNER_TEMP/plaso-venv/bin"; R="$RUNNER_TEMP/plaso-ref"; mkdir -p "$R"
-          for o in out-linux out-synth out-usn-linux out-reg-linux out-art-linux out-shell-linux out-logs-linux; do
+          for o in out-linux out-synth out-usn-linux out-reg-linux out-art-linux out-shell-linux out-logs-linux out-br-linux out-brsyn-linux; do
             echo "== $o"
             "$P/log2timeline" --quiet --status_view none --parsers bodyfile --storage-file "$R/body-$o.plaso" "$RUNNER_TEMP/$o/timeline.body" > /dev/null
             "$P/psort" --status_view none -o l2tcsv -w "$R/body-$o.l2t.csv" "$R/body-$o.plaso" > /dev/null
@@ -382,7 +406,7 @@ jobs:
             rm -f "$R/body-$o.plaso" "$R/body-$o.l2t.csv"
           done
 
-      - name: Compare WLP's l2tcsv with Plaso's own l2tcsv (EVTX, $MFT, USN, registry, Prefetch, LNK, jump lists, Recycle Bin, PCA, SetupAPI, firewall log, PowerShell transcripts, Defender DetectionHistory), every row accounted for
+      - name: Compare WLP's l2tcsv with Plaso's own l2tcsv (EVTX, $MFT, USN, registry, Prefetch, LNK, jump lists, Recycle Bin, PCA, SetupAPI, firewall log, PowerShell transcripts, Defender DetectionHistory, Chromium and Firefox databases), every row accounted for
         run: |
           P="$RUNNER_TEMP/plaso-venv/bin"; R="$RUNNER_TEMP/plaso-ref"; mkdir -p "$R"
           l2t() { name=$1; shift; "$P/log2timeline" --quiet --status_view none --parsers "$1" --storage-file "$R/$name.plaso" "$2" > /dev/null
@@ -430,6 +454,11 @@ jobs:
           { head -n1 "$R/logs-pca.l2t.csv"; for g in pca setupapi fw fwspace ps def; do tail -n +2 "$R/logs-$g.l2t.csv"; done; } > "$R/logs.l2t.csv"
           compare logs "$RUNNER_TEMP/out-logs-linux/timeline.l2t.csv" "$R/logs.l2t.csv" "$PWD/.samples-logs" \
             --skip zone/ --map "OS:$R/fw/windows_firewall.log=plaso/firewall/windows_firewall.log"
+          # Browser databases: Plaso's sqlite parser with all of its plugins.
+          l2t browser sqlite "$PWD/.samples-browser"
+          compare browser "$RUNNER_TEMP/out-br-linux/timeline.l2t.csv" "$R/browser.l2t.csv" "$PWD/.samples-browser"
+          l2t browser_synthetic sqlite "$RUNNER_TEMP/brsyn/input"
+          compare browser_synthetic "$RUNNER_TEMP/out-brsyn-linux/timeline.l2t.csv" "$R/browser_synthetic.l2t.csv" "$RUNNER_TEMP/brsyn/input"
 
       - name: Compare registry value events with Plaso's winreg plugins, every event accounted for
         run: |
@@ -444,6 +473,44 @@ jobs:
                   return $rc; }
           check art "$PWD/.samples-registry-artifacts/input" out-art-linux
           check registry_primary_only "$RUNNER_TEMP/reg-primary" out-regp-linux
+
+      - name: Compare browser events with Plaso's Chromium and Firefox SQLite plugins, event by event, every field accounted for
+        run: |
+          P="$RUNNER_TEMP/plaso-venv/bin"; R="$RUNNER_TEMP/plaso-ref"; mkdir -p "$R"
+          PL=sqlite/chrome_8_history,sqlite/chrome_27_history,sqlite/chrome_17_cookies,sqlite/chrome_66_cookies,sqlite/chrome_autofill,sqlite/chrome_extension_activity,sqlite/firefox_history,sqlite/firefox_downloads,sqlite/firefox_118_downloads,sqlite/firefox_2_cookies,sqlite/firefox_10_cookies
+          check() { name=$1 input=$2 out=$3
+                  "$P/log2timeline" --quiet --status_view none --parsers "$PL" --storage-file "$R/br-$name.plaso" "$input" > /dev/null
+                  # -a: psort drops duplicate events otherwise
+                  "$P/psort" --status_view none -a -o json_line -w "$R/br-$name.jsonl" "$R/br-$name.plaso" > /dev/null
+                  set +e; python3 -I tools/browser-eval/plaso_browser.py "$RUNNER_TEMP/$out" "$R/br-$name.jsonl" "$input" \
+                    --expect tests/fixtures/browser-plaso-expected.json --name "$name" > "$R/br-$name-compare.json"; rc=$?; set -e
+                  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps({k: d[k] for k in ("categories", "unexplained", "count_differences")}, indent=1))' "$R/br-$name-compare.json"
+                  return $rc; }
+          check public-samples "$PWD/.samples-browser" out-br-linux
+          check synthetic "$RUNNER_TEMP/brsyn/input" out-brsyn-linux
+
+      - name: Install Hindsight at the pinned commit and its pinned dependencies (test reference only)
+        run: |
+          "${{ steps.py313.outputs.python-path }}" -m venv "$RUNNER_TEMP/hindsight-venv"
+          "$RUNNER_TEMP/hindsight-venv/bin/python" -m pip install -q -r tools/browser-eval/requirements-hindsight.txt
+          commit=36beb3b929c23f202279c03dbc0ef264a7292a3b
+          git init -q "$RUNNER_TEMP/hindsight"
+          git -C "$RUNNER_TEMP/hindsight" fetch -q --depth 1 https://github.com/obsidianforensics/hindsight "$commit"
+          git -C "$RUNNER_TEMP/hindsight" checkout -q FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/hindsight" rev-parse HEAD)" = "$commit"
+          "$RUNNER_TEMP/hindsight-venv/bin/python" -m pip install -q --no-deps "$RUNNER_TEMP/hindsight"
+          "$RUNNER_TEMP/hindsight-venv/bin/python" -c 'import pyhindsight; print("Hindsight", pyhindsight.__version__)'
+
+      - name: Compare browser events with Hindsight, every record accounted for
+        run: |
+          R="$RUNNER_TEMP/plaso-ref"; mkdir -p "$R"
+          hs() { name=$1 input=$2 out=$3
+                  set +e; python3 -I tools/browser-eval/hindsight_browser.py "$RUNNER_TEMP/$out" "$input" "$RUNNER_TEMP/hindsight-venv/bin/python" "$RUNNER_TEMP/hindsight/hindsight.py" "$RUNNER_TEMP/hs-$name" \
+                    --expect tests/fixtures/browser-hindsight-expected.json --name "$name" > "$R/hindsight-$name-compare.json"; rc=$?; set -e
+                  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps({k: d.get(k) for k in ("categories", "unexplained", "count_differences")}, indent=1))' "$R/hindsight-$name-compare.json"
+                  return $rc; }
+          hs public-samples "$PWD/.samples-browser" out-br-linux
+          hs synthetic "$RUNNER_TEMP/brsyn/input" out-brsyn-linux
 
       - name: Install regipy at the pinned commit and its pinned dependencies (test reference only)
         run: |
@@ -571,6 +638,40 @@ jobs:
             ${{ runner.temp }}/out-pivots-linux/pivots/
           retention-days: 7
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-browser-outputs
+          path: |
+            ${{ runner.temp }}/out-br-linux/timeline.jsonl
+            ${{ runner.temp }}/out-br-linux/errors.jsonl
+            ${{ runner.temp }}/out-br-linux/report.md
+            ${{ runner.temp }}/out-br-linux/manifest.json
+            ${{ runner.temp }}/out-br-linux/timeline.l2t.csv
+            ${{ runner.temp }}/out-br-linux/timeline.body
+            ${{ runner.temp }}/out-br-linux/pivots/
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-browser-synthetic-outputs
+          path: |
+            ${{ runner.temp }}/out-brsyn-linux/timeline.jsonl
+            ${{ runner.temp }}/out-brsyn-linux/errors.jsonl
+            ${{ runner.temp }}/out-brsyn-linux/report.md
+            ${{ runner.temp }}/out-brsyn-linux/manifest.json
+            ${{ runner.temp }}/out-brsyn-linux/timeline.l2t.csv
+            ${{ runner.temp }}/out-brsyn-linux/timeline.body
+            ${{ runner.temp }}/out-brsyn-linux/pivots/
+          retention-days: 7
+
+      # The synthetic browser tree is generated here, so the Windows job reads the same
+      # bytes (input/ and the generator's truth.json) rather than generating its own.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-synthetic-tree
+          path: ${{ runner.temp }}/brsyn
+          retention-days: 3
+
       # The Windows job has no qemu-img or Sleuth Kit to extract plaso's volume, so it
       # takes the built tree from here and re-checks every file's SHA-256.
       - uses: actions/upload-artifact@v4
@@ -626,6 +727,7 @@ jobs:
           bash scripts/fetch-samples.sh .samples-pivots tests/fixtures/pivot-samples.lock
           bash scripts/fetch-samples.sh .samples-shell tests/fixtures/shell-samples.lock
           bash scripts/fetch-samples.sh .samples-logs tests/fixtures/logs-samples.lock
+          bash scripts/fetch-samples.sh .samples-browser tests/fixtures/browser-samples.lock
 
       - uses: actions/download-artifact@v4
         with:
@@ -643,6 +745,7 @@ jobs:
           export WLP_PIVOT_SAMPLES="$(cygpath -w "$PWD/.samples-pivots")"
           export WLP_SHELL_SAMPLES="$(cygpath -w "$PWD/.samples-shell")"
           export WLP_LOGS_SAMPLES="$(cygpath -w "$PWD/.samples-logs")"
+          export WLP_BROWSER_SAMPLES="$(cygpath -w "$PWD/.samples-browser")"
           cargo test --locked --release -- --include-ignored --skip disk_full_in_every_write_phase_is_surfaced
 
       # A real NTFS volume of 64 MiB in a VHDX, so WLP runs out of disk space for
@@ -922,6 +1025,40 @@ jobs:
           ./winbin/wlp-gnu.exe timeline .samples-logs --out "$RUNNER_TEMP/out-logs-gnu" --evidence-instance logs-samples --bodyfile
           python -I tools/compare_runs.py "$RUNNER_TEMP/out-logs-win" "$RUNNER_TEMP/out-logs-gnu"
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-browser-outputs
+          path: linux-browser-outputs
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-browser-synthetic-outputs
+          path: linux-browser-synthetic-outputs
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-synthetic-tree
+          path: brsyn
+
+      - name: Chromium and Firefox databases natively on Windows (MSVC and cross-built exe), public samples and the synthetic tree, equal to Linux output
+        run: |
+          ./target/release/wlp.exe timeline .samples-browser --out "$RUNNER_TEMP/out-br-win" --evidence-instance browser-samples --bodyfile
+          python -I tools/verify_output.py "$RUNNER_TEMP/out-br-win" .samples-browser
+          python -I tools/verify_exports.py "$RUNNER_TEMP/out-br-win" --require l2tcsv,bodyfile > "$RUNNER_TEMP/out-br-win-exports.json" || { cat "$RUNNER_TEMP/out-br-win-exports.json"; exit 1; }
+          python -I tools/verify_pivots.py "$RUNNER_TEMP/out-br-win" src/pivots/rules.json
+          python -I tools/compare_runs.py linux-browser-outputs "$RUNNER_TEMP/out-br-win"
+          test ! -e "$RUNNER_TEMP/out-br-win/.wlp-work"
+          ./winbin/wlp-gnu.exe timeline .samples-browser --out "$RUNNER_TEMP/out-br-gnu" --evidence-instance browser-samples --bodyfile
+          python -I tools/compare_runs.py "$RUNNER_TEMP/out-br-win" "$RUNNER_TEMP/out-br-gnu"
+          ./target/release/wlp.exe timeline brsyn/input --out "$RUNNER_TEMP/out-brsyn-win" --evidence-instance browser-synthetic --bodyfile
+          python -I tools/browser-eval/make_synthetic.py check brsyn "$RUNNER_TEMP/out-brsyn-win"
+          python -I tools/verify_output.py "$RUNNER_TEMP/out-brsyn-win" brsyn/input
+          python -I tools/verify_exports.py "$RUNNER_TEMP/out-brsyn-win" --require l2tcsv,bodyfile > "$RUNNER_TEMP/out-brsyn-win-exports.json" || { cat "$RUNNER_TEMP/out-brsyn-win-exports.json"; exit 1; }
+          python -I tools/verify_pivots.py "$RUNNER_TEMP/out-brsyn-win" src/pivots/rules.json
+          python -I tools/compare_runs.py linux-browser-synthetic-outputs "$RUNNER_TEMP/out-brsyn-win"
+          ./winbin/wlp-gnu.exe timeline brsyn/input --out "$RUNNER_TEMP/out-brsyn-gnu" --evidence-instance browser-synthetic --bodyfile
+          python -I tools/compare_runs.py "$RUNNER_TEMP/out-brsyn-win" "$RUNNER_TEMP/out-brsyn-gnu"
+
       - name: Refuses the live event log directory without reading it
         run: |
           out="$RUNNER_TEMP/out-live"
@@ -1163,7 +1300,7 @@ jobs:
           "timeline.jsonl sha256 $h"
           if ($h -ne '7d243d8fb73e3aa476479f8313aaff2a47be621eba1a93f9ca2017f015999844') { throw "timeline.jsonl differs from docs/release.md" }
           $r = (Get-FileHash -Algorithm SHA256 C:\wlp-smoke\pc-check\out\report.md).Hash.ToLower()
-          if ($r -ne 'd51ab753dd9a3e1477420e1c1f0f3000d46a3df9714e7db68ac52e6809a6db72') { throw "report.md differs from docs/release.md ($r)" }
+          if ($r -ne '3e1dbd50d9322f13e3c805edf8116fade429b5fb59349354bc7eb7ce8deb1cf3') { throw "report.md differs from docs/release.md ($r)" }
 
   # Eric Zimmerman's PECmd, LECmd, JLECmd and RBCmd are the second public
   # reference for Prefetch, LNK, jump lists and the Recycle Bin (Plaso is the
