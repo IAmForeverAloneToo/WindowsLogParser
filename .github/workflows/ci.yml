@@ -756,6 +756,7 @@ jobs:
           & C:\wlp-smoke\blocked-curl.exe -sS -o NUL -m 30 https://github.com
           if ($LASTEXITCODE -eq 0) { throw "the blocked curl reached github.com: the firewall rule is not in force" }
           "control: unblocked curl reached github.com; blocked curl failed ($LASTEXITCODE)"
+          exit 0  # pwsh would otherwise end the step with the blocked curl's exit status
 
       - name: Run wlp.exe from the zip as a new standard (non-administrator) user, offline, on every sample
         run: |
@@ -803,6 +804,7 @@ jobs:
           "wlp.exe exit status: $rc"
           if ($rc -ne 64) { throw "expected 64" }
           if (Test-Path C:\wlp-smoke\out-live) { throw "wrote output" }
+          exit 0  # the expected 64 would otherwise become the step's exit status
 
       # The same run docs/release.md asks for on a Windows 10 or 11 PC; its
       # expected hashes are written there.
