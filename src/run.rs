@@ -149,8 +149,21 @@ pub fn timeline(opts: &Options) -> i32 {
     // ---- locations ----
     let input = match opts.input.canonicalize() {
         Ok(p) if p.is_dir() => p,
+        Ok(p) if p.is_file() && crate::zip_input::looks_like_zip(&p) => {
+            if discover::has_partial_copy_marker(&p.to_string_lossy()) {
+                eprintln!(
+                    "wlp: refusing input {}: the collector marked this archive as incomplete; use the collection directory it kept beside it",
+                    p.display()
+                );
+                return EXIT_USAGE;
+            }
+            p
+        }
         Ok(p) => {
-            eprintln!("wlp: input {} is not a directory", p.display());
+            eprintln!(
+                "wlp: input {} is neither a directory nor a ZIP archive",
+                p.display()
+            );
             return EXIT_USAGE;
         }
         Err(e) => {
@@ -198,11 +211,25 @@ pub fn timeline(opts: &Options) -> i32 {
             work.display()
         ));
     }
+    let is_zip = input.is_file();
+    // A ZIP's default label is its name without `.zip`, which is the name of
+    // the directory it extracts to by default, so both give the same label.
     let evidence_instance = opts.evidence_instance.clone().unwrap_or_else(|| {
-        input
+        let name = input
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "input".into())
+            .unwrap_or_else(|| "input".into());
+        match name.len().checked_sub(4) {
+            Some(i)
+                if is_zip
+                    && i > 0
+                    && name.is_char_boundary(i)
+                    && name[i..].eq_ignore_ascii_case(".zip") =>
+            {
+                name[..i].to_string()
+            }
+            _ => name,
+        }
     });
 
     match run_inner(opts, &input, &out, &work, &evidence_instance, started) {
@@ -251,6 +278,7 @@ fn tool_meta() -> Value {
                 "path_resolver": usn_source::PATH_RESOLVER,
             },
             "registry": {"decoder": crate::registry::DECODER, "source": crate::registry::DECODER_SOURCE},
+            "zip": {"decoder": crate::zip_input::DECODER, "source": crate::zip_input::DECODER_SOURCE},
         },
     })
 }
@@ -271,6 +299,20 @@ fn run_meta(started: jiff::Timestamp, opts: &Options) -> Value {
     })
 }
 
+/// Adds the ZIP spool figures to the run metadata (they depend on the worker
+/// count and scheduling, so they are run metadata, not results).
+fn run_meta_zip(mut run: Value, zip: Option<&ZipShared>) -> Value {
+    if let Some(z) = zip {
+        run["zip_spool"] = serde_json::json!({
+            "note": "members decompressed to temporary files under the output's work directory and deleted after use; a member also read with another file (a journal's $MFT) is spooled again for it",
+            "members_spooled": z.usage.members.load(Ordering::SeqCst),
+            "bytes_spooled": z.usage.bytes.load(Ordering::SeqCst),
+            "peak_bytes_on_disk": z.usage.peak.load(Ordering::SeqCst),
+        });
+    }
+    run
+}
+
 struct Job<'a> {
     /// Index in discovery order.
     i: usize,
@@ -282,7 +324,28 @@ struct Job<'a> {
 struct JobResult {
     entry: FileEntry,
     input_changed: bool,
+    /// What a collector metadata or log file said (see `collector`).
+    collector: Option<crate::collector::Part>,
 }
+
+/// A ZIP input, shared by the workers.
+struct ZipShared {
+    archive: crate::zip_input::Archive,
+    members: BTreeMap<String, crate::zip_input::Member>,
+    notes: BTreeMap<String, Vec<crate::zip_input::MemberNote>>,
+    spool_dir: PathBuf,
+    usage: crate::zip_input::SpoolUsage,
+}
+
+/// What a worker needs to decode a ZIP member: its own archive cursor.
+struct ZipJob<'s, 'a> {
+    sp: &'s mut crate::zip_input::Spooler<'a>,
+    notes: &'a BTreeMap<String, Vec<crate::zip_input::MemberNote>>,
+}
+
+/// Turns a discovered file's `abs` into a path that can be opened: itself for
+/// a directory input, a spool file for a ZIP member.
+type Materialize<'m> = dyn FnMut(&str, &Path) -> Result<PathBuf, crate::zip_input::SpoolError> + 'm;
 
 fn run_inner(
     opts: &Options,
@@ -292,7 +355,54 @@ fn run_inner(
     ev: &str,
     started: jiff::Timestamp,
 ) -> Result<i32, String> {
-    let (found, walk_errors) = discover::walk(input);
+    let is_zip = input.is_file();
+    // ---- discovery: a directory walk, or the ZIP's central directory ----
+    let mut zip: Option<ZipShared> = None;
+    let mut rejected: Vec<crate::zip_input::Rejected> = Vec::new();
+    let mut input_meta = serde_json::json!({"kind": "directory"});
+    let (found, walk_errors) = if is_zip {
+        let sha = discover::sha256_file(input)
+            .map_err(|e| format!("cannot read input {}: {e}", input.display()))?;
+        let size = fs::metadata(input).map(|m| m.len()).ok();
+        input_meta = serde_json::json!({
+            "kind": "zip",
+            "file_name": input.file_name().map(|n| n.to_string_lossy().into_owned()),
+            "size": size,
+            "sha256": sha,
+            "reader": {"decoder": crate::zip_input::DECODER, "source": crate::zip_input::DECODER_SOURCE},
+        });
+        let spool_dir = work.join("zip");
+        match crate::zip_input::open(input, &spool_dir) {
+            Ok(o) => {
+                fs::create_dir(&spool_dir)
+                    .map_err(|e| format!("cannot create {}: {e}", spool_dir.display()))?;
+                input_meta["summary"] =
+                    serde_json::to_value(&o.summary).map_err(|e| e.to_string())?;
+                rejected = o.rejected;
+                zip = Some(ZipShared {
+                    archive: o.archive,
+                    members: o.members,
+                    notes: o.notes,
+                    spool_dir,
+                    usage: Default::default(),
+                });
+                (o.found, o.run_level)
+            }
+            Err(why) => (
+                Vec::new(),
+                vec![discover::DiscoverError {
+                    rel: String::new(),
+                    code: "zip.unreadable",
+                    severity: Severity::Error,
+                    message: format!(
+                        "the ZIP archive cannot be read, so nothing in it was processed: {why}"
+                    ),
+                }],
+            ),
+        }
+    } else {
+        discover::walk(input)
+    };
     let paired = crate::registry::pair_logs(&found);
     let claimed: std::collections::BTreeSet<usize> = paired.values().flatten().copied().collect();
     let jobs: Vec<Job> = found
@@ -307,9 +417,26 @@ fn run_inner(
         .collect();
     // Every regular file named like a $MFT, for pairing USN journals with
     // their volume's MFT (see usn_source::choose_mft).
+    let mut named_mft = |d: &Discovered| -> bool {
+        match &mut zip {
+            None => mft_source::is_named_mft(&d.rel, &d.abs),
+            Some(z) => {
+                mft_source::has_exact_mft_name(&d.rel)
+                    || (mft_source::has_mft_name(&d.rel)
+                        && z.members.get(&d.rel).is_some_and(|m| {
+                            crate::zip_input::Spooler::prefix(
+                                &mut z.archive,
+                                *m,
+                                mft_source::MFT_PROBE_LEN,
+                            )
+                            .is_some_and(|b| mft_source::has_mft_record_in(&b))
+                        }))
+            }
+        }
+    };
     let mfts: Vec<(String, PathBuf)> = found
         .iter()
-        .filter(|d| d.kind == Kind::File && mft_source::is_named_mft(&d.rel, &d.abs))
+        .filter(|d| d.kind == Kind::File && named_mft(d))
         .map(|d| (d.rel.clone(), d.abs.clone()))
         .collect();
     let workers = opts.workers.max(1).min(jobs.len().max(1));
@@ -322,6 +449,7 @@ fn run_inner(
     let fatal_err: Mutex<Option<String>> = Mutex::new(None);
     let mut runs_events = Vec::new();
     let mut runs_errors = Vec::new();
+    let zip_ref = zip.as_ref();
 
     std::thread::scope(|scope| {
         let mut handles = Vec::new();
@@ -337,6 +465,8 @@ fn run_inner(
                         n_errors: 0,
                         n_warnings: 0,
                     };
+                    // each worker reads the archive through its own cursor
+                    let mut archive = zip_ref.map(|z| z.archive.clone());
                     loop {
                         if abort.load(Ordering::SeqCst) {
                             break;
@@ -345,7 +475,33 @@ fn run_inner(
                         if i >= jobs.len() {
                             break;
                         }
-                        match process_job(&jobs[i], found, ev, mfts, &mut sink) {
+                        let r = match (zip_ref, archive.as_mut()) {
+                            (Some(z), Some(a)) => {
+                                let mut sp = crate::zip_input::Spooler::new(
+                                    a,
+                                    &z.members,
+                                    &z.spool_dir,
+                                    w,
+                                    &z.usage,
+                                );
+                                let r = process_job(
+                                    &jobs[i],
+                                    found,
+                                    ev,
+                                    mfts,
+                                    &mut sink,
+                                    Some(ZipJob {
+                                        sp: &mut sp,
+                                        notes: &z.notes,
+                                    }),
+                                );
+                                // spool files go before the next job starts
+                                let c = sp.cleanup();
+                                r.and_then(|x| c.map(|_| x))
+                            }
+                            _ => process_job(&jobs[i], found, ev, mfts, &mut sink, None),
+                        };
+                        match r {
                             Ok(rs) => {
                                 let mut g = results.lock().unwrap();
                                 for (k, r) in rs {
@@ -392,16 +548,29 @@ fn run_inner(
     if let Some(e) = fatal_err.into_inner().unwrap() {
         return Err(e);
     }
+    if let Some(z) = &zip {
+        // every spool file is gone, so the spool directory removes cleanly
+        fs::remove_dir(&z.spool_dir).map_err(|e| {
+            format!(
+                "removing the ZIP spool directory {}: {e}",
+                z.spool_dir.display()
+            )
+        })?;
+    }
 
     // ---- per-file entries (in discovery order, which is sorted by path) ----
     let results = results.into_inner().unwrap();
     let mut files: Vec<FileEntry> = Vec::with_capacity(jobs.len());
     let mut input_changed = Vec::new();
+    let mut collector_parts = Vec::new();
     for (i, r) in results.into_iter().enumerate() {
         match r {
             Some(r) => {
                 if r.input_changed {
                     input_changed.push(r.entry.relative_path.clone());
+                }
+                if let Some(p) = r.collector {
+                    collector_parts.push(p);
                 }
                 files.push(r.entry);
             }
@@ -434,18 +603,94 @@ fn run_inner(
     // ---- run-level errors (discovery) go through their own sorter ----
     let mut top = SpillSorter::new(work, "top-er", 1 << 20);
     let mut run_level_errors = 0u64;
-    for de in &walk_errors {
+    // ZIP members that are not decoded: each is a file entry with one error.
+    for r in &rejected {
+        let content = format!("{}#{}", r.code, r.index);
+        let src = SourceRef {
+            source_id: discover::source_id(&r.rel, &content),
+            relative_path: r.rel.clone(),
+            evidence_instance: ev.to_string(),
+            artifact: "unknown",
+        };
         let loc = Locator::default();
         let line = ErrorLine {
             wlp_schema: ERROR_SCHEMA,
             severity: Severity::Error,
             stage: "discover",
-            code: "discover.unreadable",
-            message: format!(
-                "{}: {}",
-                if de.rel.is_empty() { "." } else { &de.rel },
-                de.message
-            ),
+            code: r.code,
+            message: r.reason.clone(),
+            source: Some(&src),
+            locator: loc,
+        };
+        let key = error_sort_key(Some(&r.rel), &loc, line.code, &line.message);
+        top.push(key, serde_json::to_vec(&line).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        files.push(FileEntry {
+            source_id: src.source_id.clone(),
+            relative_path: r.rel.clone(),
+            evidence_instance: ev.to_string(),
+            size: Some(r.size),
+            sha256: None,
+            artifact: None,
+            disposition: if r.excluded {
+                Disposition::Excluded
+            } else {
+                Disposition::Failed
+            },
+            reason: r.reason.clone(),
+            events: 0,
+            errors: 1,
+            warnings: 0,
+            first_event_time: None,
+            last_event_time: None,
+            evtx: None,
+            mft: None,
+            usn: None,
+            registry: None,
+            path_not_unicode: r.lossy_name,
+        });
+    }
+    // the same order as a directory walk gives
+    files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    let collections = crate::collector::assemble(
+        collector_parts,
+        files.iter().map(|f| f.relative_path.as_str()),
+    );
+    // the archive is hashed again now every member has been read
+    if is_zip {
+        let after = discover::sha256_file(input).ok();
+        if after.as_deref() != input_meta["sha256"].as_str() {
+            input_changed.push(
+                input
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    let run_level_input_errors = walk_errors
+        .iter()
+        .filter(|e| e.severity == Severity::Error)
+        .count()
+        + rejected.len();
+    for de in &walk_errors {
+        let loc = Locator::default();
+        let line = ErrorLine {
+            wlp_schema: ERROR_SCHEMA,
+            severity: de.severity,
+            stage: "discover",
+            code: de.code,
+            // a directory walk's problem names its directory; an archive's
+            // problem is about the whole archive
+            message: if de.code == discover::UNREADABLE {
+                format!(
+                    "{}: {}",
+                    if de.rel.is_empty() { "." } else { &de.rel },
+                    de.message
+                )
+            } else {
+                de.message.clone()
+            },
             source: None,
             locator: loc,
         };
@@ -520,6 +765,7 @@ fn run_inner(
         problems: &problems,
         run_level_errors: &walk_errors,
         extra_sections: &[
+            crate::collector::report_section(&collections),
             crate::registry::report::section(&files, &time_zone),
             crate::export::report_section(&exported),
             crate::pivots::report_section(&pivots),
@@ -546,7 +792,9 @@ fn run_inner(
         "status": status,
         "tool": tool_meta(),
         "evidence_instance": ev,
-        "artifact_types_decoded": ["evtx", "mft", "usn", crate::registry::ARTIFACT_HIVE, crate::registry::ARTIFACT_LOG],
+        "input": input_meta,
+        "artifact_types_decoded": ["evtx", "mft", "usn", crate::registry::ARTIFACT_HIVE, crate::registry::ARTIFACT_LOG, crate::collector::ARTIFACT_METADATA, crate::collector::ARTIFACT_LOG],
+        "collections": collections,
         "time_zone": &time_zone,
         "totals": totals,
         "files": files,
@@ -559,7 +807,7 @@ fn run_inner(
             "inputs_unchanged": input_changed.is_empty(),
             "problems": problems,
         },
-        "run": run_meta(started, opts),
+        "run": run_meta_zip(run_meta(started, opts), zip.as_ref()),
     });
     let mut mf =
         OutFile::create(out, "manifest.json").map_err(|e| format!("manifest.json: {e}"))?;
@@ -588,7 +836,7 @@ fn run_inner(
         verification.warning_lines,
         bad
     );
-    Ok(if bad > 0 || run_level_errors > 0 {
+    Ok(if bad > 0 || run_level_input_errors > 0 {
         EXIT_INPUT_PROBLEMS
     } else {
         EXIT_OK
@@ -601,12 +849,147 @@ fn process_job(
     ev: &str,
     mfts: &[(String, PathBuf)],
     sink: &mut WorkerSink,
+    zip: Option<ZipJob>,
 ) -> io::Result<Vec<(usize, JobResult)>> {
-    if !job.logs.is_empty() {
-        let logs: Vec<&Discovered> = job.logs.iter().map(|&k| &found[k]).collect();
+    use crate::zip_input::SpoolError;
+    let Some(z) = zip else {
+        let logs: Vec<(usize, &Discovered)> = job.logs.iter().map(|&k| (k, &found[k])).collect();
+        let mut same = |_: &str, abs: &Path| Ok(abs.to_path_buf());
+        return process_group(job.i, job.d, &logs, ev, mfts, sink, &mut same);
+    };
+    // ZIP: decompress the job's members first; one that cannot be read is
+    // reported as failed and the rest go on without it.
+    let mut out = Vec::new();
+    let main = match z.sp.local(job.d) {
+        Ok(d) => Some(d),
+        Err(SpoolError::Output(e)) => return Err(e),
+        Err(SpoolError::Member(why)) => {
+            out.push((job.i, member_failed(job.d, ev, &why, sink)?));
+            None
+        }
+    };
+    let mut ok_logs = Vec::new();
+    for &k in &job.logs {
+        match z.sp.local(&found[k]) {
+            Ok(d) => ok_logs.push((k, d)),
+            Err(SpoolError::Output(e)) => return Err(e),
+            Err(SpoolError::Member(why)) => {
+                out.push((k, member_failed(&found[k], ev, &why, sink)?))
+            }
+        }
+    }
+    let sp = &mut *z.sp;
+    let mut spool = |rel: &str, _: &Path| sp.spool(rel);
+    match main {
+        Some(d) => {
+            let logs: Vec<(usize, &Discovered)> = ok_logs.iter().map(|(k, d)| (*k, d)).collect();
+            out.extend(process_group(job.i, &d, &logs, ev, mfts, sink, &mut spool)?);
+        }
+        None => {
+            for (k, d) in &ok_logs {
+                out.push((*k, process_one(d, ev, mfts, sink, &mut spool)?));
+            }
+        }
+    }
+    // warnings about a member's name go on that member's file
+    for (_, r) in out.iter_mut() {
+        let Some(notes) = z.notes.get(&r.entry.relative_path) else {
+            continue;
+        };
+        let src = SourceRef {
+            source_id: r.entry.source_id.clone(),
+            relative_path: r.entry.relative_path.clone(),
+            evidence_instance: ev.to_string(),
+            artifact: r.entry.artifact.unwrap_or("unknown"),
+        };
+        let mut ctx = evtx_source::Ctx {
+            src: &src,
+            sink: &mut *sink,
+            stats: FileStats::default(),
+        };
+        for n in notes {
+            ctx.emit_error(
+                Severity::Warning,
+                "discover",
+                n.code,
+                n.message.clone(),
+                Locator::default(),
+            )?;
+            r.entry.warnings += 1;
+        }
+    }
+    out.sort_by_key(|(k, _)| *k);
+    Ok(out)
+}
+
+/// A ZIP member whose bytes could not be read: failed, with one error.
+fn member_failed(
+    d: &Discovered,
+    ev: &str,
+    why: &str,
+    sink: &mut WorkerSink,
+) -> io::Result<JobResult> {
+    sink.reset();
+    let src = SourceRef {
+        source_id: discover::source_id(&d.rel, "zip-member-unreadable"),
+        relative_path: d.rel.clone(),
+        evidence_instance: ev.to_string(),
+        artifact: "unknown",
+    };
+    let mut ctx = evtx_source::Ctx {
+        src: &src,
+        sink: &mut *sink,
+        stats: FileStats::default(),
+    };
+    let reason = format!("ZIP member cannot be decompressed, so it is not read: {why}");
+    ctx.emit_error(
+        Severity::Error,
+        "read",
+        "zip.member_unreadable",
+        reason.clone(),
+        Locator::default(),
+    )?;
+    Ok(JobResult {
+        entry: FileEntry {
+            source_id: src.source_id.clone(),
+            relative_path: d.rel.clone(),
+            evidence_instance: ev.to_string(),
+            size: d.size,
+            sha256: None,
+            artifact: None,
+            disposition: Disposition::Failed,
+            reason,
+            events: 0,
+            errors: 1,
+            warnings: 0,
+            first_event_time: None,
+            last_event_time: None,
+            evtx: None,
+            mft: None,
+            usn: None,
+            registry: None,
+            path_not_unicode: d.lossy_name,
+        },
+        input_changed: false,
+        collector: None,
+    })
+}
+
+/// One file and the transaction logs paired with it by name.
+fn process_group(
+    i: usize,
+    d: &Discovered,
+    logs: &[(usize, &Discovered)],
+    ev: &str,
+    mfts: &[(String, PathBuf)],
+    sink: &mut WorkerSink,
+    mat: &mut Materialize,
+) -> io::Result<Vec<(usize, JobResult)>> {
+    if !logs.is_empty() {
+        let log_refs: Vec<&Discovered> = logs.iter().map(|(_, l)| *l).collect();
         sink.reset();
-        if let Some(done) = crate::registry::process(job.d, &logs, ev, sink)? {
-            let idx = std::iter::once(job.i).chain(job.logs.iter().copied());
+        if let Some(done) = crate::registry::process(d, &log_refs, ev, sink)? {
+            let idx = std::iter::once(i).chain(logs.iter().map(|(k, _)| *k));
             return Ok(idx
                 .zip(done)
                 .map(|(k, d)| {
@@ -615,19 +998,20 @@ fn process_job(
                         JobResult {
                             entry: d.entry,
                             input_changed: d.input_changed,
+                            collector: None,
                         },
                     )
                 })
                 .collect());
         }
         // not a registry hive: every file on its own
-        let mut out = vec![(job.i, process_one(job.d, ev, mfts, sink)?)];
-        for &k in &job.logs {
-            out.push((k, process_one(&found[k], ev, mfts, sink)?));
+        let mut out = vec![(i, process_one(d, ev, mfts, sink, mat)?)];
+        for (k, l) in logs {
+            out.push((*k, process_one(l, ev, mfts, sink, mat)?));
         }
         return Ok(out);
     }
-    Ok(vec![(job.i, process_one(job.d, ev, mfts, sink)?)])
+    Ok(vec![(i, process_one(d, ev, mfts, sink, mat)?)])
 }
 
 /// Per-artifact decoder statistics.
@@ -642,6 +1026,7 @@ fn process_one(
     ev: &str,
     mfts: &[(String, PathBuf)],
     sink: &mut WorkerSink,
+    mat: &mut Materialize,
 ) -> io::Result<JobResult> {
     sink.reset();
     let base =
@@ -676,6 +1061,7 @@ fn process_one(
                     None,
                 ),
                 input_changed: false,
+                collector: None,
             })
         }
         Kind::Other => {
@@ -688,6 +1074,7 @@ fn process_one(
                     None,
                 ),
                 input_changed: false,
+                collector: None,
             })
         }
         Kind::File => {}
@@ -724,10 +1111,58 @@ fn process_one(
             return Ok(JobResult {
                 entry,
                 input_changed: false,
+                collector: None,
             });
         }
     };
     let source_id = discover::source_id(&d.rel, &sha_before);
+    if discover::has_partial_copy_marker(&d.rel) {
+        // A collector renamed a copy that failed part-way. Its signature may
+        // still be intact, so without this rule a truncated EVTX, hive or
+        // $MFT would be decoded as if whole. It is excluded, and the warning
+        // puts it in errors.jsonl so the lost artifact is not silent.
+        let why = format!(
+            "the collector marked this copy as incomplete (name ends {}); not decoded, so a truncated copy cannot pass for a whole artifact",
+            discover::PARTIAL_COPY_SUFFIX
+        );
+        let src = SourceRef {
+            source_id: source_id.clone(),
+            relative_path: d.rel.clone(),
+            evidence_instance: ev.to_string(),
+            artifact: "unknown",
+        };
+        let mut ctx = evtx_source::Ctx {
+            src: &src,
+            sink,
+            stats: FileStats::default(),
+        };
+        ctx.emit_error(
+            Severity::Warning,
+            "discover",
+            "input.partial_copy_excluded",
+            why.clone(),
+            Locator::default(),
+        )?;
+        let changed = discover::sha256_file(&d.abs)
+            .map(|h| h != sha_before)
+            .unwrap_or(true);
+        let mut entry = base(
+            source_id,
+            Disposition::Excluded,
+            why,
+            Some(sha_before),
+            None,
+        );
+        entry.warnings = 1;
+        return Ok(JobResult {
+            entry,
+            input_changed: changed,
+            collector: None,
+        });
+    }
+    if let Some(r) = process_collector(d, ev, &source_id, &sha_before, sink)? {
+        return Ok(r);
+    }
     if crate::registry::has_regf_magic(&d.abs) {
         if let Some(mut done) = crate::registry::process(d, &[], ev, sink)? {
             let d = done.remove(0);
@@ -735,6 +1170,7 @@ fn process_one(
             return Ok(JobResult {
                 entry: d.entry,
                 input_changed: changed,
+                collector: None,
             });
         }
     }
@@ -744,6 +1180,8 @@ fn process_one(
         Ok("evtx")
     } else if usn_source::is_usn_journal_name(&d.rel) {
         Ok("usn")
+    } else if usn_source::is_usn_max_name(&d.rel) {
+        Err("USN journal $Max stream: the journal's ID and size limits, no change records; not decoded")
     } else if mft_source::has_mft_mirror_name(&d.rel) {
         Err("$MFTMirr holds copies of the first $MFT records; not decoded, so they are not duplicated")
     } else if mft_source::has_mft_magic(&d.abs).unwrap_or(false)
@@ -774,6 +1212,7 @@ fn process_one(
                     None,
                 ),
                 input_changed: changed,
+                collector: None,
             });
         }
     };
@@ -787,7 +1226,17 @@ fn process_one(
     // The $MFT a journal is paired with, and its identity (hashed before
     // and after, like every input, so a change is caught).
     let mft_choice = if is_usn {
-        usn_source::choose_mft(&d.rel, mfts)
+        match usn_source::choose_mft(&d.rel, mfts) {
+            MftChoice::One { rel, abs } => match mat(&rel, &abs) {
+                Ok(abs) => MftChoice::One { rel, abs },
+                Err(crate::zip_input::SpoolError::Output(e)) => return Err(e),
+                Err(crate::zip_input::SpoolError::Member(why)) => MftChoice::Unreadable {
+                    rel,
+                    why: format!("ZIP member cannot be decompressed: {why}"),
+                },
+            },
+            c => c,
+        }
     } else {
         MftChoice::None
     };
@@ -908,7 +1357,164 @@ fn process_one(
     Ok(JobResult {
         entry,
         input_changed: changed,
+        collector: None,
     })
+}
+
+/// The collector's own metadata or log, when `d` is one (`None`: not one,
+/// so the file goes on to the artifact decoders).
+fn process_collector(
+    d: &Discovered,
+    ev: &str,
+    source_id: &str,
+    sha_before: &str,
+    sink: &mut WorkerSink,
+) -> io::Result<Option<JobResult>> {
+    use crate::collector::{self, MetadataRead, Part};
+    let is_meta = collector::is_metadata_name(&d.rel);
+    if !is_meta && !collector::is_log_name(&d.rel) {
+        return Ok(None);
+    }
+    let src = SourceRef {
+        source_id: source_id.to_string(),
+        relative_path: d.rel.clone(),
+        evidence_instance: ev.to_string(),
+        artifact: if is_meta {
+            collector::ARTIFACT_METADATA
+        } else {
+            collector::ARTIFACT_LOG
+        },
+    };
+    let mut ctx = evtx_source::Ctx {
+        src: &src,
+        sink: &mut *sink,
+        stats: FileStats::default(),
+    };
+    const DONE: &str =
+        "read into manifest.json (collections) and report.md; it holds no timeline events";
+    let outcome: Option<(Disposition, String, Option<Part>)> = if is_meta {
+        match collector::read_metadata(&d.abs, &d.rel, source_id) {
+            Err(e) => {
+                ctx.emit_error(
+                    Severity::Error,
+                    "read",
+                    "read.failed",
+                    format!("cannot read file: {e}"),
+                    Locator::default(),
+                )?;
+                Some((Disposition::Failed, format!("cannot read file: {e}"), None))
+            }
+            Ok(MetadataRead::NotCollector(_)) => None,
+            Ok(MetadataRead::Invalid(why)) => {
+                let msg = format!("collector metadata cannot be used: {why}");
+                ctx.emit_error(
+                    Severity::Error,
+                    "decode",
+                    "collector.metadata_invalid",
+                    msg.clone(),
+                    Locator::default(),
+                )?;
+                Some((Disposition::Failed, msg, None))
+            }
+            Ok(MetadataRead::Ok(m)) => {
+                match m.complete {
+                    Some(true) => {}
+                    Some(false) => ctx.emit_error(
+                        Severity::Warning,
+                        "decode",
+                        "collector.incomplete",
+                        "CollectionComplete is False: the collector did not reach its end, so artifacts it would have taken later may be missing from this collection".into(),
+                        Locator::default(),
+                    )?,
+                    None => ctx.emit_error(
+                        Severity::Warning,
+                        "decode",
+                        "collector.completeness_unknown",
+                        "CollectionComplete is absent or neither True nor False, so whether the collection finished is not recorded".into(),
+                        Locator::default(),
+                    )?,
+                }
+                if m.collection_time_utc.is_none() {
+                    ctx.emit_error(
+                        Severity::Warning,
+                        "decode",
+                        "collector.time_unreadable",
+                        "CollectionTime is absent or carries no UTC offset, so it is not converted to UTC (no time zone is assumed)".into(),
+                        Locator::default(),
+                    )?;
+                }
+                Some((
+                    Disposition::ParsedNoEvents,
+                    format!("DFIR collector metadata; {DONE}"),
+                    Some(Part::Metadata(m)),
+                ))
+            }
+        }
+    } else {
+        match collector::read_log(&d.abs, &d.rel, source_id) {
+            Err(e) => {
+                ctx.emit_error(
+                    Severity::Error,
+                    "read",
+                    "read.failed",
+                    format!("cannot read file: {e}"),
+                    Locator::default(),
+                )?;
+                Some((Disposition::Failed, format!("cannot read file: {e}"), None))
+            }
+            Ok(None) => None,
+            Ok(Some(l)) => {
+                let errs = l.by_level.get("ERROR").copied().unwrap_or(0);
+                if errs > 0 {
+                    ctx.emit_error(
+                        Severity::Warning,
+                        "decode",
+                        "collector.log_errors",
+                        format!(
+                            "the collector logged ERROR entries: {errs}, WARN entries: {}; they are listed in report.md and manifest.json (collections)",
+                            l.by_level.get("WARN").copied().unwrap_or(0)
+                        ),
+                        Locator::default(),
+                    )?;
+                }
+                Some((
+                    Disposition::ParsedNoEvents,
+                    format!("DFIR collector log; {DONE}"),
+                    Some(Part::Log(l)),
+                ))
+            }
+        }
+    };
+    let Some((disposition, reason, part)) = outcome else {
+        return Ok(None);
+    };
+    let changed = discover::sha256_file(&d.abs)
+        .map(|h| h != sha_before)
+        .unwrap_or(true);
+    Ok(Some(JobResult {
+        entry: FileEntry {
+            source_id: source_id.to_string(),
+            relative_path: d.rel.clone(),
+            evidence_instance: ev.to_string(),
+            size: d.size,
+            sha256: Some(sha_before.to_string()),
+            artifact: Some(src.artifact),
+            disposition,
+            reason,
+            events: 0,
+            errors: sink.n_errors,
+            warnings: sink.n_warnings,
+            first_event_time: None,
+            last_event_time: None,
+            evtx: None,
+            mft: None,
+            usn: None,
+            registry: None,
+            path_not_unicode: d.lossy_name,
+        },
+        input_changed: changed,
+        collector: part,
+    }))
 }
 
 pub struct Verification {

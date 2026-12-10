@@ -2,6 +2,7 @@
 //! a coverage report from a directory of already-collected Windows artifacts.
 //! It reads copies only; see `guard` for the locations it refuses.
 
+pub mod collector;
 pub mod discover;
 pub mod evtx_source;
 pub mod export;
@@ -17,3 +18,4 @@ pub mod run;
 pub mod sorter;
 pub mod timefmt;
 pub mod usn_source;
+pub mod zip_input;

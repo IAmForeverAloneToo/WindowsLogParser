@@ -374,7 +374,7 @@ pub fn check_layout(
         ..Default::default()
     };
     let mut probs = Vec::new();
-    if hbsize % 4096 != 0 {
+    if !hbsize.is_multiple_of(4096) {
         probs.push(LayoutProblem {
             file_offset: 40,
             code: "registry.hive_bins_size_invalid",
@@ -462,7 +462,7 @@ pub fn check_layout(
             }
             let raw = i32::from_le_bytes(buf[pos..pos + 4].try_into().unwrap());
             let csize = raw.unsigned_abs() as usize;
-            if csize < 8 || csize % 8 != 0 || pos + csize > buf.len() {
+            if csize < 8 || !csize.is_multiple_of(8) || pos + csize > buf.len() {
                 probs.push(LayoutProblem {
                     file_offset: abs + pos as u64,
                     code: "registry.cell_invalid",
