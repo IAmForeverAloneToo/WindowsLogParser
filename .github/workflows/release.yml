@@ -47,7 +47,7 @@ jobs:
           if [ -n "$INPUT" ]; then req="$INPUT"
           else req=$(git diff --name-only --diff-filter=AM HEAD~1 HEAD -- 'release/*.json' | head -n1); fi
           test -n "$req" && test -f "$req" || { echo "no release request in this push"; exit 1; }
-          echo "REQ=$req" >> "$GITHUB_ENV"
+          echo "REQ=$GITHUB_WORKSPACE/$req" >> "$GITHUB_ENV"
           cat "$req"
 
       - name: Fetch the tested zip and check it against the request
