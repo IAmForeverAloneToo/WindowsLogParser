@@ -40,6 +40,13 @@ Every CI run of `.github/workflows/ci.yml` builds it; nothing is built by hand.
    zip was built from, then creates the tag and the release and reads both assets back. On a pull
    request it runs every check and creates nothing.
 
+   GitHub will not let the workflow's own token create a tag on a commit whose
+   `.github/workflows` files differ from `main`'s, and that token can never be given the
+   `workflows` permission. So the tag is pushed with the repository secret **`RELEASE_TOKEN`**: a
+   fine-grained personal access token limited to this repository, with *Contents* and
+   *Workflows* set to read and write. Without that secret, the tag must already exist at the
+   requested commit, and the workflow then only creates the release on it.
+
 ## How the release is checked
 
 The **release-smoke** job runs on three GitHub-hosted images: `windows-2025` and `windows-2022`

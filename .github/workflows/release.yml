@@ -87,13 +87,21 @@ jobs:
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
+          PUSH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
           j() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$REQ" "$1"; }
-          # The workflow token may not create a tag on an older commit through the releases API
-          # (403 "Resource not accessible by integration"), so push the tag with git first and
-          # then create the release on that existing tag.
+          # GitHub refuses to let the workflow token create a ref on a commit whose
+          # .github/workflows files differ from main's ("refusing to allow a GitHub App to create
+          # or update workflow ... without `workflows` permission"), and that token can never have
+          # the workflows permission. So the tag is pushed with the RELEASE_TOKEN secret (a
+          # fine-grained token for this repo with Contents and Workflows read/write), or it must
+          # already exist. The release itself is then created on the existing tag.
           if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
-            AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+            if [ -z "$PUSH_TOKEN" ]; then
+              echo "::error::tag $TAG does not exist and the RELEASE_TOKEN secret is not set; see docs/release.md"
+              exit 1
+            fi
+            AUTH=$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 | tr -d '\n')
             git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$COMMIT"
             git -c http.extraheader="AUTHORIZATION: basic $AUTH" push origin "$COMMIT:refs/tags/$TAG"
           fi
