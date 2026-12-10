@@ -7,7 +7,7 @@
 Every `wlp timeline` run writes six filtered views of the timeline it has just written:
 `pivots/execution.jsonl`, `pivots/logon.jsonl`, `pivots/persistence.jsonl`, `pivots/lateral_movement.jsonl`, `pivots/powershell.jsonl`, `pivots/network.jsonl`.
 Each row points at one timeline line that a pivot rule matched. Rule set version
-**2026-12-09.1** (53 rules, schema `wlp.pivot-rules/1`).
+**2026-12-10.1** (55 rules, schema `wlp.pivot-rules/1`).
 
 A pivot row is a lead for an analyst to read, not a detection: most rules select a kind of
 event (a network logon, a service install), and almost all such events are routine. The rules
@@ -65,7 +65,8 @@ timeline, and compares rows, counts and output hashes with the run's files and m
 
 The rules are data (`src/pivots/rules.json`, compiled into the binary); the semantics are:
 
-- **Artifact.** A rule applies to one artifact: `evtx`, `mft`, `usn` or `registry_hive`.
+- **Artifact.** A rule applies to one artifact: `evtx`, `mft`, `usn`, `registry_hive`, `prefetch`,
+  `lnk`, `jump_list` or `recycle_bin`.
 - **EVTX candidates.** An EVTX event is a candidate for a rule when its provider name is one
   of the rule's providers and its log (channel) is one of the rule's logs, both compared
   ignoring ASCII case. An event with no provider or no channel is never a candidate. The rule's
@@ -85,7 +86,9 @@ The rules are data (`src/pivots/rules.json`, compiled into the binary); the sema
   its path), and `#N` selects the N-th payload entry (1-based) whatever its name, for logs
   whose values are unnamed. A selector starting with `/` is a JSON pointer into the timeline
   event; non-EVTX rules use pointers (`/event/path` for `$MFT`, `/usn/path/full_path` for USN,
-  `/registry/key_path` for hives). A field with several values holds when any value does.
+  `/registry/key_path` for hives, `/prefetch/...`, `/lnk/...` for the other artifacts' bodies, and
+  `/source/relative_path` for the file's path in the input, which uses `/`). A field with several
+  values holds when any value does.
 - **Paths.** `$MFT` and USN paths are volume-rooted (`\Windows\Prefetch\X.pf`). Registry key
   paths have no root name: SOFTWARE keys start `Microsoft\...`, NTUSER keys `Software\...`,
   so registry rules use `path_suffix` or `path_within` and match in any hive.
@@ -108,13 +111,15 @@ Programs that ran: process creation events, scheduled task actions and Prefetch 
 | `execution.scheduled_task_action`<br>Scheduled task action started or completed (TaskScheduler 200, 201) | provider `Microsoft-Windows-TaskScheduler`; log `Microsoft-Windows-TaskScheduler/Operational`; event ID 200, 201 | `TaskName`, `ActionName`, `TaskInstanceId`, `ResultCode` | [jpcert-schtasks](#ref-jpcert-schtasks) | 2 cases, 2 look-alikes<br>no labelled public sample |
 | `execution.prefetch_file_mft`<br>Prefetch file ($MFT timestamps) | `$MFT` record; `/event/path` starts with `\Windows\Prefetch\`; `/event/path` ends with `.pf` | `/event/path`, `/event/attribute`, `/event/macb`, `/event/in_use` | [jpcert-wmic](#ref-jpcert-wmic), [jpcert-wmiexec](#ref-jpcert-wmiexec) | 2 cases, 4 look-alikes<br>omerbenamram `$MFT` sample: every `\Windows\Prefetch\*.pf` record, no other |
 | `execution.prefetch_file_usn`<br>Prefetch file change (USN journal) | USN record; `/usn/path/full_path` starts with `\Windows\Prefetch\`; `/usn/path/full_path` ends with `.pf` | `/usn/path/full_path`, `/usn/reasons` | [jpcert-wmic](#ref-jpcert-wmic), [jpcert-wmiexec](#ref-jpcert-wmiexec) | 1 case, 2 look-alikes<br>no labelled public sample |
+| `execution.prefetch_run`<br>Run time recorded in a Prefetch file | Prefetch event; `/prefetch/kind` equals `run` | `/prefetch/executable`, `/prefetch/run_slot`, `/prefetch/run_count`, `/prefetch/prefetch_hash` | [libyal-scca](#ref-libyal-scca), [jpcert-wmic](#ref-jpcert-wmic), [jpcert-wmiexec](#ref-jpcert-wmiexec) | 2 cases, 1 look-alike<br>Plaso and Eric Zimmerman Prefetch samples (Windows XP to 10, MAM compressed included): every one of their 124 run times, no other |
 
 Notes:
 
 - `execution.process_created_security`: Needs 'Audit Process Creation'. CommandLine is empty unless its policy is set; ParentProcessName exists from Windows 10 / Server 2016.
 - `execution.process_created_sysmon`: Only when Sysmon was installed and its configuration logged the process.
-- `execution.prefetch_file_mft`: A Prefetch file's times show when a program ran (creation near the first run, modification near the last); the file content (run count, all run times) is not parsed by WLP.
+- `execution.prefetch_file_mft`: A Prefetch file's times show when a program ran (creation near the first run, modification near the last). Where the Prefetch files themselves were collected, execution.prefetch_run lists every run time they hold.
 - `execution.prefetch_file_usn`: Only records whose path was resolved from a collected $MFT.
+- `execution.prefetch_run`: One row per recorded run time: run_slot 0 is the last run, 1 to 7 the earlier ones (Windows 8 and later keep eight). run_count is the file's total, which can exceed the times it still records.
 
 ### Logon and authentication (`pivots/logon.jsonl`)
 
@@ -157,6 +162,7 @@ Services, scheduled tasks, accounts and group membership, WMI event subscription
 | `persistence.startup_folder_sysmon`<br>File created in a Startup folder (Sysmon 11) | provider `Microsoft-Windows-Sysmon`; log `Microsoft-Windows-Sysmon/Operational`; event ID 11; `TargetFilename` contains `\Start Menu\Programs\Startup\` | `TargetFilename`, `Image`, `CreationUtcTime` | [ms-sysmon](#ref-ms-sysmon), [attack-t1547-001](#ref-attack-t1547-001) | 2 cases, 2 look-alikes<br>EVTX-ATTACK-SAMPLES: LM_tsclient_startup_folder.evtx (1) |
 | `persistence.startup_folder_mft`<br>File in a Startup folder ($MFT timestamps) | `$MFT` record; `/event/path` contains `\Start Menu\Programs\Startup\` | `/event/path`, `/event/attribute`, `/event/macb`, `/event/in_use` | [attack-t1547-001](#ref-attack-t1547-001) | 1 case, 1 look-alike<br>omerbenamram `$MFT` sample: every Startup folder record (Windows XP layout), no other |
 | `persistence.startup_folder_usn`<br>File change in a Startup folder (USN journal) | USN record; `/usn/path/full_path` contains `\Start Menu\Programs\Startup\` | `/usn/path/full_path`, `/usn/reasons` | [attack-t1547-001](#ref-attack-t1547-001) | 1 case, 1 look-alike<br>SZECHUAN USN journal (DFIR Artifact Museum): its 7 Startup folder records, no other |
+| `persistence.startup_folder_lnk`<br>Shortcut (LNK) collected from a Startup folder | LNK event; `/source/relative_path` contains `/Start Menu/Programs/Startup/`; `/lnk/kind` equals `target_times` | `/source/relative_path`, `/lnk/local_path`, `/lnk/network_path`, `/lnk/arguments`, `/lnk/macb` | [attack-t1547-001](#ref-attack-t1547-001) | 2 cases, 2 look-alikes<br>no labelled public sample |
 
 Notes:
 
@@ -166,6 +172,7 @@ Notes:
 - `persistence.autostart_registry_key`: The time is the key's last-write time: it changes when any value of the key is written, not only an autostart entry. The values are in the timeline event. Subkeys (for example Winlogon\GPExtensions) do not match.
 - `persistence.autostart_registry_subkey`: These keys hold one subkey per entry (an IFEO subkey per program name), so subkeys match. Many IFEO subkeys are created by Windows and installed software; the Debugger value, if any, is in the timeline event.
 - `persistence.startup_folder_usn`: Only records whose path was resolved from a collected $MFT.
+- `persistence.startup_folder_lnk`: Matches on where the shortcut was collected from (its path in the input), so it needs a collection that keeps the folder layout. The time is one of the target's times as the shortcut recorded them; macb says which.
 
 ### Lateral movement (`pivots/lateral_movement.jsonl`)
 
@@ -247,7 +254,7 @@ Every check below runs on Linux and, in CI, natively on Windows x64 (except the 
 failure, which uses a Unix shell file-size limit).
 
 - **Synthetic cases** (`tests/fixtures/pivots/cases.jsonl`, generated by `make_cases.py`
-  beside it): 170 timeline events, each naming exactly the rules it must match (often none).
+  beside it): 177 timeline events, each naming exactly the rules it must match (often none).
   Every rule has at least one true match and at least one look-alike: the same event ID from
   another provider or log (several taken from real records in the pinned benign samples), a
   neighbouring event ID, a near-miss path or value. `tests/pivots.rs` evaluates every case
@@ -282,7 +289,7 @@ failure, which uses a Unix shell file-size limit).
   and of the Linux and Windows runs.
 
 Rules with no labelled public sample, which rest on the synthetic cases and the cited
-documentation (some of them still produce rows in the sample runs, recomputed by the checker): `execution.scheduled_task_action`, `execution.prefetch_file_usn`, `logon.special_privileges`, `logon.session_reconnect_disconnect`, `persistence.service_installed_security`, `persistence.scheduled_task_registered`, `persistence.wmi_subscription_wmi_activity`, `lateral_movement.rdp_session`, `lateral_movement.psexec_pipe`, `lateral_movement.scheduled_task_registered`, `lateral_movement.winrs_process_security`, `powershell.module_logging`, `powershell.process_created_security`, `network.wfp_connection_blocked`.
+documentation (some of them still produce rows in the sample runs, recomputed by the checker): `execution.scheduled_task_action`, `execution.prefetch_file_usn`, `logon.special_privileges`, `logon.session_reconnect_disconnect`, `persistence.service_installed_security`, `persistence.scheduled_task_registered`, `persistence.wmi_subscription_wmi_activity`, `persistence.startup_folder_lnk`, `lateral_movement.rdp_session`, `lateral_movement.psexec_pipe`, `lateral_movement.scheduled_task_registered`, `lateral_movement.winrs_process_security`, `powershell.module_logging`, `powershell.process_created_security`, `network.wfp_connection_blocked`.
 
 ## Known gaps
 
@@ -438,11 +445,11 @@ Cited by: `persistence.service_installed_system`, `lateral_movement.network_logo
 
 <a id="ref-jpcert-wmic"></a>**jpcert-wmic**: [JPCERT/CC Tool Analysis Result Sheet: wmic](https://jpcertcc.github.io/ToolAnalysisResultSheet/details/wmic.htm)  
 Used for: Destination host: Prefetch is the trace with standard settings; Security 4624 LogonType 3 and 4688 for WmiPrvSE.exe; Sysmon 1 WmiPrvSE.exe.  
-Cited by: `execution.prefetch_file_mft`, `execution.prefetch_file_usn`, `lateral_movement.network_logon`
+Cited by: `execution.prefetch_file_mft`, `execution.prefetch_file_usn`, `execution.prefetch_run`, `lateral_movement.network_logon`
 
 <a id="ref-jpcert-wmiexec"></a>**jpcert-wmiexec**: [JPCERT/CC Tool Analysis Result Sheet: wmiexec.vbs](https://jpcertcc.github.io/ToolAnalysisResultSheet/details/wmiexec-vbs.htm)  
 Used for: Destination host: Sysmon 1 cmd.exe whose parent is WmiPrvSE.exe; Prefetch.  
-Cited by: `execution.prefetch_file_mft`, `execution.prefetch_file_usn`, `lateral_movement.wmi_child_process_security`, `lateral_movement.wmi_child_process_sysmon`
+Cited by: `execution.prefetch_file_mft`, `execution.prefetch_file_usn`, `execution.prefetch_run`, `lateral_movement.wmi_child_process_security`, `lateral_movement.wmi_child_process_sysmon`
 
 <a id="ref-jpcert-schtasks"></a>**jpcert-schtasks**: [JPCERT/CC Tool Analysis Result Sheet: schtasks](https://jpcertcc.github.io/ToolAnalysisResultSheet/details/schtasks.htm)  
 Used for: Destination host: Microsoft-Windows-TaskScheduler/Operational 106 (task registered), 200 (action started) and 201 (action completed); Security 4624 LogonType 3; source host Security 4648.  
@@ -470,7 +477,7 @@ Cited by: `lateral_movement.rdp_connection`, `lateral_movement.rdp_session`
 
 <a id="ref-attack-t1547-001"></a>**attack-t1547-001**: [MITRE ATT&CK T1547.001 Boot or Logon Autostart Execution: Registry Run Keys / Startup Folder](https://attack.mitre.org/techniques/T1547/001/)  
 Used for: Run, RunOnce, RunOnceEx, RunServices, RunServicesOnce and Policies\Explorer\Run keys, the User Shell Folders / Shell Folders keys, and the per-user and all-users Startup folders.  
-Cited by: `persistence.autostart_registry_sysmon`, `persistence.autostart_registry_key`, `persistence.autostart_registry_subkey`, `persistence.startup_folder_sysmon`, `persistence.startup_folder_mft`, `persistence.startup_folder_usn`
+Cited by: `persistence.autostart_registry_sysmon`, `persistence.autostart_registry_key`, `persistence.autostart_registry_subkey`, `persistence.startup_folder_sysmon`, `persistence.startup_folder_mft`, `persistence.startup_folder_usn`, `persistence.startup_folder_lnk`
 
 <a id="ref-attack-t1547-004"></a>**attack-t1547-004**: [MITRE ATT&CK T1547.004 Winlogon Helper DLL](https://attack.mitre.org/techniques/T1547/004/)  
 Used for: Software\Microsoft\Windows NT\CurrentVersion\Winlogon (Notify, Userinit, Shell).  
@@ -499,6 +506,10 @@ Cited by: `powershell.process_created_security`, `powershell.process_created_sys
 <a id="ref-attack-t1197"></a>**attack-t1197**: [MITRE ATT&CK T1197 BITS Jobs](https://attack.mitre.org/techniques/T1197/)  
 Used for: Its analytic names BITS-Client operational events. The page names no event ID; WLP takes 59 and 60 because those records carry the job's url in the public sample (see docs/pivots.md).  
 Cited by: `network.bits_transfer`
+
+<a id="ref-libyal-scca"></a>**libyal-scca**: [libyal libscca: Windows Prefetch File (PF) format (Joachim Metz)](https://github.com/libyal/libscca/blob/main/documentation/Windows%20Prefetch%20File%20(PF)%20format.asciidoc)  
+Used for: A Prefetch file holds the executable name, the run count and the last run time: one in format versions 17 and 23, eight from version 26 on (file information offsets 36 and 44).  
+Cited by: `execution.prefetch_run`
 
 <a id="ref-splunk-wmi-5861"></a>**splunk-wmi-5861**: [Splunk Security Content: WMI permanent event subscription (Microsoft-Windows-WMI-Activity/Operational 5861)](https://research.splunk.com/endpoint/71bfdb13-f200-4c6c-b2c9-a2e07adf437d/)  
 Used for: A public detection that keys on WMI-Activity/Operational EventCode 5861 for permanent event subscriptions.  

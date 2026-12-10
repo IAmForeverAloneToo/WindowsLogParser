@@ -63,6 +63,7 @@ OTHER_SAMPLE_EVIDENCE = {
     "persistence.autostart_registry_subkey": "regipy SOFTWARE: the IFEO key and all its subkeys (33 keys), no other",
     "persistence.startup_folder_usn": "SZECHUAN USN journal (DFIR Artifact Museum): its 7 Startup folder records, no other",
     "persistence.startup_folder_mft": "omerbenamram `$MFT` sample: every Startup folder record (Windows XP layout), no other",
+    "execution.prefetch_run": "Plaso and Eric Zimmerman Prefetch samples (Windows XP to 10, MAM compressed included): every one of their 124 run times, no other",
 }
 
 OPS = {
@@ -100,7 +101,9 @@ def match_text(r):
         else:
             parts.append("any event ID")
     else:
-        parts.append({"mft": "`$MFT` record", "usn": "USN record", "registry_hive": "registry key"}[
+        parts.append({"mft": "`$MFT` record", "usn": "USN record", "registry_hive": "registry key",
+                      "prefetch": "Prefetch event", "lnk": "LNK event", "jump_list": "jump list event",
+                      "recycle_bin": "Recycle Bin record"}[
             r["artifact"]
         ])
     for c in r.get("where", []):
@@ -202,7 +205,8 @@ timeline, and compares rows, counts and output hashes with the run's files and m
 
 The rules are data (`src/pivots/rules.json`, compiled into the binary); the semantics are:
 
-- **Artifact.** A rule applies to one artifact: `evtx`, `mft`, `usn` or `registry_hive`.
+- **Artifact.** A rule applies to one artifact: `evtx`, `mft`, `usn`, `registry_hive`, `prefetch`,
+  `lnk`, `jump_list` or `recycle_bin`.
 - **EVTX candidates.** An EVTX event is a candidate for a rule when its provider name is one
   of the rule's providers and its log (channel) is one of the rule's logs, both compared
   ignoring ASCII case. An event with no provider or no channel is never a candidate. The rule's
@@ -222,7 +226,9 @@ The rules are data (`src/pivots/rules.json`, compiled into the binary); the sema
   its path), and `#N` selects the N-th payload entry (1-based) whatever its name, for logs
   whose values are unnamed. A selector starting with `/` is a JSON pointer into the timeline
   event; non-EVTX rules use pointers (`/event/path` for `$MFT`, `/usn/path/full_path` for USN,
-  `/registry/key_path` for hives). A field with several values holds when any value does.
+  `/registry/key_path` for hives, `/prefetch/...`, `/lnk/...` for the other artifacts' bodies, and
+  `/source/relative_path` for the file's path in the input, which uses `/`). A field with several
+  values holds when any value does.
 - **Paths.** `$MFT` and USN paths are volume-rooted (`\\Windows\\Prefetch\\X.pf`). Registry key
   paths have no root name: SOFTWARE keys start `Microsoft\\...`, NTUSER keys `Software\\...`,
   so registry rules use `path_suffix` or `path_within` and match in any hive.

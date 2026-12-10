@@ -17,6 +17,9 @@ pub const DESC_ACCESS: &str = "Last Access Time";
 pub const DESC_METADATA: &str = "Metadata Modification Time";
 pub const DESC_CREATION: &str = "Creation Time";
 pub const DESC_NOT_A_TIME: &str = "Not a time";
+pub const DESC_LAST_RUN: &str = "Last Time Executed";
+pub const DESC_PREVIOUS_RUN: &str = "Previous Last Time Executed";
+pub const DESC_DELETED: &str = "Content Deletion Time";
 
 /// The event's time as recorded in `timeline.jsonl`.
 #[derive(Debug, Clone)]
@@ -203,7 +206,19 @@ fn time_from(v: &Value) -> RowTime {
     }
 }
 
+/// Plaso's MACB letters for a row. A row of one description takes the
+/// letters Plaso gives that single description (`GetMACBRepresentation` in
+/// plaso/output/mediator.py: "Last Time Executed" is `.A..`, "Content
+/// Deletion Time" is `M...`); a row grouping several takes them from the four
+/// file-system descriptions only (`GetMACBRepresentationFromDescriptions`).
 fn macb_from_descriptions(d: &[String]) -> [bool; 4] {
+    if let [one] = d {
+        match one.as_str() {
+            DESC_LAST_RUN => return [false, true, false, false],
+            DESC_DELETED => return [true, false, false, false],
+            _ => {}
+        }
+    }
     [
         d.iter().any(|x| x == DESC_MODIFICATION),
         d.iter().any(|x| x == DESC_ACCESS),
@@ -264,6 +279,10 @@ pub fn from_event(v: &Value) -> Result<Row, String> {
         "mft" => mft(v, &mut row),
         "usn" => usn(v, &mut row),
         "registry_hive" => registry(v, &mut row),
+        "prefetch" => prefetch(v, &mut row),
+        "lnk" => lnk(&v["lnk"], &mut row),
+        "jump_list" => jump_list(v, &mut row),
+        "recycle_bin" => recycle_bin(v, &mut row),
         _ => generic(v, &mut row),
     }
     if !row.time.is_valid() {
@@ -463,6 +482,239 @@ fn registry(v: &Value, row: &mut Row) {
     row.label = format!("REG {key}");
     if let Some(o) = r.as_object() {
         flatten("", o, &["values"], &mut row.extra);
+    }
+}
+
+/// Prefetch: Plaso data types `windows:prefetch:execution` (a run time; the
+/// first slot is "Last Time Executed", the others "Previous Last Time
+/// Executed") and `windows:volume:creation`.
+fn prefetch(v: &Value, row: &mut Row) {
+    let p = &v["prefetch"];
+    let exe = p["executable"].as_str().unwrap_or("");
+    let hash = p["prefetch_hash"].as_str().unwrap_or("");
+    row.source_short = "LOG";
+    if p["kind"] == "volume_created" {
+        let vol = &p["volume"];
+        let dev = vol["device_path"].as_str().unwrap_or("");
+        row.source_long = "System".into();
+        row.descriptions = vec![DESC_CREATION.into()];
+        row.short = format!("{dev} Origin: {exe}");
+        row.desc = format!(
+            "{dev} Serial number: {} Origin: {exe}",
+            vol["serial_number"].as_str().unwrap_or("")
+        );
+        row.label = format!("Prefetch {exe} volume {dev} created");
+    } else {
+        row.source_long = "WinPrefetch".into();
+        row.descriptions = vec![if p["run_slot"].as_u64() == Some(0) {
+            DESC_LAST_RUN.into()
+        } else {
+            DESC_PREVIOUS_RUN.into()
+        }];
+        let runs = scalar_text(&p["run_count"]);
+        row.short = format!("{exe} was run {runs} time(s)");
+        let vols: Vec<String> = p["volumes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|x| {
+                format!(
+                    "volume: {} [serial number: {}, device path: {}]",
+                    x["created"].as_str().unwrap_or("-"),
+                    x["serial_number"].as_str().unwrap_or("-"),
+                    x["device_path"].as_str().unwrap_or("-")
+                )
+            })
+            .collect();
+        row.desc = format!(
+            "Prefetch [{exe}] was executed - run count {runs} hash: {hash} {}",
+            vols.join(", ")
+        )
+        .trim_end()
+        .to_string();
+        row.label = format!("Prefetch {exe} ({hash}) run");
+    }
+    if let Some(o) = p.as_object() {
+        flatten("", o, &["volumes", "loaded_files"], &mut row.extra);
+    }
+}
+
+/// The MACB letters of a grouped time (`M A . B`) as Plaso descriptions.
+fn descriptions_from_macb(macb: &str) -> Vec<String> {
+    let b = macb.as_bytes();
+    let mut d = Vec::new();
+    for (i, name) in [DESC_MODIFICATION, DESC_ACCESS, DESC_METADATA, DESC_CREATION]
+        .iter()
+        .enumerate()
+    {
+        if b.get(i).is_some_and(|c| *c != b'.') {
+            d.push(name.to_string());
+        }
+    }
+    d
+}
+
+/// LNK (also the links inside jump lists): Plaso data types
+/// `windows:lnk:link` (the header's target times),
+/// `windows:distributed_link_tracking:creation` (the time in a version 1
+/// tracker UUID) and `windows:shell_item:file_entry` (a shell item's FAT
+/// times). `l` is the event body that holds the link's fields.
+fn lnk(l: &Value, row: &mut Row) {
+    let kind = l["kind"].as_str().unwrap_or("");
+    let target = l["local_path"]
+        .as_str()
+        .or(l["network_path"].as_str())
+        .or(l["link_target"].as_str())
+        .unwrap_or("")
+        .to_string();
+    let descr = l["description"].as_str().unwrap_or("");
+    match kind {
+        "tracker_created" | "destlist_tracker_created" => {
+            let uuid = l["uuid"].as_str().unwrap_or("");
+            row.source_short = "LOG";
+            row.source_long = "System".into();
+            row.descriptions = vec![DESC_CREATION.into()];
+            row.short = format!("{uuid} Origin: {target}");
+            row.desc = format!(
+                "{uuid} MAC address: {} Origin: {target}",
+                l["uuid_mac_address"].as_str().unwrap_or("")
+            );
+            row.label = format!("Tracker UUID {uuid} created ({target})");
+        }
+        "shell_item_times" => {
+            let si = &l["shell_item"];
+            let name = si["name"].as_str().unwrap_or("");
+            row.source_short = "FILE";
+            row.source_long = "File entry shell item".into();
+            row.descriptions = descriptions_from_macb(l["macb"].as_str().unwrap_or("...."));
+            let fref = reference(&si["file_reference"]);
+            let fr = fref
+                .as_ref()
+                .map(|f| format!(" NTFS file reference: {f}"))
+                .unwrap_or_default();
+            row.short = format!("Name: {name}{fr} Origin: {target}");
+            row.desc = format!(
+                "Name: {name}{fr} Shell item path: {} Origin: {target}",
+                si["path"].as_str().unwrap_or("")
+            );
+            row.label = format!("{} (shell item)", si["path"].as_str().unwrap_or(name));
+        }
+        _ => {
+            row.source_short = "LNK";
+            row.source_long = "Windows Shortcut".into();
+            row.descriptions = descriptions_from_macb(l["macb"].as_str().unwrap_or("...."));
+            let args = l["arguments"].as_str().unwrap_or("");
+            let bracket = if descr.is_empty() {
+                String::new()
+            } else {
+                format!("[{descr}] ")
+            };
+            row.short = format!("{bracket}{target} {args}").trim().to_string();
+            let mut d = bracket.trim_end().to_string();
+            for (label, key) in [
+                ("File size", "file_size"),
+                ("File attribute flags", "file_attributes"),
+                ("Drive type", "drive_type"),
+                ("Drive serial number", "drive_serial_number"),
+                ("Volume label", "volume_label"),
+                ("Local path", "local_path"),
+                ("Network path", "network_path"),
+                ("cmd arguments", "arguments"),
+                ("env location", "environment_target"),
+                ("Relative path", "relative_path"),
+                ("Working dir", "working_directory"),
+                ("Icon location", "icon_location"),
+                ("Link target", "link_target"),
+            ] {
+                if !l[key].is_null() {
+                    d.push_str(&format!(" {label}: {}", scalar_text(&l[key])));
+                }
+            }
+            row.desc = d.trim_start().to_string();
+            row.size = l["file_size"].as_u64();
+            row.label = format!("LNK {target}");
+        }
+    }
+    if let Some(o) = l.as_object() {
+        flatten("", o, &["kind"], &mut row.extra);
+    }
+}
+
+/// Jump lists: a DestList entry is Plaso's `olecf:dest_list:entry` ("Content
+/// Modification Time", the entry's last-used time); a DestList tracker UUID
+/// is `windows:distributed_link_tracking:creation`; the links the list holds
+/// are written as LNK rows.
+fn jump_list(v: &Value, row: &mut Row) {
+    let j = &v["jump_list"];
+    match j["kind"].as_str().unwrap_or("") {
+        "destlist_entry" => {
+            row.source_short = "OLECF";
+            row.source_long = "OLECF Dest list entry".into();
+            row.descriptions = vec![DESC_MODIFICATION.into()];
+            let pin = if j["pinned"] == true {
+                "Pinned"
+            } else {
+                "Unpinned"
+            };
+            let path = j["path"].as_str().unwrap_or("");
+            let n = scalar_text(&j["entry_number"]);
+            row.short = format!("Entry: {n} Pin status: {pin} Path: {path}");
+            let t = &j["tracker"];
+            row.desc = format!(
+                "Entry: {n} Pin status: {pin} Hostname: {} Path: {path} Droid volume identifier: {} Droid file identifier: {} Birth droid volume identifier: {} Birth droid file identifier: {}",
+                j["hostname"].as_str().unwrap_or(""),
+                t["droid_volume"].as_str().unwrap_or(""),
+                t["droid_file"].as_str().unwrap_or(""),
+                t["birth_droid_volume"].as_str().unwrap_or(""),
+                t["birth_droid_file"].as_str().unwrap_or(""),
+            );
+            row.label = format!("Jump list entry {n} {path}");
+            if let Some(o) = j.as_object() {
+                flatten("", o, &[], &mut row.extra);
+            }
+        }
+        "destlist_tracker_created" => {
+            let mut l = j.clone();
+            l["local_path"] = j["path"].clone();
+            lnk(&l, row);
+        }
+        kind => {
+            let mut l = j["link"].clone();
+            if let Some(o) = l.as_object_mut() {
+                o.insert("kind".into(), Value::from(kind));
+            }
+            lnk(&l, row);
+            for k in [
+                "entry_number",
+                "destlist_path",
+                "category_index",
+                "category_type",
+            ] {
+                if !j[k].is_null() {
+                    row.extra.push((k.into(), scalar_text(&j[k])));
+                }
+            }
+        }
+    }
+}
+
+/// Recycle Bin `$I` and INFO2 records: Plaso data type
+/// `windows:metadata:deleted_item` ("Content Deletion Time").
+fn recycle_bin(v: &Value, row: &mut Row) {
+    let r = &v["recycle_bin"];
+    row.source_short = "RECBIN";
+    row.source_long = "Recycle Bin".into();
+    row.descriptions = vec![DESC_DELETED.into()];
+    let path = r["original_path"].as_str().unwrap_or("");
+    row.size = r["file_size"].as_u64();
+    row.short = format!("Deleted file: {path}");
+    row.desc = match (r["record_index"].as_u64(), r["drive_letter"].as_str()) {
+        (Some(i), Some(d)) => format!("DC{i} -> {path} (from drive: {d})"),
+        _ => path.to_string(),
+    };
+    row.label = format!("{path} (deleted)");
+    if let Some(o) = r.as_object() {
+        flatten("", o, &[], &mut row.extra);
     }
 }
 

@@ -1,0 +1,22 @@
+[package]
+name = "shell-decoder-eval"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Evaluation only: dumps Prefetch, LNK, jump list and Recycle Bin files with each candidate decoder, and mutates them"
+
+[workspace]
+
+[dependencies]
+prefetch = { package = "sootmark-prefetch", version = "=0.1.1" }
+shell = { package = "sootmark-shell", version = "=0.3.0" }
+recyclebin = { package = "sootmark-recyclebin", version = "=0.1.0" }
+prefetch-core = "=0.1.1"
+lnk-core = "=0.4.1"
+lnk_parser = "=0.4.3"
+jumplist_parser = "=0.1.0"
+serde_json = "1"
+
+# Evaluate the vendored copy WLP builds with (published 0.3.0 plus one fix).
+[patch.crates-io]
+sootmark-shell = { path = "../../vendor/sootmark-shell" }

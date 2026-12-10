@@ -37,7 +37,16 @@ pub const PIVOT_NAMES: [&str; 6] = [
     "network",
 ];
 
-const ARTIFACTS: [&str; 4] = ["evtx", "mft", "usn", "registry_hive"];
+const ARTIFACTS: [&str; 8] = [
+    "evtx",
+    "mft",
+    "usn",
+    "registry_hive",
+    "prefetch",
+    "lnk",
+    "jump_list",
+    "recycle_bin",
+];
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

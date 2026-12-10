@@ -243,3 +243,20 @@ the files are not committed here; `bash scripts/fetch-samples.sh .samples-pivots
 tests/fixtures/pivot-samples.lock` downloads them from that commit and refuses any whose SHA-256
 differs. What each file is used to prove is in [pivots.md](pivots.md).
 
+
+## Prefetch, LNK, jump list and Recycle Bin samples
+
+`tests/fixtures/shell-samples.lock` pins 1,101 files, fetched with `bash scripts/fetch-samples.sh
+.samples-shell tests/fixtures/shell-samples.lock`, which refuses any file whose SHA-256 differs:
+
+| Local path | Upstream repository and commit | Files | Code licence | What it covers |
+|---|---|---:|---|---|
+| `plaso/` | [log2timeline/plaso](https://github.com/log2timeline/plaso) `34d63daad1beee52006f93de75ff17934700e3af`, `test_data/` | 20 | Apache-2.0 | Prefetch versions 17, 23, 26, 30 and 31 (Windows XP to 11; 30 and 31 MAM compressed) and a raw MAM stream that is not a Prefetch file, three LNK files (one with an unpaired UTF-16 surrogate), five jump lists, two `$I` files and an `INFO2` |
+| `ez-prefetch/` | [EricZimmerman/Prefetch](https://github.com/EricZimmerman/Prefetch) `36d68bb223944b971dccc38b79a221d10af107b9`, `Prefetch.Test/TestFiles/` | 55 | MIT | Prefetch versions 17, 23, 26 and 30 (Windows XP and Server 2003 to Windows 10, version 30 MAM compressed) and a file named `.pf` that is not one |
+| `ez-lnk/` | [EricZimmerman/Lnk](https://github.com/EricZimmerman/Lnk) `520606b5f61ca44b599c6da320568bb4e40bd62f`, `Lnk.Test/TestFiles/` | 1,002 | MIT | Shortcuts from Windows XP to 10 and Server 2003 to 2012 R2, network targets, non-ASCII folder names, and in `Bad/` two `$I` files named `.lnk` and `.test` |
+| `ez-jumplist/` | [EricZimmerman/JumpList](https://github.com/EricZimmerman/JumpList) `63080c43199b995bb5cf9c0ec07b35c40bad9ded`, `JumpList.Test/TestFiles/` | 11 | MIT (its `dtformats/` files are libyal/dtformats test data, Apache-2.0) | Automatic jump lists with DestList versions 0 (empty), 1 and 3 (Windows 7 to 10), a custom jump list, a Prefetch file in `Bad/` and a README |
+| `ez-rbcmd/` | [EricZimmerman/RBCmd](https://github.com/EricZimmerman/RBCmd) `404cd319d7d8760c5601be6873551b2aa4bbd6ad`, `RecycleBin.Test/TestFiles/` | 13 | MIT | `$I` files version 1 (Vista to 8.1) and 2 (Windows 10) and `INFO2` (XP) |
+
+As with the other sets, a code licence does not state terms for the sample files, so none is
+committed. What WLP reads from them and how the output is checked is in
+[shell-artifacts.md](shell-artifacts.md).
