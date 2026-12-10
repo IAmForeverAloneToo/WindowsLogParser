@@ -195,14 +195,30 @@ impl Volume {
         f.set_len(0).unwrap();
         f.sync_all().unwrap();
         self.filler_len = 0;
-        free_bytes(&self.root)
+        self.settled_free()
+    }
+
+    /// Free bytes once they stop changing. NTFS does not report clusters freed
+    /// by a delete or truncation as free at once, so wait until two readings
+    /// 200 ms apart agree (at most 20 s).
+    fn settled_free(&self) -> u64 {
+        let mut last = free_bytes(&self.root);
+        for _ in 0..100 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let now = free_bytes(&self.root);
+            if now == last {
+                return now;
+            }
+            last = now;
+        }
+        last
     }
 
     /// Grow or shrink the filler until `target` bytes (to the nearest 4 KiB
     /// cluster or page) are free. Returns the free bytes actually left.
     fn leave_free(&mut self, target: u64) -> u64 {
         for _ in 0..40 {
-            let free = free_bytes(&self.root);
+            let free = self.settled_free();
             if free.abs_diff(target) <= 4096 {
                 return free;
             }
@@ -239,7 +255,7 @@ impl Volume {
                 f.sync_all().unwrap();
             }
         }
-        free_bytes(&self.root)
+        self.settled_free()
     }
 
     fn run(&mut self, input: &Path, target: u64, extra: &[&str]) -> (PathBuf, Output, u64) {
