@@ -47,6 +47,9 @@ WLP_ONLY_KINDS = {"tagged_energy", "energy_estimation"}
 
 def plan(out):
     m = json.load(open(os.path.join(out, "manifest.json")))
+    # Lines end in "\n", not Windows' "\r\n": the CI loop reads this with
+    # bash, which would keep the "\r" in the last field (the SOFTWARE path).
+    sys.stdout.reconfigure(newline="\n")
     n = 0
     for f in m["files"]:
         if f.get("artifact") != "srum":
