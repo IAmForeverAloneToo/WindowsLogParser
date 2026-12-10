@@ -2,7 +2,7 @@
 name = "wlp"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.89"
 description = "Windows Log Parser: offline forensic timeline from collected Windows artifacts"
 publish = false
 
@@ -27,6 +27,10 @@ quick-xml = "0.38"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
+# ZIP reader for a collection passed as its archive (see docs/zip-input.md). Exact
+# version; default features off so only pure-Rust Deflate (zlib-rs) and Deflate64
+# are built: no encryption, no C libraries, nothing for writing.
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64"] }
 
 [profile.release]
 opt-level = 3

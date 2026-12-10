@@ -51,7 +51,7 @@ jobs:
           # qemu-utils and sleuthkit extract plaso's USN test volume; libfsntfs-utils is a
           # second independent USN reader (tests only), pinned by version and by the
           # SHA-256 of its .deb files (Ubuntu noble universe Packages index)
-          sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64 qemu-utils sleuthkit
+          sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64 qemu-utils sleuthkit zip
           mkdir -p "$RUNNER_TEMP/debs" && cd "$RUNNER_TEMP/debs"
           apt-get download libfsntfs-utils=20200921-2.1build1 libfsntfs1t64=20200921-2.1build1
           printf '%s  %s\n' \
@@ -102,6 +102,27 @@ jobs:
 
       - name: Independent output check
         run: python3 -I tools/verify_output.py "$RUNNER_TEMP/out-linux" .samples
+
+      # The same tree as a ZIP must give the same outputs as the directory (only the
+      # manifest's run metadata and its "input" object differ), and the independent
+      # checker reads the extracted directory to confirm every locator.
+      - name: ZIP input equals the directory run (Info-ZIP zip, Python zipfile with ZIP64 fields)
+        run: |
+          Z="$RUNNER_TEMP/zips"; mkdir -p "$Z"
+          zip --version | head -2
+          (cd .samples && zip -qr -X "$Z/samples-infozip.zip" .)
+          python3 -I tools/zip_tree.py .samples "$Z/samples-py64.zip" --zip64
+          for n in samples-infozip samples-py64; do
+            set +e
+            ./target/release/wlp timeline "$Z/$n.zip" --out "$RUNNER_TEMP/out-$n" --evidence-instance samples --bodyfile
+            rc=$?
+            set -e
+            echo "wlp exit status ($n): $rc"
+            test "$rc" -eq 3
+            python3 -I tools/compare_runs.py --input-may-differ "$RUNNER_TEMP/out-linux" "$RUNNER_TEMP/out-$n"
+            python3 -I tools/verify_output.py "$RUNNER_TEMP/out-$n" .samples > /dev/null
+            python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(json.dumps({"input": m["input"], "zip_spool": m["run"]["zip_spool"]}))' "$RUNNER_TEMP/out-$n/manifest.json"
+          done
 
       - name: Independent pivot check (every row and count recomputed in Python), synthetic cases
         run: |
@@ -190,6 +211,20 @@ jobs:
           python3 -I tools/verify_output.py "$RUNNER_TEMP/out-reg-linux" .samples-registry/input
           python3 -I tools/verify_pivots.py "$RUNNER_TEMP/out-reg-linux" src/pivots/rules.json
 
+      - name: Registry and USN sample trees as ZIPs equal their directory runs
+        run: |
+          Z="$RUNNER_TEMP/zips"; mkdir -p "$Z"
+          (cd .samples-registry/input && zip -qr -X "$Z/registry.zip" .)
+          set +e
+          ./target/release/wlp timeline "$Z/registry.zip" --out "$RUNNER_TEMP/out-reg-zip" --evidence-instance registry-samples --bodyfile
+          rc=$?
+          set -e
+          test "$rc" -eq 3
+          python3 -I tools/compare_runs.py --input-may-differ "$RUNNER_TEMP/out-reg-linux" "$RUNNER_TEMP/out-reg-zip"
+          (cd .usn-samples/tree && zip -qr -X "$Z/usn.zip" .)
+          ./target/release/wlp timeline "$Z/usn.zip" --out "$RUNNER_TEMP/out-usn-zip" --evidence-instance usn-samples --bodyfile
+          python3 -I tools/compare_runs.py --input-may-differ "$RUNNER_TEMP/out-usn-linux" "$RUNNER_TEMP/out-usn-zip"
+
       - name: Compare with yarp key by key, Windows-recovered hives and published time-zone values
         run: |
           python3 -m venv "$RUNNER_TEMP/yarp-venv"
@@ -217,6 +252,13 @@ jobs:
           for d in a b c; do cp .samples/omerbenamram-evtx/security_big_sample.evtx "$RUNNER_TEMP/big/$d/"; done
           python3 -I tools/peak_rss.py 64 -- ./target/release/wlp timeline "$RUNNER_TEMP/big" --out "$RUNNER_TEMP/out-big" --sort-memory-mb 8
           wc -l "$RUNNER_TEMP/out-big/timeline.jsonl"
+
+      - name: Bounded memory and disk from a ZIP (the same 3 copies, zipped; spool peak reported)
+        run: |
+          (cd "$RUNNER_TEMP/big" && zip -qr -X "$RUNNER_TEMP/big.zip" .)
+          python3 -I tools/peak_rss.py 64 -- ./target/release/wlp timeline "$RUNNER_TEMP/big.zip" --out "$RUNNER_TEMP/out-big-zip" --sort-memory-mb 8
+          python3 -I tools/compare_runs.py --input-may-differ "$RUNNER_TEMP/out-big" "$RUNNER_TEMP/out-big-zip"
+          python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run"]["zip_spool"])' "$RUNNER_TEMP/out-big-zip/manifest.json"
 
       - name: Bounded memory ($MFT of 130,880 records, 10 copies of the public sample end to end; 8 MiB sort budget)
         run: |
@@ -421,6 +463,70 @@ jobs:
           set -e
           echo "wlp.exe exit status: $rc"
           test "$rc" -eq 3
+
+      # The collector writes its ZIP with 7-Zip when it is installed and with .NET's
+      # ZipArchive otherwise (one CreateEntry per file, `/` separators). Both are
+      # rebuilt here from the sample tree with the same public tools, plus
+      # Compress-Archive; each must give the directory run's outputs.
+      - name: ZIPs written by 7-Zip, .NET ZipArchive and Compress-Archive equal the directory run (Windows)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $Z = Join-Path $env:RUNNER_TEMP 'zips'
+          New-Item -ItemType Directory -Force $Z | Out-Null
+          $src = (Resolve-Path .samples).Path
+          $7z = (Get-Command 7z -ErrorAction SilentlyContinue).Source
+          if (-not $7z) { $7z = Join-Path $env:ProgramFiles '7-Zip\7z.exe' }
+          & $7z i | Select-Object -First 3
+          & $7z a -tzip -mx=5 (Join-Path $Z 'samples-7z.zip') (Join-Path $src '*') | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7-Zip exit $LASTEXITCODE" }
+          Compress-Archive -Path (Join-Path $src '*') -DestinationPath (Join-Path $Z 'samples-ca.zip')
+          Add-Type -AssemblyName System.IO.Compression
+          $fs = [System.IO.File]::Open((Join-Path $Z 'samples-net.zip'), [System.IO.FileMode]::Create)
+          $zip = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create)
+          foreach ($f in Get-ChildItem -LiteralPath $src -Recurse -File -Force) {
+            $name = $f.FullName.Substring($src.Length + 1) -replace '\\', '/'
+            $entry = $zip.CreateEntry($name, [System.IO.Compression.CompressionLevel]::Optimal)
+            $out = $entry.Open(); $in = [System.IO.File]::OpenRead($f.FullName)
+            try { $in.CopyTo($out) } finally { $in.Dispose(); $out.Dispose() }
+          }
+          $zip.Dispose(); $fs.Dispose()
+          foreach ($n in 'samples-7z', 'samples-net', 'samples-ca') {
+            $o = Join-Path $env:RUNNER_TEMP "out-$n"
+            & ./target/release/wlp.exe timeline (Join-Path $Z "$n.zip") --out $o --evidence-instance samples --bodyfile
+            if ($LASTEXITCODE -ne 3) { throw "$n`: wlp exit $LASTEXITCODE" }
+            & python -I tools/compare_runs.py --input-may-differ (Join-Path $env:RUNNER_TEMP 'out-win') $o
+            if ($LASTEXITCODE -ne 0) { throw "$n`: outputs differ from the directory run" }
+            & python -I tools/verify_output.py $o .samples | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "$n`: independent output check failed" }
+            & python -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["input"]["summary"]))' (Join-Path $o 'manifest.json')
+          }
+
+      # 7-Zip's default writes a name in the machine's OEM code page, without the UTF-8
+      # flag, when every character fits that code page, and in UTF-8 with the flag
+      # otherwise. Record what WLP makes of both on this runner.
+      - name: Non-ASCII member names from 7-Zip's default encoding (Windows)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $t = Join-Path $env:RUNNER_TEMP 'names'
+          New-Item -ItemType Directory -Force (Join-Path $t "Jos$([char]0xE9)"), (Join-Path $t "$([char]0x30E6)$([char]0x30FC)$([char]0x30B6)") | Out-Null
+          Set-Content -LiteralPath (Join-Path $t "Jos$([char]0xE9)\a.txt") -Value 'a'
+          Set-Content -LiteralPath (Join-Path $t "$([char]0x30E6)$([char]0x30FC)$([char]0x30B6)\b.txt") -Value 'b'
+          "OEM code page: $([Console]::OutputEncoding.CodePage) / $((Get-Culture).TextInfo.OEMCodePage)"
+          $7z = (Get-Command 7z -ErrorAction SilentlyContinue).Source
+          if (-not $7z) { $7z = Join-Path $env:ProgramFiles '7-Zip\7z.exe' }
+          $zp = Join-Path $env:RUNNER_TEMP 'names.zip'
+          & $7z a -tzip $zp (Join-Path $t '*') | Out-Null
+          & ./target/release/wlp.exe timeline $zp --out (Join-Path $env:RUNNER_TEMP 'out-names-7z')
+          $dir = Join-Path $env:RUNNER_TEMP 'out-names-dir'
+          & ./target/release/wlp.exe timeline $t --out $dir --evidence-instance names
+          $m = Get-Content -Raw -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'out-names-7z/manifest.json') | ConvertFrom-Json
+          $m.files | ForEach-Object { "$($_.relative_path) [$($_.disposition)]" }
+          Get-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'out-names-7z/errors.jsonl')
+          $paths = @($m.files | ForEach-Object { $_.relative_path })
+          if ($paths -notcontains "Jos$([char]0xE9)/a.txt") { throw "Jos$([char]0xE9)/a.txt not read under its name" }
+          if ($paths -notcontains "$([char]0x30E6)$([char]0x30FC)$([char]0x30B6)/b.txt") { throw 'the Japanese name was not read under its name' }
 
       - name: Independent output and pivot checks (Windows)
         run: |

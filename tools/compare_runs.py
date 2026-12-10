@@ -1,6 +1,6 @@
 """Check that two WLP output directories hold the same results (test tooling only).
 
-usage: python -I tools/compare_runs.py <output-dir-a> <output-dir-b>
+usage: python -I tools/compare_runs.py [--input-may-differ] <output-dir-a> <output-dir-b>
 
 timeline.jsonl, errors.jsonl, report.md, every pivot file the manifest
 lists (pivots/<name>.jsonl) and the exports timeline.l2t.csv and
@@ -9,6 +9,10 @@ one run has is a difference), and
 manifest.json must be equal once its documented run metadata ("run": start and
 finish time, worker count, arguments, working directory, host) is removed. Used
 to compare runs on different operating systems, binaries and settings.
+--input-may-differ also removes the manifest's "input" object, which
+describes the input itself (a directory, or a ZIP archive with its hash and
+member counts): use it to compare a run on a ZIP with a run on the directory
+the ZIP extracts to.
 Exit status 1 on any difference.
 """
 import hashlib
@@ -26,7 +30,9 @@ def digest(path):
 
 
 def main():
-    a, b = sys.argv[1:3]
+    args = sys.argv[1:]
+    input_may_differ = "--input-may-differ" in args
+    a, b = [x for x in args if x != "--input-may-differ"][:2]
     bad = []
     ma = json.load(open(os.path.join(a, "manifest.json"), encoding="utf-8"))
     mb = json.load(open(os.path.join(b, "manifest.json"), encoding="utf-8"))
@@ -50,6 +56,9 @@ def main():
             bad.append(name)
     ma.pop("run", None)
     mb.pop("run", None)
+    if input_may_differ:
+        ma.pop("input", None)
+        mb.pop("input", None)
     same = ma == mb
     print("%-30s %s" % ("manifest.json", "same (run metadata excluded)" if same else "DIFFERENT"))
     if not same:

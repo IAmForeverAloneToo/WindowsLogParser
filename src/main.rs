@@ -4,11 +4,13 @@ use std::process::ExitCode;
 use wlp::run::{self, Options, EXIT_USAGE};
 
 const USAGE: &str = "\
-usage: wlp timeline <input-directory> --out <output-directory> [options]
+usage: wlp timeline <input-directory | collection.zip> --out <output-directory> [options]
 
-Reads already-collected Windows artifacts under <input-directory> (recursively)
-and writes timeline.jsonl, timeline.l2t.csv, errors.jsonl, report.md and
-manifest.json to <output-directory>, which must not exist yet or be empty.
+Reads already-collected Windows artifacts under <input-directory> (recursively),
+or inside a ZIP of a collection, read in place: each member gets the path it
+would have once extracted. Writes timeline.jsonl, timeline.l2t.csv,
+errors.jsonl, report.md and manifest.json to <output-directory>, which must
+not exist yet or be empty.
 timeline.jsonl is authoritative; the l2tcsv and body file exports hold whole
 seconds in UTC and keep the full time in a text column.
 
@@ -16,7 +18,8 @@ options:
   --out <dir>                  output directory (required)
   --workers <n>                files decoded in parallel (default: CPU count, max 16)
   --evidence-instance <label>  label stored on every event and error
-                               (default: the input directory's name)
+                               (default: the input directory's name, or the
+                               ZIP's name without .zip)
   --sort-memory-mb <n>         memory for sorting before spilling to disk (default 256)
   --no-l2tcsv                  do not write timeline.l2t.csv (Plaso l2tcsv, UTC)
   --bodyfile                   also write timeline.body (TSK 3 body file, UTC seconds)
@@ -105,7 +108,7 @@ fn real_main(args: Vec<String>) -> i32 {
             }
             s => {
                 if input.is_some() {
-                    eprintln!("wlp: more than one input directory given");
+                    eprintln!("wlp: more than one input given");
                     return EXIT_USAGE;
                 }
                 input = Some(PathBuf::from(s));
@@ -113,7 +116,9 @@ fn real_main(args: Vec<String>) -> i32 {
         }
     }
     let (Some(input), Some(out)) = (input, out) else {
-        eprintln!("wlp: timeline needs <input-directory> and --out <output-directory>\n\n{USAGE}");
+        eprintln!(
+            "wlp: timeline needs <input-directory or ZIP> and --out <output-directory>\n\n{USAGE}"
+        );
         return EXIT_USAGE;
     };
     run::timeline(&Options {
