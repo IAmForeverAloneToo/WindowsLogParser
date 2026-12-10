@@ -139,7 +139,9 @@ uncommitted or superseded frames, or from a journal's other pages.
 
 ## Verification
 
-All of this runs in CI on Linux; the Rust tests also run natively on Windows (see the pull request).
+All of this runs in CI on Linux. On native Windows the Rust tests run too, and `wlp.exe` (MSVC) and
+the cross-built `wlp-gnu.exe` read the public samples and the synthetic tree, with the same
+independent checks and outputs equal to the Linux run (`.github/workflows/ci.yml`).
 
 - **Read-back.** `tools/verify_output.py` opens every database again with Python's own `sqlite3`
   (immutable for the file view; a copy with the sidecar for the current view) and checks that each
