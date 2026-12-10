@@ -94,6 +94,8 @@ def wlp_keys(out):
             o = json.loads(line)
             if o["source"].get("artifact") != "registry_hive":
                 continue
+            if o["registry"]["event_type"] != "key_last_write":
+                continue  # an event from a value parser, not a key (docs/registry-artifacts.md)
             t = o["time"]
             lw = t["filetime"] if t["status"] == "valid" else int(t.get("raw") or 0)
             vals = sorted(
