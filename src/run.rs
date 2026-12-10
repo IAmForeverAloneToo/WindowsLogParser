@@ -101,6 +101,9 @@ pub struct FileEntry {
     pub usn: Option<UsnStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub registry: Option<crate::registry::FileStats>,
+    /// Prefetch, LNK, jump list and Recycle Bin decoder statistics.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<crate::artifacts::Stats>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub path_not_unicode: bool,
 }
@@ -251,6 +254,10 @@ fn tool_meta() -> Value {
                 "path_resolver": usn_source::PATH_RESOLVER,
             },
             "registry": {"decoder": crate::registry::DECODER, "source": crate::registry::DECODER_SOURCE},
+            "prefetch": {"decoder": crate::artifacts::DECODERS[0].0, "source": crate::artifacts::DECODERS[0].1},
+            "lnk": {"decoder": crate::artifacts::DECODERS[1].0, "source": crate::artifacts::DECODERS[1].1},
+            "jump_list": {"decoder": crate::artifacts::DECODERS[1].0, "source": crate::artifacts::DECODERS[1].1},
+            "recycle_bin": {"decoder": crate::artifacts::DECODERS[2].0, "source": crate::artifacts::DECODERS[2].1},
         },
     })
 }
@@ -425,6 +432,7 @@ fn run_inner(
                     mft: None,
                     usn: None,
                     registry: None,
+                    details: None,
                     path_not_unicode: d.lossy_name,
                 });
             }
@@ -546,7 +554,10 @@ fn run_inner(
         "status": status,
         "tool": tool_meta(),
         "evidence_instance": ev,
-        "artifact_types_decoded": ["evtx", "mft", "usn", crate::registry::ARTIFACT_HIVE, crate::registry::ARTIFACT_LOG],
+        "artifact_types_decoded": [
+            "evtx", "mft", "usn", crate::registry::ARTIFACT_HIVE, crate::registry::ARTIFACT_LOG,
+            crate::artifacts::PREFETCH, crate::artifacts::LNK, crate::artifacts::JUMP_LIST, crate::artifacts::RECYCLE_BIN,
+        ],
         "time_zone": &time_zone,
         "totals": totals,
         "files": files,
@@ -635,6 +646,7 @@ enum Stats {
     Evtx(FileStats),
     Mft(MftStats),
     Usn(UsnStats),
+    Shell(crate::artifacts::Stats),
 }
 
 fn process_one(
@@ -663,6 +675,7 @@ fn process_one(
             mft: None,
             usn: None,
             registry: None,
+            details: None,
             path_not_unicode: d.lossy_name,
         };
     match d.kind {
@@ -740,6 +753,7 @@ fn process_one(
     }
     let is_evtx =
         discover::has_evtx_magic(&d.abs).unwrap_or(false) || discover::has_evtx_extension(&d.rel);
+    let mut shell_kind = None;
     let artifact = if is_evtx {
         Ok("evtx")
     } else if usn_source::is_usn_journal_name(&d.rel) {
@@ -757,7 +771,14 @@ fn process_one(
             Err("named like an $MFT export (MFT or *.mft) but no FILE record header in its first 64 KiB; not decoded")
         }
     } else {
-        Err("not a recognised artifact (no EVTX, $MFT or registry signature, and not named like a USN journal); this release decodes EVTX, $MFT, USN journals and registry hives with their transaction logs")
+        match crate::artifacts::detect_file(&d.rel, &d.abs) {
+            Ok(crate::artifacts::Detection::Found(k)) => {
+                shell_kind = Some(k);
+                Ok(k.artifact())
+            }
+            Ok(crate::artifacts::Detection::Unsupported(why)) => Err(why),
+            _ => Err("not a recognised artifact (no EVTX, $MFT, registry, Prefetch, LNK, jump list or Recycle Bin signature, and not named like a USN journal); this release decodes EVTX, $MFT, USN journals, registry hives with their transaction logs, Prefetch, LNK, jump lists and Recycle Bin index files"),
+        }
     };
     let artifact = match artifact {
         Ok(a) => a,
@@ -798,6 +819,9 @@ fn process_one(
         _ => None,
     };
     let res = catch_unwind(AssertUnwindSafe(|| match artifact {
+        _ if shell_kind.is_some() => {
+            crate::artifacts::process(shell_kind.unwrap(), &d.abs, &src, sink).map(Stats::Shell)
+        }
         "mft" => mft_source::process(&d.abs, &src, sink).map(Stats::Mft),
         "usn" => usn_source::process(&d.abs, &src, &mft_choice, mft_identity.clone(), sink)
             .map(Stats::Usn),
@@ -844,10 +868,20 @@ fn process_one(
         Some(Stats::Evtx(s)) => s.unreadable,
         Some(Stats::Mft(s)) => s.unreadable,
         Some(Stats::Usn(s)) => s.unreadable,
+        Some(Stats::Shell(s)) => s.unreadable,
         None => false,
     };
     let (disposition, reason) = match (errors > 0, events > 0) {
         (false, true) => (Disposition::ParsedWithEvents, "decoded".to_string()),
+        (false, false) if shell_kind.is_some() => (
+            Disposition::ParsedNoEvents,
+            "decoded; the file records no times (no run time, entry or link)".to_string(),
+        ),
+        (true, false) if shell_kind.is_some() && unreadable => (
+            Disposition::Failed,
+            "the file could not be decoded as the format its signature declares; see errors.jsonl"
+                .to_string(),
+        ),
         (false, false) if artifact == "mft" => (
             Disposition::ParsedNoEvents,
             "decoded; no record holds a $STANDARD_INFORMATION or $FILE_NAME attribute".to_string(),
@@ -895,6 +929,7 @@ fn process_one(
         Some(Stats::Evtx(s)) => (s.first_time, s.last_time),
         Some(Stats::Mft(s)) => (s.first_time, s.last_time),
         Some(Stats::Usn(s)) => (s.first_time, s.last_time),
+        Some(Stats::Shell(s)) => (s.first_time, s.last_time),
         None => (None, None),
     };
     entry.first_event_time = first.and_then(format_ticks);
@@ -903,6 +938,7 @@ fn process_one(
         Some(Stats::Evtx(s)) => entry.evtx = Some(s),
         Some(Stats::Mft(s)) => entry.mft = Some(s),
         Some(Stats::Usn(s)) => entry.usn = Some(s),
+        Some(Stats::Shell(s)) => entry.details = Some(s),
         None => {}
     }
     Ok(JobResult {
@@ -961,7 +997,7 @@ fn reconcile(
                 "timeline.jsonl line {n}: artifact differs from the manifest"
             ));
         }
-        let off = v["locator"]["file_offset"].as_u64();
+        let mut off = v["locator"]["file_offset"].as_u64();
         // Each artifact type has its own record locator, and an event's
         // artifact must be the one the manifest gives its file.
         let artifact = v["source"]["artifact"].as_str().unwrap_or("");
@@ -978,6 +1014,12 @@ fn reconcile(
             "mft" => loc["mft_entry"].as_u64().is_some() && loc["mft_sequence"].as_u64().is_some(),
             "registry_hive" => {
                 loc["cell_offset"].as_u64().is_some() && loc["image"].as_str().is_some()
+            }
+            // The event's index in its file is the tie-breaker; a file
+            // offset is given only where the record has one place.
+            a if crate::artifacts::ARTIFACTS.contains(&a) => {
+                off = loc["item"].as_u64();
+                off.is_some()
             }
             _ => {
                 return Err(format!(

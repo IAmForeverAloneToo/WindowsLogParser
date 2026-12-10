@@ -1,0 +1,6 @@
+{
+ "explanations": {
+  "_about": "Categories from tools/shell-eval/ez_compare.py comparing WLP's events with Eric Zimmerman's PECmd, LECmd, JLECmd and RBCmd (pinned by SHA-256 in .github/workflows/ci.yml) on the 1,101 pinned samples. A category is '<tool>:<field>:equal' or '<tool>:<field>:<reason>'; every category that is not ':equal' needs an explanation here. Counts are exact; a change fails CI."
+ },
+ "categories": {}
+}

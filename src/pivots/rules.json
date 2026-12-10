@@ -1,6 +1,6 @@
 {
   "schema": "wlp.pivot-rules/1",
-  "version": "2026-12-09.1",
+  "version": "2026-12-10.1",
   "pivots": [
     {"name": "execution", "title": "Execution", "summary": "Programs that ran: process creation events, scheduled task actions and Prefetch files."},
     {"name": "logon", "title": "Logon and authentication", "summary": "Logons, failed logons, logoffs, explicit-credential use, privileged logons, Kerberos and NTLM validation, and session reconnects."},
@@ -55,6 +55,7 @@
     "attack-t1021-002": {"title": "MITRE ATT&CK T1021.002 Remote Services: SMB/Windows Admin Shares", "url": "https://attack.mitre.org/techniques/T1021/002/", "used_for": "Its analytic names use of the ADMIN$ or C$ shares."},
     "attack-t1059-001": {"title": "MITRE ATT&CK T1059.001 Command and Scripting Interpreter: PowerShell", "url": "https://attack.mitre.org/techniques/T1059/001/", "used_for": "PowerShell execution, with powershell.exe as the example process in its analytic."},
     "attack-t1197": {"title": "MITRE ATT&CK T1197 BITS Jobs", "url": "https://attack.mitre.org/techniques/T1197/", "used_for": "Its analytic names BITS-Client operational events. The page names no event ID; WLP takes 59 and 60 because those records carry the job's url in the public sample (see docs/pivots.md)."},
+    "libyal-scca": {"title": "libyal libscca: Windows Prefetch File (PF) format (Joachim Metz)", "url": "https://github.com/libyal/libscca/blob/main/documentation/Windows%20Prefetch%20File%20(PF)%20format.asciidoc", "used_for": "A Prefetch file holds the executable name, the run count and the last run time: one in format versions 17 and 23, eight from version 26 on (file information offsets 36 and 44)."},
     "splunk-wmi-5861": {"title": "Splunk Security Content: WMI permanent event subscription (Microsoft-Windows-WMI-Activity/Operational 5861)", "url": "https://research.splunk.com/endpoint/71bfdb13-f200-4c6c-b2c9-a2e07adf437d/", "used_for": "A public detection that keys on WMI-Activity/Operational EventCode 5861 for permanent event subscriptions."}
   },
   "rules": [
@@ -74,12 +75,16 @@
      "where": [{"field": "/event/path", "op": "starts_with", "values": ["\\Windows\\Prefetch\\"]},
                {"field": "/event/path", "op": "ends_with", "values": [".pf"]}],
      "fields": ["/event/path", "/event/attribute", "/event/macb", "/event/in_use"],
-     "refs": ["jpcert-wmic", "jpcert-wmiexec"], "note": "A Prefetch file's times show when a program ran (creation near the first run, modification near the last); the file content (run count, all run times) is not parsed by WLP."},
+     "refs": ["jpcert-wmic", "jpcert-wmiexec"], "note": "A Prefetch file's times show when a program ran (creation near the first run, modification near the last). Where the Prefetch files themselves were collected, execution.prefetch_run lists every run time they hold."},
     {"id": "execution.prefetch_file_usn", "pivot": "execution", "title": "Prefetch file change (USN journal)", "artifact": "usn",
      "where": [{"field": "/usn/path/full_path", "op": "starts_with", "values": ["\\Windows\\Prefetch\\"]},
                {"field": "/usn/path/full_path", "op": "ends_with", "values": [".pf"]}],
      "fields": ["/usn/path/full_path", "/usn/reasons"],
      "refs": ["jpcert-wmic", "jpcert-wmiexec"], "note": "Only records whose path was resolved from a collected $MFT."},
+    {"id": "execution.prefetch_run", "pivot": "execution", "title": "Run time recorded in a Prefetch file", "artifact": "prefetch",
+     "where": [{"field": "/prefetch/kind", "op": "equals", "values": ["run"]}],
+     "fields": ["/prefetch/executable", "/prefetch/run_slot", "/prefetch/run_count", "/prefetch/prefetch_hash"],
+     "refs": ["libyal-scca", "jpcert-wmic", "jpcert-wmiexec"], "note": "One row per recorded run time: run_slot 0 is the last run, 1 to 7 the earlier ones (Windows 8 and later keep eight). run_count is the file's total, which can exceed the times it still records."},
 
     {"id": "logon.success", "pivot": "logon", "title": "Successful logon (Security 4624)", "artifact": "evtx",
      "provider": ["Microsoft-Windows-Security-Auditing"], "channel": ["Security"], "event_id": ["4624"],
@@ -189,6 +194,11 @@
      "where": [{"field": "/usn/path/full_path", "op": "contains", "values": ["\\Start Menu\\Programs\\Startup\\"]}],
      "fields": ["/usn/path/full_path", "/usn/reasons"],
      "refs": ["attack-t1547-001"], "note": "Only records whose path was resolved from a collected $MFT."},
+    {"id": "persistence.startup_folder_lnk", "pivot": "persistence", "title": "Shortcut (LNK) collected from a Startup folder", "artifact": "lnk",
+     "where": [{"field": "/source/relative_path", "op": "contains", "values": ["/Start Menu/Programs/Startup/"]},
+               {"field": "/lnk/kind", "op": "equals", "values": ["target_times"]}],
+     "fields": ["/source/relative_path", "/lnk/local_path", "/lnk/network_path", "/lnk/arguments", "/lnk/macb"],
+     "refs": ["attack-t1547-001"], "note": "Matches on where the shortcut was collected from (its path in the input), so it needs a collection that keeps the folder layout. The time is one of the target's times as the shortcut recorded them; macb says which."},
 
     {"id": "lateral_movement.network_logon", "pivot": "lateral_movement", "title": "Network logon (Security 4624, LogonType 3)", "artifact": "evtx",
      "provider": ["Microsoft-Windows-Security-Auditing"], "channel": ["Security"], "event_id": ["4624"],

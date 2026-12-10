@@ -57,6 +57,10 @@ There is one row per `timeline.jsonl` event, in the same order.
 | `mft` | `FILE` | `NTFS file stat` | from the event's MACB: `Content Modification Time`, `Last Access Time`, `Metadata Modification Time`, `Creation Time` | `fs:stat:ntfs`; WLP's `$MFT` events already group an attribute's equal times |
 | `usn` | `FILE` | `NTFS USN change` | `Metadata Modification Time` (`..C.`) | `fs:ntfs:usn_change` |
 | `registry` | `REG` | `Registry Key` | `Content Modification Time` (`M...`) | `windows:registry:key_value`. `short` is `[key path]`; `desc` adds the values, or `(empty)` when the key has none |
+| `prefetch` | `LOG` | `WinPrefetch` for a run time, `System` for a volume's creation | `Last Time Executed` (`.A..`) for run slot 0, `Previous Last Time Executed` (`....`) for the others; `Creation Time` (`...B`) for a volume | `windows:prefetch:execution` and `windows:volume:creation` |
+| `lnk` | `LNK`, `LOG` or `FILE` | `Windows Shortcut` for the header's target times; `System` for the time inside a version 1 tracker UUID; `File entry shell item` for a target shell item's FAT times | the times the event groups (`Creation Time; Last Access Time`, ...) | `windows:lnk:link`, `windows:distributed_link_tracking:creation`, `windows:shell_item:file_entry`. A link whose header records no time is one `Not a time` row |
+| `jump_list` | as `lnk` for each link inside; `OLECF` for a DestList entry | `OLECF Dest list entry` | `Content Modification Time` (`M...`) for the entry's last-used time | `olecf:dest_list:entry` and the link types above |
+| `recycle_bin` | `RECBIN` | `Recycle Bin` | `Content Deletion Time` (`M...`) | `windows:metadata:deleted_item` |
 | anything newer | `WLP` | the artifact name | from the event | none. Written generically so every event is still exported and the counts still reconcile |
 
 ## Body file

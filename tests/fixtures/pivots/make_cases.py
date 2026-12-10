@@ -85,6 +85,28 @@ def hive(key_path, root="ROOT"):
                          "subkey_count": 0, "value_count": 1, "flags": 32, "values": []}}
 
 
+def prefetch(kind="run", exe="PSEXESVC.EXE", slot=0):
+    N[0] += 1
+    body = {"kind": kind, "executable": exe, "prefetch_hash": "0x0A1B2C3D", "format_version": 30, "compressed": True,
+            "run_count": 3, "run_times_recorded": 3}
+    if kind == "run":
+        body["run_slot"] = slot
+    else:
+        body["volume"] = {"device_path": "\\VOLUME{01d1217a9c4c6779-8c9f49ec}", "serial_number": "0x8C9F49EC", "directory_count": 4}
+    return {"wlp_schema": "wlp.timeline.event/1", "time": {**TIME, "field": "Prefetch last run time [%d]" % slot},
+            "source": {"source_id": "wlp-src-pf", "relative_path": "C/Windows/Prefetch/%s-0A1B2C3D.pf" % exe,
+                       "evidence_instance": "synthetic", "artifact": "prefetch"},
+            "locator": {"scca_offset": 128 + 8 * slot, "item": N[0]}, "prefetch": body}
+
+
+def lnk(rel, kind="target_times", path="C:\\Users\\bob\\AppData\\Local\\Temp\\u.exe"):
+    N[0] += 1
+    return {"wlp_schema": "wlp.timeline.event/1", "time": {**TIME, "field": "LNK header target times"},
+            "source": {"source_id": "wlp-src-lnk", "relative_path": rel, "evidence_instance": "synthetic", "artifact": "lnk"},
+            "locator": {"file_offset": 0, "item": N[0]},
+            "lnk": {"kind": kind, "local_path": path, "arguments": "-q", "macb": "MA.B", "times": ["accessed", "created", "modified"]}}
+
+
 CASES = []
 
 
@@ -128,6 +150,11 @@ case("Prefetch file in USN", usn("\\Windows\\Prefetch\\EVIL.EXE-12345678.pf", ["
 case("USN .pf elsewhere", usn("\\Temp\\EVIL.EXE-12345678.pf"), [], ["execution.prefetch_file_usn"])
 case("Prefetch file in a registry key name", hive("Software\\Windows\\Prefetch\\A.pf"), [],
      ["execution.prefetch_file_mft", "execution.prefetch_file_usn"], "registry events are not file-system events")
+
+case("Prefetch last run", prefetch(), ["execution.prefetch_run"])
+case("Prefetch earlier run (slot 7)", prefetch(slot=7), ["execution.prefetch_run"])
+case("Prefetch volume creation time", prefetch(kind="volume_created"), [], ["execution.prefetch_run"],
+     "when the volume was formatted, not when the program ran")
 
 # ---------------- logon ----------------
 case("4624 interactive", evtx(SEC, 4624, LOGON + [("LogonType", "2")]), ["logon.success"])
@@ -276,6 +303,16 @@ case("$MFT Startup folder itself", mft("\\Users\\bob\\AppData\\Roaming\\Microsof
      ["persistence.startup_folder_mft"], "the folder, not a file in it")
 case("USN file in Startup", usn("\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\StartUp\\a.vbs"), ["persistence.startup_folder_usn"])
 case("USN file in a Startup-like folder", usn("\\Users\\bob\\Start Menu\\Programs\\Startups\\a.vbs"), [], ["persistence.startup_folder_usn"])
+
+STARTUP_LNK = "C/Users/bob/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/u.lnk"
+case("LNK collected from a Startup folder", lnk(STARTUP_LNK), ["persistence.startup_folder_lnk"])
+case("LNK in the all-users StartUp folder (case)", lnk("C/ProgramData/Microsoft/Windows/Start Menu/Programs/StartUp/u.lnk"),
+     ["persistence.startup_folder_lnk"])
+case("Startup LNK's tracker UUID time", lnk(STARTUP_LNK, kind="tracker_created"), [], ["persistence.startup_folder_lnk"],
+     "one row per shortcut: its header times, not the UUID or shell item times")
+case("LNK under Recent, pointing at a Startup folder file", lnk("C/Users/bob/AppData/Roaming/Microsoft/Windows/Recent/u.lnk",
+     path="C:\\Users\\bob\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\u.lnk"), [],
+     ["persistence.startup_folder_lnk"], "the shortcut is not in the folder; only its target is")
 
 # ---------------- lateral movement ----------------
 case("RCM 1149", evtx(RCM, 1149, userdata=[("Param1", "alice"), ("Param2", "EXAMPLE"), ("Param3", "203.0.113.5")]),

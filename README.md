@@ -10,7 +10,9 @@ This release decodes Windows event logs (`.evtx`), collected `$MFT` files
 ([docs/mft.md](docs/mft.md)), NTFS USN change journals (`$Extend\$UsnJrnl:$J`, collected as a
 file; a journal's records get full paths from the `$MFT` collected with it), and registry hives
 (`regf` files such as SYSTEM, SOFTWARE, NTUSER.DAT) with their `.LOG1`/`.LOG2` transaction logs,
-which are replayed in memory only ([docs/registry.md](docs/registry.md)). It records the time zone
+which are replayed in memory only ([docs/registry.md](docs/registry.md)), and Prefetch files
+(Windows XP to 11, compressed ones included), shortcuts (LNK), automatic and custom jump lists and
+the Recycle Bin's `$I` and `INFO2` files ([docs/shell-artifacts.md](docs/shell-artifacts.md)). It records the time zone
 that the collected SYSTEM hive was set to, without ever applying it or the analysis host's zone.
 Other artifacts are discovered and reported as `unsupported`.
 
@@ -87,14 +89,17 @@ not detections. Every rule, its public sources and the evidence it was tested on
 ### Identity and location of every event and error
 
 Every event and error carries `source.source_id`, `source.relative_path` (with `/` separators),
-`source.evidence_instance` and `source.artifact` (`evtx` or `mft`). The source ID is `wlp-src-` followed by 16 hex
+`source.evidence_instance` and `source.artifact` (`evtx`, `mft`, `usn`, `registry`, `prefetch`, `lnk`, `jump_list` or `recycle_bin`). The source ID is `wlp-src-` followed by 16 hex
 digits of SHA-256 over the relative path and the file's SHA-256, so it is stable across runs and
 machines and changes when the content does. EVTX events carry `locator.chunk_number`,
 `locator.file_offset` (the byte offset of the record in the file) and `locator.record_number`;
 `$MFT` events carry `locator.file_offset`, `locator.mft_entry` and `locator.mft_sequence` (the
 file's base record reference). USN events carry `locator.file_offset` and `locator.usn` (the
 record's USN). Registry events carry `locator.file_offset` and `cell_offset` of the key and
-`image` (`primary`, or `recovered` after log replay). Errors carry whatever part of that is known.
+`image` (`primary`, or `recovered` after log replay). Prefetch, LNK, jump list and Recycle Bin
+events carry `locator.item` (the event's position in its file) and, where the record has one,
+`file_offset`, a DestList entry number or a custom jump list category and link index. Errors carry
+whatever part of that is known.
 
 ### Times
 
@@ -116,8 +121,8 @@ host's time zone is never used.
 | `parsed_with_events` | Decoded without errors, events written. |
 | `parsed_no_events` | Decoded without errors, no records in it (for `$MFT`: no `$SI` or `$FN` attribute; registry transaction logs add no events of their own). |
 | `partial` | Decoded, events written, but some chunks or records could not be read (see errors). |
-| `failed` | Recognised as EVTX, `$MFT`, a USN journal or a registry file, but nothing could be decoded (for a registry transaction log: its base block is invalid). |
-| `unsupported` | Not an artifact type this version decodes, or an old-format (Windows XP to 8.0) or orphan registry transaction log. |
+| `failed` | Recognised as one of the decoded artifact types, but nothing could be decoded (for a registry transaction log: its base block is invalid). |
+| `unsupported` | Not an artifact type this version decodes; an old-format (Windows XP to 8.0) or orphan registry transaction log; or a file named like a Prefetch, jump list or Recycle Bin file whose header is not that format (the reason says which). |
 | `excluded` | Symbolic link or special file; not read. |
 | `not_run` | Not processed because the run stopped early. |
 
@@ -190,6 +195,8 @@ scripts/prepare-usn-samples.sh .usn-samples/fetched .usn-samples/tree   # needs 
 WLP_USN_SAMPLES=.usn-samples/tree cargo test --test usn_samples -- --include-ignored
 scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
 WLP_SAMPLES=.samples WLP_REGISTRY_SAMPLES=.samples-registry cargo test --test registry_samples -- --include-ignored
+scripts/fetch-samples.sh .samples-shell tests/fixtures/shell-samples.lock
+WLP_SHELL_SAMPLES=.samples-shell cargo test --test shell_samples -- --include-ignored
 ```
 
 `.github/workflows/ci.yml` runs these on Linux and natively on Windows, plus the comparisons in
@@ -202,5 +209,7 @@ WLP_SAMPLES=.samples WLP_REGISTRY_SAMPLES=.samples-registry cargo test --test re
 - [docs/usn-decoder-evaluation.md](docs/usn-decoder-evaluation.md): why the USN decoder is `sootmark-usn`.
 - [docs/registry.md](docs/registry.md): registry hives, log replay, the evidence time zone, and their verification.
 - [docs/exports.md](docs/exports.md): the l2tcsv and body file exports, their references and their verification.
+- [docs/shell-artifacts.md](docs/shell-artifacts.md): Prefetch, LNK, jump lists and the Recycle Bin: detection, events, the decoder fixes, and their verification against Plaso and Eric Zimmerman's tools.
+- [docs/shell-decoder-evaluation.md](docs/shell-decoder-evaluation.md): why those decoders are the `sootmark-*` crates.
 - [docs/samples.md](docs/samples.md): sample provenance, hashes and redistribution terms.
 - [docs/verification.md](docs/verification.md): what was checked, how, the results, and what is not verified.

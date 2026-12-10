@@ -435,6 +435,7 @@ mod tests {
             mft: None,
             usn: None,
             registry: None,
+            details: None,
             path_not_unicode: false,
         }
     }

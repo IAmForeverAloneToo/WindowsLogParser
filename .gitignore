@@ -5,3 +5,5 @@ __pycache__/
 .samples-registry/
 .usn-samples/
 .samples-pivots/
+log2timeline-*.log.gz
+.samples-shell/
