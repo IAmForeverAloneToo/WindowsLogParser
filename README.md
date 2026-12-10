@@ -16,15 +16,22 @@ the Recycle Bin's `$I` and `INFO2` files ([docs/shell-artifacts.md](docs/shell-a
 that the collected SYSTEM hive was set to, without ever applying it or the analysis host's zone.
 Other artifacts are discovered and reported as `unsupported`.
 
+The input can be the collection directory or the collector's ZIP of it, read in place without
+extracting it: every file gets the same relative path and source ID as in the extracted directory,
+so the outputs are the same ([docs/zip-input.md](docs/zip-input.md)). The DFIR collector's own
+`collection_metadata.json` and `collection.log` (host, collection time, options, whether it
+finished, its warnings and errors) are read into `manifest.json` and `report.md`.
+
 ## Usage
 
 ```
-wlp timeline <input-directory> --out <output-directory> [options]
+wlp timeline <input-directory | collection.zip> --out <output-directory> [options]
 
   --out <dir>                  output directory (required; must not exist yet or be empty)
   --workers <n>                files decoded in parallel (default: CPU count, max 16)
   --evidence-instance <label>  label stored on every event and error
-                               (default: the input directory's name)
+                               (default: the input directory's name, or the ZIP's name
+                               without .zip)
   --sort-memory-mb <n>         memory for sorting before spilling to disk (default 256)
   --no-l2tcsv                  do not write timeline.l2t.csv
   --bodyfile                   also write timeline.body (TSK body file, UTC)
@@ -43,7 +50,7 @@ never followed.
 | Status | Meaning |
 |---:|---|
 | 0 | Complete. Every file was decoded or classified without errors. |
-| 3 | Complete, and the outputs are valid, but at least one input file failed or was only partly decoded, or a directory could not be read. See `errors.jsonl` and `report.md`. |
+| 3 | Complete, and the outputs are valid, but at least one input file failed or was only partly decoded, a directory could not be read, or a ZIP input had members that could not be read or were refused (unsafe or duplicate names), or could not be read at all. See `errors.jsonl` and `report.md`. |
 | 2 | Failed. The outputs are not usable; `manifest.json` says `"status": "failed"` when it could be written. |
 | 64 | Usage error or refused location. Nothing was written. |
 
@@ -121,9 +128,9 @@ host's time zone is never used.
 | `parsed_with_events` | Decoded without errors, events written. |
 | `parsed_no_events` | Decoded without errors, no records in it (for `$MFT`: no `$SI` or `$FN` attribute; registry transaction logs add no events of their own). |
 | `partial` | Decoded, events written, but some chunks or records could not be read (see errors). |
-| `failed` | Recognised as one of the decoded artifact types, but nothing could be decoded (for a registry transaction log: its base block is invalid). |
+| `failed` | Recognised as one of the decoded artifact types, but nothing could be decoded (for a registry transaction log: its base block is invalid). In a ZIP input also a member that is encrypted, uses a compression method other than Stored, Deflate or Deflate64, or cannot be decompressed. |
 | `unsupported` | Not an artifact type this version decodes; an old-format (Windows XP to 8.0) or orphan registry transaction log; or a file named like a Prefetch, jump list or Recycle Bin file whose header is not that format (the reason says which). |
-| `excluded` | Symbolic link or special file; not read. Also a file whose name ends `.PARTIAL-DO-NOT-USE`, the mark a collector gives a copy that failed part-way: it is hashed but not decoded, because its signature may be intact while its contents are cut short, and a warning `input.partial_copy_excluded` in `errors.jsonl` names it. |
+| `excluded` | Symbolic link or special file; not read. Also a file whose name ends `.PARTIAL-DO-NOT-USE`, the mark a collector gives a copy that failed part-way: it is hashed but not decoded, because its signature may be intact while its contents are cut short, and a warning `input.partial_copy_excluded` in `errors.jsonl` names it. In a ZIP input also a member whose name is not a safe relative path (`..`, absolute, drive letter) or repeats another member's path. |
 | `not_run` | Not processed because the run stopped early. |
 
 ### Event fields (EVTX)
@@ -213,5 +220,6 @@ WLP_SHELL_SAMPLES=.samples-shell cargo test --test shell_samples -- --include-ig
 - [docs/exports.md](docs/exports.md): the l2tcsv and body file exports, their references and their verification.
 - [docs/shell-artifacts.md](docs/shell-artifacts.md): Prefetch, LNK, jump lists and the Recycle Bin: detection, events, the decoder fixes, and their verification against Plaso and Eric Zimmerman's tools.
 - [docs/shell-decoder-evaluation.md](docs/shell-decoder-evaluation.md): why those decoders are the `sootmark-*` crates.
+- [docs/zip-input.md](docs/zip-input.md): reading a collection's ZIP in place, and the collector's metadata and log.
 - [docs/samples.md](docs/samples.md): sample provenance, hashes and redistribution terms.
 - [docs/verification.md](docs/verification.md): what was checked, how, the results, and what is not verified.

@@ -329,3 +329,9 @@ Not verified outside CI: Eric Zimmerman's tools ran only in the `ez-reference` C
 Windows runs only in the Windows CI job. `tools/verify_output.py` counts but does
 not re-read MAM-compressed Prefetch files (56 events) or the links inside automatic jump lists
 (195 events); those rest on the Plaso and Eric Zimmerman comparisons.
+
+## ZIP input and collector metadata
+
+A collection read from its ZIP must give the outputs of the directory it extracts to. How that is
+checked, the archive problems tested and what is not verified are in
+[zip-input.md](zip-input.md#verification).
