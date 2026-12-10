@@ -3,13 +3,18 @@
 Windows system DLLs (no MinGW/GCC/VC++ redistributable runtime). Reads the
 import directory itself (binutils objdump misreads unstripped Go binaries).
 An image with no readable imports fails, so the check cannot pass vacuously.
-usage: check_pe_imports.py <exe>...
+usage: check_pe_imports.py [--no-network] <exe>...
+--no-network also fails on any networking DLL in the import table (the release
+check; it says nothing about DLLs a program loads at run time, which the release
+smoke test covers by running wlp.exe with its outbound traffic blocked).
 Test tooling only; also kept in eval/dependency-proof/tools for the dependency proof."""
 import sys, struct
 
 SYSTEM = {"kernel32.dll", "ntdll.dll", "userenv.dll", "ws2_32.dll", "bcryptprimitives.dll", "msvcrt.dll",
           "user32.dll", "advapi32.dll", "bcrypt.dll", "shell32.dll", "ole32.dll", "secur32.dll", "crypt32.dll",
           "winmm.dll"}
+NETWORK = {"ws2_32.dll", "wsock32.dll", "mswsock.dll", "wininet.dll", "winhttp.dll", "urlmon.dll", "dnsapi.dll",
+           "iphlpapi.dll", "netapi32.dll", "websocket.dll", "httpapi.dll", "webio.dll", "wldap32.dll"}
 
 
 def imports(path):
@@ -48,15 +53,20 @@ def imports(path):
     return names
 
 
+args = sys.argv[1:]
+no_network = "--no-network" in args
+args = [a for a in args if a != "--no-network"]
 bad = 0
-for exe in sys.argv[1:]:
+for exe in args:
     try:
         dlls = sorted(set(imports(exe)))
     except Exception as e:
         print(exe, "FAIL:", e); bad += 1; continue
     other = [x for x in dlls if x not in SYSTEM and not x.startswith("api-ms-win-")]
+    if no_network:
+        other += [x for x in dlls if x in NETWORK]
     ok = dlls and not other
     print(exe, "PE32+ x86-64 imports:", ", ".join(dlls) or "(none)",
-          "-> system DLLs only" if ok else "-> FAIL %s" % (other or "no imports found"))
+          ("-> system DLLs only" + (", no networking DLL" if no_network else "")) if ok else "-> FAIL %s" % (other or "no imports found"))
     bad += not ok
 sys.exit(1 if bad else 0)

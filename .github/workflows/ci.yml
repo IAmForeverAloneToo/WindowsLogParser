@@ -85,7 +85,17 @@ jobs:
           WLP_PIVOT_SAMPLES: ${{ github.workspace }}/.samples-pivots
           WLP_USN_SAMPLES: ${{ github.workspace }}/.usn-samples/tree
           WLP_REGISTRY_SAMPLES: ${{ github.workspace }}/.samples-registry
-        run: cargo test --locked --release -- --include-ignored
+        run: cargo test --locked --release -- --include-ignored --skip disk_full_in_every_write_phase_is_surfaced
+
+      - name: Disk full in every write phase (64 MiB tmpfs, real ENOSPC)
+        env:
+          WLP_PIVOT_SAMPLES: ${{ github.workspace }}/.samples-pivots
+          WLP_SMALL_VOLUME: /mnt/wlp-small
+        run: |
+          sudo mkdir -p /mnt/wlp-small
+          sudo mount -t tmpfs -o size=64m,mode=1777 tmpfs /mnt/wlp-small
+          df -h /mnt/wlp-small
+          cargo test --locked --release --test disk_full -- --include-ignored --nocapture
 
       - name: Build release binary
         run: cargo build --locked --release
@@ -446,13 +456,59 @@ jobs:
           export WLP_USN_SAMPLES="$(cygpath -w "$PWD/.usn-samples/tree")"
           export WLP_REGISTRY_SAMPLES="$(cygpath -w "$PWD/.samples-registry")"
           export WLP_PIVOT_SAMPLES="$(cygpath -w "$PWD/.samples-pivots")"
-          cargo test --locked --release -- --include-ignored
+          cargo test --locked --release -- --include-ignored --skip disk_full_in_every_write_phase_is_surfaced
+
+      # A real NTFS volume of 64 MiB in a VHDX, so WLP runs out of disk space for
+      # real (ERROR_DISK_FULL), with no fault injection.
+      - name: Create a 64 MiB NTFS volume (W:) for the disk-full test
+        shell: pwsh
+        run: |
+          $vhd = Join-Path $env:RUNNER_TEMP 'wlp-small.vhdx'
+          $script = Join-Path $env:RUNNER_TEMP 'diskpart.txt'
+          @(
+            "create vdisk file=`"$vhd`" maximum=64 type=fixed",
+            "select vdisk file=`"$vhd`"",
+            "attach vdisk",
+            "create partition primary",
+            "format fs=ntfs quick label=WLPSMALL",
+            "assign letter=W"
+          ) | Set-Content -Encoding ascii $script
+          diskpart /s $script
+          if ($LASTEXITCODE -ne 0) { throw "diskpart failed ($LASTEXITCODE)" }
+          Get-Volume -DriveLetter W | Format-List DriveLetter, FileSystem, FileSystemLabel, Size, SizeRemaining, AllocationUnitSize
+
+      - name: Disk full in every write phase (native Windows, NTFS volume W:)
+        run: |
+          export WLP_PIVOT_SAMPLES="$(cygpath -w "$PWD/.samples-pivots")"
+          export WLP_SMALL_VOLUME='W:\'
+          cargo test --locked --release --test disk_full -- --include-ignored --nocapture
 
       - name: Build release binary (MSVC, static CRT)
         run: cargo build --locked --release
 
-      - name: Check wlp.exe (MSVC) imports only Windows system DLLs
-        run: python -I tools/check_pe_imports.py target/release/wlp.exe
+      - name: Check wlp.exe (MSVC) imports only Windows system DLLs, and no networking DLL
+        run: python -I tools/check_pe_imports.py --no-network target/release/wlp.exe
+
+      - name: Record how the release binary was built
+        run: |
+          {
+            echo "wlp.exe build information"
+            echo
+            echo "version: $(./target/release/wlp.exe --version)"
+            echo "commit: $GITHUB_SHA"
+            echo "ref: $GITHUB_REF"
+            echo "repository: https://github.com/$GITHUB_REPOSITORY"
+            echo "workflow run: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (attempt $GITHUB_RUN_ATTEMPT)"
+            echo "built on: GitHub-hosted runner $ImageOS $ImageVersion"
+            echo "command: cargo build --locked --release (target x86_64-pc-windows-msvc, static CRT via .cargo/config.toml)"
+            echo "wlp.exe sha256: $(sha256sum target/release/wlp.exe | cut -d' ' -f1)"
+            echo
+            echo "rustc -vV:"
+            rustc -vV
+            echo
+            echo "cargo -V: $(cargo -V)"
+          } > target/release/BUILD-INFO.txt
+          cat target/release/BUILD-INFO.txt
 
       - name: Smoke run of wlp.exe on every sample (expect exit 3)
         run: |
@@ -643,5 +699,231 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: wlp-windows-x64-msvc
-          path: target/release/wlp.exe
+          path: |
+            target/release/wlp.exe
+            target/release/BUILD-INFO.txt
           retention-days: 14
+
+  package:
+    name: Package the portable Windows x64 release (zip, SHA-256, docs, licenses)
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out (SHA-256 object format)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Install the pinned Rust toolchain (for cargo metadata only)
+        run: rustup show active-toolchain || rustup toolchain install
+
+      # The exact wlp.exe that passed the native Windows tests above.
+      - uses: actions/download-artifact@v4
+        with:
+          name: wlp-windows-x64-msvc
+          path: built
+
+      - name: Third-party licenses of every crate linked into wlp.exe
+        run: |
+          cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc > "$RUNNER_TEMP/metadata.json"
+          python3 -I tools/third_party_licenses.py "$RUNNER_TEMP/metadata.json" "$RUNNER_TEMP/THIRD-PARTY-LICENSES.txt"
+
+      - name: Build the zip and its SHA-256 (reproducible from the same inputs)
+        run: |
+          ts=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ)
+          for d in dist dist-again; do
+            python3 -I tools/package_release.py build --exe built/wlp.exe --licenses "$RUNNER_TEMP/THIRD-PARTY-LICENSES.txt" \
+              --build-info built/BUILD-INFO.txt --timestamp "$ts" --out-dir "$d"
+          done
+          cmp dist/*.zip dist-again/*.zip
+          cat dist/*.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wlp-windows-x64-release
+          path: dist/
+          retention-days: 90
+
+  release-smoke:
+    name: Release zip smoke test on ${{ matrix.os }}
+    needs: [package, linux]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            expect: server
+          - os: windows-2022
+            expect: server
+          # Windows 11 desktop, but on ARM64: the x64 wlp.exe runs under Windows'
+          # x64 emulation. GitHub has no Windows 10 or 11 x64 runner image.
+          - os: windows-11-arm
+            expect: windows11-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out (SHA-256 object format; scripts and checkers only, nothing is built)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git config --global core.autocrlf false
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Which Windows this is
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          $os | Format-List Caption, Version, BuildNumber, OSArchitecture, ProductType
+          "PROCESSOR_ARCHITECTURE=$env:PROCESSOR_ARCHITECTURE"
+          if ('${{ matrix.expect }}' -eq 'windows11-arm64') {
+            if ($os.Caption -notmatch 'Windows 11' -or $os.ProductType -ne 1 -or $os.OSArchitecture -notmatch 'ARM') {
+              throw "expected a Windows 11 workstation on ARM64, got $($os.Caption) / ProductType $($os.ProductType) / $($os.OSArchitecture)"
+            }
+          } elseif ($os.ProductType -eq 1) {
+            throw "expected Windows Server, got a workstation: $($os.Caption)"
+          }
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: wlp-windows-x64-release
+          path: rel
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-outputs
+          path: linux-outputs
+
+      - name: Fetch pinned public samples (verified by SHA-256)
+        shell: bash
+        run: bash scripts/fetch-samples.sh .samples
+
+      - name: Check the zip (SHA-256 file, layout, SHA256SUMS.txt) and unpack it with Windows' own Expand-Archive
+        run: |
+          $zip = Get-ChildItem rel\wlp-*-windows-x64.zip
+          python -I tools/package_release.py check $zip.FullName
+          if ($LASTEXITCODE -ne 0) { throw "zip check failed" }
+          # the way a user checks it: Get-FileHash against the .sha256 file
+          $want = (Get-Content "$($zip.FullName).sha256").Split(' ')[0]
+          $got = (Get-FileHash -Algorithm SHA256 $zip.FullName).Hash.ToLower()
+          if ($got -ne $want) { throw "Get-FileHash $got != $want" }
+          New-Item -ItemType Directory C:\wlp-smoke | Out-Null
+          Expand-Archive -Path $zip.FullName -DestinationPath C:\wlp-smoke\app
+          $app = (Get-ChildItem C:\wlp-smoke\app -Directory)[0].FullName
+          python -I tools/package_release.py check-dir $app
+          if ($LASTEXITCODE -ne 0) { throw "unpacked folder check failed" }
+          python -I tools/check_pe_imports.py --no-network "$app\wlp.exe"
+          if ($LASTEXITCODE -ne 0) { throw "import check failed" }
+          "APP=$app" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: wlp.exe --version with only the Windows directories on PATH
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Push-Location $env:TEMP
+          $v = & "$env:APP\wlp.exe" --version
+          $rc = $LASTEXITCODE
+          Pop-Location
+          $v
+          if ($rc -ne 0) { throw "exit $rc" }
+          $folderVersion = (Split-Path $env:APP -Leaf) -replace '^wlp-(.+)-windows-x64$', '$1'
+          if ($v -notmatch "^wlp $([regex]::Escape($folderVersion)) ") { throw "version $v does not match folder $folderVersion" }
+
+      # Outbound traffic of wlp.exe is blocked by Windows Firewall. A copy of
+      # curl.exe under the same kind of rule is the control: it must fail to
+      # reach github.com while the unblocked curl.exe succeeds, so the rule is
+      # known to be in force.
+      - name: Block wlp.exe's outbound network (Windows Firewall), with a control
+        run: |
+          Set-NetFirewallProfile -Profile Domain, Public, Private -Enabled True
+          New-NetFirewallRule -DisplayName 'wlp-smoke: block wlp.exe outbound' -Direction Outbound -Action Block -Program "$env:APP\wlp.exe" | Out-Null
+          Copy-Item "$env:SystemRoot\System32\curl.exe" C:\wlp-smoke\blocked-curl.exe
+          New-NetFirewallRule -DisplayName 'wlp-smoke: block control curl outbound' -Direction Outbound -Action Block -Program C:\wlp-smoke\blocked-curl.exe | Out-Null
+          & "$env:SystemRoot\System32\curl.exe" -sS -o NUL -m 30 https://github.com
+          if ($LASTEXITCODE -ne 0) { throw "unblocked curl failed ($LASTEXITCODE): the control is not valid" }
+          & C:\wlp-smoke\blocked-curl.exe -sS -o NUL -m 30 https://github.com
+          if ($LASTEXITCODE -eq 0) { throw "the blocked curl reached github.com: the firewall rule is not in force" }
+          "control: unblocked curl reached github.com; blocked curl failed ($LASTEXITCODE)"
+          exit 0  # pwsh would otherwise end the step with the blocked curl's exit status
+
+      - name: Run wlp.exe from the zip as a new standard (non-administrator) user, offline, on every sample
+        run: |
+          Copy-Item -Recurse .samples C:\wlp-smoke\samples
+          # 14 characters at most, or net user stops to ask about pre-Windows 2000 clients
+          $pw = 'Wa1!' + [guid]::NewGuid().ToString('N').Substring(0, 10)
+          net user wlpsmoke $pw /add /comment:"WLP release smoke test" | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "net user failed" }
+          icacls C:\wlp-smoke /grant "wlpsmoke:(OI)(CI)M" | Out-Null
+          @(
+            '@echo off',
+            'whoami > C:\wlp-smoke\whoami.txt',
+            'whoami /groups >> C:\wlp-smoke\whoami.txt',
+            """$env:APP\wlp.exe"" timeline C:\wlp-smoke\samples --out C:\wlp-smoke\out --evidence-instance samples --bodyfile > C:\wlp-smoke\stdout.txt 2> C:\wlp-smoke\stderr.txt",
+            'exit /b %ERRORLEVEL%'
+          ) | Set-Content -Encoding ascii C:\wlp-smoke\run.cmd
+          $cred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\wlpsmoke", (ConvertTo-SecureString $pw -AsPlainText -Force))
+          $p = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/c', 'C:\wlp-smoke\run.cmd' `
+            -Credential $cred -WorkingDirectory C:\wlp-smoke -Wait -PassThru
+          $rc = $p.ExitCode
+          Get-Content C:\wlp-smoke\whoami.txt
+          Get-Content C:\wlp-smoke\stderr.txt
+          "wlp.exe exit status: $rc"
+          $who = Get-Content C:\wlp-smoke\whoami.txt
+          if ($who[0] -notmatch '\\wlpsmoke$') { throw "did not run as wlpsmoke: $($who[0])" }
+          $admin = $who | Select-String -SimpleMatch 'BUILTIN\Administrators'
+          if ($admin -and $admin.Line -notmatch 'deny only') { throw "ran with administrator rights: $($admin.Line)" }
+          if (-not ($who | Select-String -SimpleMatch 'Medium Mandatory Level')) { throw "not a medium-integrity (non-elevated) process" }
+          if ($rc -ne 3) { throw "expected exit 3, got $rc" }
+          if ((Get-Item C:\wlp-smoke\stdout.txt).Length -ne 0) { throw "unexpected stdout" }
+
+      - name: Independent output check, and equality with the Linux run (run metadata excluded)
+        run: |
+          python -I tools/verify_output.py C:\wlp-smoke\out C:\wlp-smoke\samples
+          if ($LASTEXITCODE -ne 0) { throw "verify_output failed" }
+          python -I tools/verify_pivots.py C:\wlp-smoke\out src/pivots/rules.json
+          if ($LASTEXITCODE -ne 0) { throw "verify_pivots failed" }
+          python -I tools/compare_runs.py linux-outputs C:\wlp-smoke\out
+          if ($LASTEXITCODE -ne 0) { throw "output differs from the Linux run" }
+
+      - name: The release refuses the live event log directory without reading it
+        run: |
+          & "$env:APP\wlp.exe" timeline "$env:SystemRoot\System32\winevt\Logs" --out C:\wlp-smoke\out-live
+          $rc = $LASTEXITCODE
+          "wlp.exe exit status: $rc"
+          if ($rc -ne 64) { throw "expected 64" }
+          if (Test-Path C:\wlp-smoke\out-live) { throw "wrote output" }
+          exit 0  # the expected 64 would otherwise become the step's exit status
+
+      # The same run docs/release.md asks for on a Windows 10 or 11 PC; its
+      # expected hashes are written there.
+      - name: The PC check from docs/release.md gives the documented result
+        run: |
+          New-Item -ItemType Directory C:\wlp-smoke\pc-check\in | Out-Null
+          Copy-Item .samples\omerbenamram-evtx\security.evtx C:\wlp-smoke\pc-check\in\Security.evtx
+          & "$env:APP\wlp.exe" timeline C:\wlp-smoke\pc-check\in --out C:\wlp-smoke\pc-check\out --evidence-instance pc-check
+          $rc = $LASTEXITCODE
+          "wlp.exe exit status: $rc"
+          if ($rc -ne 0) { throw "expected 0" }
+          $h = (Get-FileHash -Algorithm SHA256 C:\wlp-smoke\pc-check\out\timeline.jsonl).Hash.ToLower()
+          "timeline.jsonl sha256 $h"
+          if ($h -ne '7d243d8fb73e3aa476479f8313aaff2a47be621eba1a93f9ca2017f015999844') { throw "timeline.jsonl differs from docs/release.md" }
+          $r = (Get-FileHash -Algorithm SHA256 C:\wlp-smoke\pc-check\out\report.md).Hash.ToLower()
+          if ($r -ne '8643d8b24f503716a06800e29c2c92777552cc6c1cde56baadcd107846b6588c') { throw "report.md differs from docs/release.md ($r)" }
