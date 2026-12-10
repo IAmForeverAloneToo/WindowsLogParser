@@ -14,6 +14,13 @@ which are replayed in memory only ([docs/registry.md](docs/registry.md)). It rec
 that the collected SYSTEM hive was set to, without ever applying it or the analysis host's zone.
 Other artifacts are discovered and reported as `unsupported`.
 
+## Download
+
+Each CI run builds the portable release, `wlp-<version>-windows-x64.zip` (one `wlp.exe`, the docs,
+third-party licenses and SHA-256 sums), as the workflow artifact `wlp-windows-x64-release`, and
+smoke-tests it on Windows. What is in it, how it is built and checked, what is not verified, and
+how to check it on your own PC: [docs/release.md](docs/release.md).
+
 ## Usage
 
 ```
@@ -192,8 +199,16 @@ scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock
 WLP_SAMPLES=.samples WLP_REGISTRY_SAMPLES=.samples-registry cargo test --test registry_samples -- --include-ignored
 ```
 
+Write and finalization failures are tested by running out of disk space for real: the output goes
+to a dedicated small volume (a 64 MiB NTFS VHD on Windows, a 64 MiB tmpfs on Linux), and the test
+finds a run that fails in each write phase (see [docs/verification.md](docs/verification.md#disk-full)):
+
+```
+WLP_SMALL_VOLUME=/mnt/wlp-small WLP_PIVOT_SAMPLES=.samples-pivots cargo test --test disk_full -- --include-ignored --nocapture
+```
+
 `.github/workflows/ci.yml` runs these on Linux and natively on Windows, plus the comparisons in
-[docs/verification.md](docs/verification.md).
+[docs/verification.md](docs/verification.md), and builds and smoke-tests the release zip.
 
 ## Documents
 
@@ -204,3 +219,4 @@ WLP_SAMPLES=.samples WLP_REGISTRY_SAMPLES=.samples-registry cargo test --test re
 - [docs/exports.md](docs/exports.md): the l2tcsv and body file exports, their references and their verification.
 - [docs/samples.md](docs/samples.md): sample provenance, hashes and redistribution terms.
 - [docs/verification.md](docs/verification.md): what was checked, how, the results, and what is not verified.
+- [docs/release.md](docs/release.md): the portable Windows x64 release zip: contents, build, checks, and a check to run on your own PC.
