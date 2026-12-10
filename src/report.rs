@@ -234,7 +234,7 @@ pub fn render(r: &ReportInput) -> String {
     }
 
     let _ = writeln!(o, "## Scope and limits of this release\n");
-    let _ = writeln!(o, "- Windows XML Event Logs (EVTX), collected `$MFT` files, USN change journals (`$J`, recognised by name) and registry hives with their transaction logs (one `key_last_write` event per key) are decoded. Every other file is listed as `unsupported`; nothing in it is in the timeline. `$MFTMirr` is listed as `unsupported` so its records are not duplicated.");
+    let _ = writeln!(o, "- Windows XML Event Logs (EVTX), collected `$MFT` files, USN change journals (`$J`, recognised by name) and registry hives with their transaction logs (one `key_last_write` event per key, plus events from the values of well-known keys: ShimCache, Amcache, BAM/DAM, UserAssist, shellbags, autostarts, services and USB devices) are decoded. Every other file is listed as `unsupported`; nothing in it is in the timeline. `$MFTMirr` is listed as `unsupported` so its records are not duplicated.");
     let _ = writeln!(o, "- Times are UTC as recorded in the artifacts. No time zone of the analysis host or of the evidence is applied; the evidence's own time-zone settings are only reported (see above).");
     let _ = writeln!(o, "- Registry: transaction logs are replayed in memory only (inputs are never modified). Old-format logs (Windows XP to 8.0) are not replayed. Deleted keys and values are not recovered. Security descriptors and class names are not output.");
     let _ = writeln!(o, "- `time` is the event's `System/TimeCreated/@SystemTime`; `written_time` is the record header's FILETIME. Events whose `time` is missing or invalid are placed after all timed events and keep `status` `missing` or `invalid`.");

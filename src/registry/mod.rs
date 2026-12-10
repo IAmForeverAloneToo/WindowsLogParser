@@ -13,6 +13,7 @@
 //! are in `format` (file layout), `replay` (what is replayed) and `walk`
 //! (tree structure).
 
+pub mod artifacts;
 pub mod format;
 pub mod replay;
 pub mod report;
@@ -514,6 +515,8 @@ pub fn process<S: Sink>(
         hive_file_name: bb.file_name.clone(),
         capture: timezone::Capture::default(),
         stats: walk::WalkStats::default(),
+        parsers: artifacts::Parsers::default(),
+        root_name: String::new(),
     };
     let load: u64 = hive.size.unwrap_or(0)
         + plan

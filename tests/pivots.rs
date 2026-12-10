@@ -775,7 +775,8 @@ fn benign_public_samples_lookalikes_do_not_match() {
 
 /// Public hives (regipy's NTUSER.DAT and SOFTWARE): the autostart keys that
 /// exist in them are found by name, and only those, with the IFEO key and
-/// every subkey under it.
+/// every subkey under it; every autostart value event is a value row, under
+/// one of those keys.
 #[test]
 #[ignore = "needs the pinned registry samples (scripts/fetch-samples.sh .samples-registry tests/fixtures/registry-samples.lock)"]
 fn public_hives_autostart_keys_are_found() {
@@ -795,6 +796,7 @@ fn public_hives_autostart_keys_are_found() {
     assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stderr));
     let mut keys = BTreeSet::new();
     let mut ifeo = 0;
+    let mut values = BTreeSet::new();
     for r in lines(&out.join("pivots/persistence.jsonl")) {
         let file = r["source"]["relative_path"].as_str().unwrap().to_string();
         let key = r["fields"]["key_path"].as_str().unwrap().to_string();
@@ -812,6 +814,10 @@ fn public_hives_autostart_keys_are_found() {
                     "{key}"
                 );
                 ifeo += 1;
+            }
+            "persistence.autostart_registry_value" => {
+                let name = r["fields"]["value_name"].as_str().unwrap();
+                assert!(values.insert(format!("{file}: {key}: {name}")), "{r}");
             }
             other => panic!("unexpected rule {other}"),
         }
@@ -846,6 +852,26 @@ fn public_hives_autostart_keys_are_found() {
         .count();
     assert_eq!(ifeo, n_ifeo);
     assert_eq!(ifeo, 33);
+    // one value row per autostart value event, and every one of them is a
+    // value of a key the key rules above found
+    let want_values: BTreeSet<String> = tl
+        .iter()
+        .filter(|e| e["registry"]["event_type"] == "autostart_entry")
+        .map(|e| {
+            format!(
+                "{}: {}: {}",
+                e["source"]["relative_path"].as_str().unwrap(),
+                e["registry"]["key_path"].as_str().unwrap(),
+                e["registry"]["value_name"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert!(!want_values.is_empty());
+    assert_eq!(values, want_values);
+    for v in &values {
+        let (fk, _) = v.rsplit_once(": ").unwrap();
+        assert!(keys.contains(fk), "{v}");
+    }
     fs::remove_dir_all(&base).unwrap();
 }
 

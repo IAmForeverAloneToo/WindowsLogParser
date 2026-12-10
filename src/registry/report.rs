@@ -9,6 +9,50 @@ fn md(s: &str) -> String {
     s.replace('|', "\\|").replace(['\n', '\r'], " ")
 }
 
+/// Events decoded from the values of well-known keys, per hive and type
+/// (docs/registry-artifacts.md).
+fn values_table(o: &mut String, hives: &[&FileEntry]) {
+    let mut types = std::collections::BTreeSet::new();
+    for f in hives {
+        if let Some(w) = f.registry.as_ref().and_then(|r| r.walk.as_ref()) {
+            types.extend(w.artifact_events.keys().copied());
+        }
+    }
+    if types.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        o,
+        "### Registry values parsed
+"
+    );
+    let _ = writeln!(o, "Events decoded from the values of well-known keys, in addition to one `key_last_write` event per key (see docs/registry-artifacts.md). Warnings are `registry.artifact_*` lines in errors.jsonl.\n");
+    let _ = write!(o, "| Hive |");
+    for t in &types {
+        let _ = write!(o, " `{t}` |");
+    }
+    let _ = writeln!(o, " Warnings |");
+    let _ = write!(o, "|---|");
+    for _ in &types {
+        let _ = write!(o, "---:|");
+    }
+    let _ = writeln!(o, "---:|");
+    for f in hives {
+        let Some(w) = f.registry.as_ref().and_then(|r| r.walk.as_ref()) else {
+            continue;
+        };
+        if w.artifact_events.is_empty() && w.artifact_warnings == 0 {
+            continue;
+        }
+        let _ = write!(o, "| `{}` |", md(&f.relative_path));
+        for t in &types {
+            let _ = write!(o, " {} |", w.artifact_events.get(t).copied().unwrap_or(0));
+        }
+        let _ = writeln!(o, " {} |", w.artifact_warnings);
+    }
+    let _ = writeln!(o);
+}
+
 pub fn section(files: &[FileEntry], tz: &EvidenceTimeZone) -> String {
     let mut o = String::new();
     let hives: Vec<&FileEntry> = files
@@ -53,6 +97,7 @@ pub fn section(files: &[FileEntry], tz: &EvidenceTimeZone) -> String {
             let _ = writeln!(o);
             let _ = writeln!(o, "Log replay: `applied` (every usable entry applied), `partly_applied` (replay stopped at a bad entry, as Windows would), `not_applied` (the hive is dirty but nothing could be applied; reported as an error), `not_needed` (the hive is not dirty), `none` (no logs and not dirty). \"Keys from\" `recovered` means the keys were read from the hive after replay in memory.\n");
         }
+        values_table(&mut o, &hives);
         if !logs.is_empty() {
             let _ = writeln!(o, "| Transaction log | Disposition | What happened |");
             let _ = writeln!(o, "|---|---|---|");

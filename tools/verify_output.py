@@ -23,6 +23,13 @@ input files and checks:
     "primary") points at an allocated nk cell whose last-write FILETIME and
     name equal the event's; events from a replayed image are counted, since
     their bytes may come from a transaction log
+  - every registry value-parser event (event_type other than key_last_write)
+    from the primary file: its key_file_offset holds an allocated nk cell
+    with the event's key_last_write; with a value_name, its file_offset holds
+    an allocated vk cell of that name, and the event's time is in that value's
+    data (read here, big-data cells included): the 8 FILETIME bytes, the FAT
+    or POSIX integer in time.raw, or the date text in time.raw as UTF-16;
+    a time placed at the key's last-write time must equal the nk's
   - every valid time's text equals its FILETIME computed here with integer arithmetic
   - the timeline is in order
   - output SHA-256s and line counts equal the manifest's
@@ -145,6 +152,118 @@ def check_key(o, h, n, f, problems, counts):
     counts["checked_against_primary_file"] += 1
 
 
+def read_nk(h, off):
+    h.seek(off)
+    cell = h.read(80)
+    if len(cell) < 80:
+        return None
+    size, sig, flags, lw = struct.unpack("<i2sHQ", cell[:16])
+    if size >= 0 or sig != b"nk":
+        return None
+    name_len = struct.unpack("<H", cell[4 + 72:4 + 74])[0]
+    raw = h.read(name_len)
+    return lw, raw.decode("latin-1") if flags & 0x20 else raw.decode("utf-16-le", "replace")
+
+
+def read_cell(h, off):
+    h.seek(4096 + off)
+    hdr = h.read(4)
+    if len(hdr) < 4:
+        return None
+    size = struct.unpack("<i", hdr)[0]
+    if size >= 0:
+        return None
+    return h.read(-size - 4)
+
+
+def read_vk(h, off):
+    """(name, data) of the allocated vk cell at file offset off, or None."""
+    h.seek(off)
+    cell = h.read(24)
+    if len(cell) < 24:
+        return None
+    size, sig, name_len, dsize, doff, _typ, flags, _spare = struct.unpack("<i2sHIIIHH", cell)
+    if size >= 0 or sig != b"vk":
+        return None
+    raw = h.read(name_len)
+    name = raw.decode("latin-1") if flags & 1 else raw.decode("utf-16-le", "replace")
+    if dsize & 0x80000000:
+        data = struct.pack("<I", doff)[:dsize & 0x7FFFFFFF]
+    elif dsize == 0:
+        data = b""
+    else:
+        c = read_cell(h, doff)
+        if c is None:
+            return name, None
+        if c[:2] == b"db" and dsize > 16344:
+            count, lst = struct.unpack("<HI", c[2:8])
+            segs = read_cell(h, lst)
+            data = b""
+            for i in range(count):
+                seg = read_cell(h, struct.unpack("<I", segs[4 * i:4 * i + 4])[0])
+                data += seg[:16344] if seg else b""
+            data = data[:dsize]
+        else:
+            data = c[:dsize]
+    return name, data
+
+
+def time_in_data(t, data):
+    raw = t.get("raw")
+    if raw and raw.startswith("0x"):
+        return struct.pack("<I", int(raw, 16)) in data
+    if raw and raw.isdigit():
+        v = int(raw)
+        return (v < 2 ** 32 and struct.pack("<I", v) in data) or struct.pack("<Q", v) in data
+    if raw:
+        return raw.encode("utf-16-le") in data
+    return struct.pack("<Q", t["filetime"]) in data
+
+
+def check_artifact(o, h, n, f, problems, counts):
+    loc, r, t = o["locator"], o["registry"], o["time"]
+    et = r["event_type"]
+    if loc.get("image") != "primary":
+        counts["artifact_recovered_image_not_checked"] += 1
+        return
+    nk = read_nk(h, loc["key_file_offset"])
+    klw = r["key_last_write"]
+    if nk is None:
+        problems.append("event line %d: no allocated nk cell at key_file_offset %d" % (n, loc["key_file_offset"]))
+        return
+    if nk[0] != (klw.get("filetime") if klw["status"] == "valid" else int(klw.get("raw") or nk[0])):
+        problems.append("event line %d: nk last-write %d, key_last_write says %s" % (n, nk[0], klw.get("filetime")))
+    if not r["key_path"].endswith(nk[1]):
+        problems.append("event line %d: nk name %r is not the end of key_path %r" % (n, nk[1], r["key_path"]))
+    if t["status"] != "valid":
+        counts["artifact_time_not_valid_cell_checked"] += 1
+    elif t["field"] == "key last-write time":
+        if t["filetime"] != nk[0]:
+            problems.append("event line %d: time is the key's last-write but nk says %d" % (n, nk[0]))
+        counts["artifact_key_time_checked"] += 1
+    if r.get("value_name") is None:
+        if loc["file_offset"] != loc["key_file_offset"]:
+            problems.append("event line %d: no value_name but file_offset is not the key's" % n)
+        if t["status"] == "valid" and t["field"] != "key last-write time":
+            problems.append("event line %d: %s time from a value, but no value_name" % (n, et))
+        return
+    vk = read_vk(h, loc["file_offset"])
+    if vk is None:
+        problems.append("event line %d: no allocated vk cell at %d" % (n, loc["file_offset"]))
+        return
+    if vk[0] != r["value_name"]:
+        problems.append("event line %d: vk name %r, event says %r" % (n, vk[0], r["value_name"]))
+    if vk[1] is None:
+        problems.append("event line %d: vk data unreadable at %d" % (n, loc["file_offset"]))
+        return
+    if t["status"] == "valid" and t["field"] != "key last-write time":
+        if not time_in_data(t, vk[1]):
+            problems.append("event line %d: %s time %s not in the value's data" % (n, et, t.get("raw") or t["filetime"]))
+        else:
+            counts["artifact_time_in_value_data"] += 1
+    counts["artifact_checked_against_primary_file"] += 1
+
+
 TIME_POS = {"created": 0, "modified": 1, "entry_modified": 2, "accessed": 3}
 
 
@@ -245,7 +364,9 @@ def main(out, inp):
             if sid not in handles:
                 handles[sid] = open(p, "rb")
             h = handles[sid]
-            if s.get("artifact") == "registry_hive":
+            if s.get("artifact") == "registry_hive" and o["registry"]["event_type"] != "key_last_write":
+                check_artifact(o, h, n, f, problems, reg_counts)
+            elif s.get("artifact") == "registry_hive":
                 check_key(o, h, n, f, problems, reg_counts)
             elif s.get("artifact") == "mft":
                 problems.extend("event line %d: %s" % (n, p) for p in check_mft_event(h, o, f))

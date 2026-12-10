@@ -203,10 +203,16 @@ fn time_from(v: &Value) -> RowTime {
     }
 }
 
+/// Descriptions Plaso shows with an `A` besides "Last Access Time"
+/// (`OutputMediator.GetMACBRepresentation`, plaso/output/mediator.py), among
+/// those WLP writes.
+const DESC_AS_ACCESS: &[&str] = &["Last Time Executed", "Last Connection Time"];
+
 fn macb_from_descriptions(d: &[String]) -> [bool; 4] {
     [
         d.iter().any(|x| x == DESC_MODIFICATION),
-        d.iter().any(|x| x == DESC_ACCESS),
+        d.iter()
+            .any(|x| x == DESC_ACCESS || DESC_AS_ACCESS.contains(&x.as_str())),
         d.iter().any(|x| x == DESC_METADATA),
         d.iter().any(|x| x == DESC_CREATION),
     ]
@@ -263,7 +269,10 @@ pub fn from_event(v: &Value) -> Result<Row, String> {
         "evtx" => evtx(v, &mut row),
         "mft" => mft(v, &mut row),
         "usn" => usn(v, &mut row),
-        "registry_hive" => registry(v, &mut row),
+        "registry_hive" => match v["registry"]["event_type"].as_str() {
+            Some("key_last_write") | None => registry(v, &mut row),
+            Some(t) => registry_artifact(v, t, &mut row),
+        },
         _ => generic(v, &mut row),
     }
     if !row.time.is_valid() {
@@ -463,6 +472,124 @@ fn registry(v: &Value, row: &mut Row) {
     row.label = format!("REG {key}");
     if let Some(o) = r.as_object() {
         flatten("", o, &["values"], &mut row.extra);
+    }
+}
+
+/// Plaso's timestamp description for a registry value parser's time field
+/// (Plaso `plaso/data/timeliner.yaml` for the equivalent data type). A field
+/// Plaso has no equivalent for keeps its own name, with no MACB letter.
+fn registry_artifact_description(field: &str) -> &str {
+    use crate::registry::artifacts::{
+        amcache, appcompat, devices, shellitem, simple, KEY_LW_FIELD,
+    };
+    match field {
+        f if f == KEY_LW_FIELD => DESC_MODIFICATION,
+        f if f == appcompat::FIELD_MTIME => "File Last Modification Time",
+        f if f == appcompat::FIELD_UPDATE => "Update Time",
+        f if f == simple::FIELD_BAM || f == simple::FIELD_USERASSIST => "Last Time Executed",
+        f if f == amcache::FIELD_LINK => "Link Time",
+        f if f == amcache::FIELD_FILE_MTIME || f == shellitem::FIELD_MTIME => DESC_MODIFICATION,
+        f if f == amcache::FIELD_FILE_CTIME || f == shellitem::FIELD_CTIME => DESC_CREATION,
+        f if f == shellitem::FIELD_ATIME => DESC_ACCESS,
+        f if f == amcache::FIELD_INSTALL
+            || f == devices::FIELD_INSTALL
+            || f == devices::FIELD_FIRST_INSTALL =>
+        {
+            "Installation Time"
+        }
+        f if f == devices::FIELD_LAST_ARRIVAL => "Last Connection Time",
+        f if f == devices::FIELD_LAST_REMOVAL => "Last Disconnect Time",
+        f => f,
+    }
+}
+
+/// Registry value parsers (`registry::artifacts`): Plaso's source and source
+/// type for the equivalent data type (`plaso/data/formatters/windows.yaml`).
+fn registry_artifact(v: &Value, event_type: &str, row: &mut Row) {
+    let r = &v["registry"];
+    let p = &r["parsed"];
+    let root = r["root_key_name"].as_str().unwrap_or("");
+    let kp = r["key_path"].as_str().unwrap_or("");
+    let key = format!("{root}\\{kp}");
+    let text = |k: &str| p[k].as_str().unwrap_or("").to_string();
+    let (short, long, summary): (&'static str, &str, String) = match event_type {
+        "appcompatcache_entry" => (
+            "REG",
+            "AppCompatCache Registry Key",
+            format!("Cached entry: {} Path: {}", p["entry_index"], text("path")),
+        ),
+        "amcache_file" => (
+            "AMCACHE",
+            "Amcache Registry Entry",
+            format!("path: {}", text("path")),
+        ),
+        "amcache_program" => (
+            "AMCACHEPROGRAM",
+            "Amcache Programs Registry Entry",
+            format!("name: {}", text("name")),
+        ),
+        "bam_entry" => (
+            "REG",
+            "Background Activity Moderator Registry Key",
+            format!("{}: {}", text("sid"), text("path")),
+        ),
+        "userassist_entry" => (
+            "REG",
+            "UserAssist Registry Key",
+            format!("Value name: {} Count: {}", text("name"), p["run_count"]),
+        ),
+        "autostart_entry" => (
+            "REG",
+            if text("location").starts_with("run") {
+                "Run/Run Once Registry Key"
+            } else if text("location").starts_with("winlogon") {
+                "Winlogon Registry Key"
+            } else {
+                "Registry Key"
+            },
+            format!("{}: {}", text("name"), scalar_text(&p["command"])),
+        ),
+        "shellbag_entry" => {
+            let from_item = row.time.is_valid() && row.time.field.starts_with("shell item");
+            (
+                if from_item { "FILE" } else { "REG" },
+                if from_item {
+                    "File entry shell item"
+                } else {
+                    "BagMRU Registry Key"
+                },
+                format!("Shell item path: {}", text("path")),
+            )
+        }
+        "service" => (
+            "REG",
+            "Service/Driver Configuration Registry Key",
+            format!(
+                "Type: {} Start: {} Image path: {}",
+                p["service_type"],
+                p["start_type"],
+                text("image_path")
+            ),
+        ),
+        "usb_device" => (
+            "REG",
+            if text("bus") == "usbstor" {
+                "USBStor Registry Key"
+            } else {
+                "USB Registry Key"
+            },
+            format!("Device: {} Instance: {}", text("device"), text("instance")),
+        ),
+        _ => ("REG", "Registry Key", String::new()),
+    };
+    row.source_short = short;
+    row.source_long = long.to_string();
+    row.descriptions = vec![registry_artifact_description(&row.time.field).to_string()];
+    row.short = summary.clone();
+    row.desc = format!("[{key}] {summary}");
+    row.label = format!("REG {key} {summary}");
+    if let Some(o) = r.as_object() {
+        flatten("", o, &[], &mut row.extra);
     }
 }
 

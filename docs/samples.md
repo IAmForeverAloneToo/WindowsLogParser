@@ -1,8 +1,9 @@
 # Samples: provenance, pins and redistribution terms
 
 No sample log, `$MFT`, USN journal or hive is committed to this repository.
-`tests/fixtures/samples.lock` (EVTX, `$MFT`), `tests/fixtures/usn-samples.lock` (USN journals) and
-`tests/fixtures/registry-samples.lock` (registry, see the last section) pin every sample to an
+`tests/fixtures/samples.lock` (EVTX, `$MFT`), `tests/fixtures/usn-samples.lock` (USN journals),
+`tests/fixtures/registry-samples.lock` (registry) and `tests/fixtures/registry-artifact-samples.lock`
+(registry value parsers), each described in its own section below, pin every sample to an
 upstream commit, path, size and SHA-256, and `scripts/fetch-samples.sh` downloads them
 from that commit and refuses any file whose hash differs. Tests and CI use the fetched copies.
 
@@ -232,6 +233,34 @@ are `.xz` upstream are checked before and after decompression (7th column). None
 | `input/notatin/system` | strozfriedberg/notatin | 16777216 | `1510398cdd8d544ca3f9b587c9ca5486cb77fa90a8efe514d5f3e04dccb29df7` |
 | `input/notatin/system.log1` | strozfriedberg/notatin | 2097152 | `76b48bb63877c6c7d8c8f47a0ef80ece25d4f7a74cc1f15f5689d1717f83a493` |
 | `input/notatin/system.log2` | strozfriedberg/notatin | 4066304 | `dd2907fdbacf9458becb61d4dcc32dd6aff886794dc7fc01113a191804e8ab2f` |
+
+## Registry value-parser samples
+
+`tests/fixtures/registry-artifact-samples.lock` pins 10 more hives, used to check the registry value
+parsers ([registry-artifacts.md](registry-artifacts.md)); fetch with
+`scripts/fetch-samples.sh .samples-registry-artifacts tests/fixtures/registry-artifact-samples.lock`.
+The checks also use the 65 registry samples above. None is committed:
+
+| Source | Pinned commit | Code license | Terms stated for the sample files | Decision |
+|---|---|---|---|---|
+| [log2timeline/plaso](https://github.com/log2timeline/plaso) `test_data/` | `34d63daad1beee52006f93de75ff17934700e3af` | Apache-2.0 | None. `test_data/` has no README or license file of its own; provenance not documented | Not committed. Fetched by hash. |
+| [mkorman90/regipy](https://github.com/mkorman90/regipy) `regipy_tests/data/` | `c6de929abc37d8315d1c31aba5e937db636f3303` | MIT | None (as above) | Not committed. Fetched by hash. |
+
+`regipy/amcache.hve` decompresses to the same bytes as Plaso's `winreg/Amcache.hve`. The last
+column is what WLP reads from each file (value events by `registry.event_type`).
+
+| Local path | Upstream path | Bytes upstream | SHA-256 (as used) | Value events |
+|---|---|---:|---|---|
+| `input/plaso/SYSTEM` | log2timeline/plaso `test_data/SYSTEM` | 15990784 | `96dc1f1cc3c0b44ef9af72d1c18a8e6a4338c67988f303d05693ca4be6bf7eb9` | appcompatcache_entry 660, autostart_entry 2, service 831, usb_device 48 |
+| `input/plaso/NTUSER.DAT` | log2timeline/plaso `test_data/NTUSER.DAT` | 786432 | `4a3232850f9677de96774b4de0020ac7f5e2efeb5e4576a200bb751d9e1c9d1d` | autostart_entry 1, shellbag_entry 11, userassist_entry 14 |
+| `input/plaso/NTUSER-WIN7.DAT` | log2timeline/plaso `test_data/NTUSER-WIN7.DAT` | 1310720 | `672abb15ae62fa8c002c5ee0a730cf83cd5f40706d5ffdec8f1179cf47a0bd03` | autostart_entry 2, shellbag_entry 3, userassist_entry 90 |
+| `input/plaso/NTUSER-RunTests.DAT` | log2timeline/plaso `test_data/NTUSER-RunTests.DAT` | 262144 | `638474ac2314a3213b42b4c98758fa580ff9c8ec1547c76fcc1b93895e437ed7` | autostart_entry 2 |
+| `input/plaso/winreg/Amcache.hve` | log2timeline/plaso `test_data/winreg/Amcache.hve` | 2097152 | `bd77d59379c4be223b41aa69dddae52269e8af78f429eabee89b56e6bcd52833` | amcache_file 2,520, amcache_program 126 |
+| `input/plaso/winreg/win10-Amcache.hve` | log2timeline/plaso `test_data/winreg/win10-Amcache.hve` | 524288 | `4e574ac939d423947701302bc35d9a0da0b669a5fb86dbf8157a46c6f38f2c6d` | amcache_file 60, amcache_program 75 |
+| `input/plaso/regf/UsrClass.dat` | log2timeline/plaso `test_data/regf/UsrClass.dat` | 3670016 | `6fde8416390655766f69ce3fe871c2b28e72103919083730197d0d556611abe5` | shellbag_entry 6 |
+| `input/plaso/regf/NTUSER.DAT` | log2timeline/plaso `test_data/regf/NTUSER.DAT` | 524288 | `490ba00a82808753d38e243b2aed2b9ad647e435a03f3b2e09a36bd34efd8607` | autostart_entry 2, userassist_entry 13 |
+| `input/regipy/amcache.hve` | mkorman90/regipy `regipy_tests/data/amcache.hve.xz` | 245736 | `bd77d59379c4be223b41aa69dddae52269e8af78f429eabee89b56e6bcd52833` | amcache_file 2,520, amcache_program 126 |
+| `input/regipy/NTUSER_BAGMRU.DAT` | mkorman90/regipy `regipy_tests/data/NTUSER_BAGMRU.DAT.xz` | 636936 | `5fb553dcc3231500e57212d984321610d790d467965ace2c5f770ef7903e9fc1` | autostart_entry 6, shellbag_entry 292, userassist_entry 159 |
 
 ## Analyst pivot samples
 

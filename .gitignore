@@ -3,5 +3,6 @@ target/
 __pycache__/
 *.pyc
 .samples-registry/
+.samples-registry-artifacts/
 .usn-samples/
 .samples-pivots/

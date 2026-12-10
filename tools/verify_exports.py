@@ -75,8 +75,23 @@ def expected_macb(o):
     if a == "usn":
         return "..C."
     if a == "registry_hive":
-        return "M..."
+        # key_last_write, and the value parsers' times (docs/exports.md)
+        return REGISTRY_FIELD_MACB.get(o["time"]["field"], "....")
     return "...."
+
+
+REGISTRY_FIELD_MACB = {
+    "key last-write time": "M...",
+    "amcache file modification time": "M...",
+    "shell item modification time": "M...",
+    "amcache file creation time": "...B",
+    "shell item creation time": "...B",
+    "shell item access time": ".A..",
+    # Plaso shows these descriptions with an A (plaso/output/mediator.py)
+    "bam last execution time": ".A..",
+    "userassist last execution time": ".A..",
+    "device last arrival date": ".A..",
+}
 
 
 def expected_inode(o):
