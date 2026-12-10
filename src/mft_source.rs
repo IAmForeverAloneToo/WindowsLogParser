@@ -89,11 +89,19 @@ pub fn is_named_mft(rel: &str, p: &Path) -> bool {
 /// 64 KiB, so a `*.mft` export whose first records were wiped is still decoded
 /// while a file that only shares the name is reported as unsupported.
 pub fn has_mft_record_near_start(p: &Path) -> io::Result<bool> {
+    Ok(has_mft_record_in(&read_prefix(p, MFT_PROBE_LEN as usize)?))
+}
+
+/// How much of a file [`has_mft_record_in`] looks at.
+pub const MFT_PROBE_LEN: u64 = 64 * 1024;
+
+/// [`has_mft_record_near_start`] on bytes already read (the first
+/// [`MFT_PROBE_LEN`] bytes of a file).
+pub fn has_mft_record_in(b: &[u8]) -> bool {
     const STEP: usize = 1024;
-    let b = read_prefix(p, 64 * STEP)?;
-    Ok((0..b.len())
+    (0..b.len())
         .step_by(STEP)
-        .any(|o| plausible_header(&b[o..])))
+        .any(|o| plausible_header(&b[o..]))
 }
 
 fn read_prefix(p: &Path, len: usize) -> io::Result<Vec<u8>> {
@@ -113,7 +121,7 @@ fn plausible_header(b: &[u8]) -> bool {
         && (256..=65536).contains(&allocated)
         && usa_offset >= 0x28
         && usa_offset < allocated
-        && usa_offset % 2 == 0
+        && usa_offset.is_multiple_of(2)
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

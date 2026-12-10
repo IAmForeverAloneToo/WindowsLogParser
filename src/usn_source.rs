@@ -89,8 +89,17 @@ pub fn is_usn_max_name(rel: &str) -> bool {
 #[derive(Debug, Clone)]
 pub enum MftChoice {
     None,
-    One { rel: String, abs: PathBuf },
+    One {
+        rel: String,
+        abs: PathBuf,
+    },
     Ambiguous(Vec<String>),
+    /// The one `$MFT` was found but its bytes could not be obtained (a ZIP
+    /// member that cannot be decompressed); `why` says so.
+    Unreadable {
+        rel: String,
+        why: String,
+    },
 }
 
 /// `mfts` are (relative path, absolute path) of every regular file with an
@@ -401,6 +410,19 @@ pub fn process<S: Sink>(
                 Locator::default(),
             )?;
             Paths::Unavailable("mft_ambiguous")
+        }
+        MftChoice::Unreadable { rel, why } => {
+            ctx.stats.mft.relative_path = Some(rel.clone());
+            ctx.stats.mft.status = "unreadable";
+            ctx.stats.mft.detail = Some(why.clone());
+            ctx.error(
+                Severity::Warning,
+                "decode",
+                "usn.mft_unreadable",
+                format!("paired $MFT {rel} cannot be used for paths: {why}"),
+                Locator::default(),
+            )?;
+            Paths::Unavailable("mft_unreadable")
         }
         MftChoice::One { rel, abs } => {
             ctx.stats.mft.relative_path = Some(rel.clone());

@@ -191,12 +191,33 @@ pub fn render(r: &ReportInput) -> String {
         }
         let _ = writeln!(o, "\nEvery line in `errors.jsonl` names its source file (or is a run-level discovery error) and, where known, its file offset and its EVTX chunk and record number or $MFT entry.\n");
     }
-    if !r.run_level_errors.is_empty() {
+    let (zip_level, walk_level): (Vec<&DiscoverError>, Vec<&DiscoverError>) = r
+        .run_level_errors
+        .iter()
+        .partition(|e| e.code.starts_with("zip."));
+    if !zip_level.is_empty() {
+        let _ = writeln!(o, "Problems with the ZIP archive as a whole:\n");
+        for e in zip_level {
+            let _ = writeln!(
+                o,
+                "- `{}` ({}): {}",
+                e.code,
+                if e.severity == crate::model::Severity::Error {
+                    "error"
+                } else {
+                    "warning"
+                },
+                md(&e.message)
+            );
+        }
+        let _ = writeln!(o);
+    }
+    if !walk_level.is_empty() {
         let _ = writeln!(
             o,
             "Directories or entries that could not be read during discovery:\n"
         );
-        for e in r.run_level_errors {
+        for e in walk_level {
             let _ = writeln!(
                 o,
                 "- `{}`: {}",
