@@ -1057,7 +1057,9 @@ jobs:
             cb36bda2bb2a254b2b886c4a31dfa481fec20ae41a68a5744a9522dedaef54cd JLECmd.zip \
             556acae3b192bddc4b320245112d3fa1c06492e6e9b23d1391b80347bf26bac5 RBCmd.zip \
             | sha256sum -c -
-          for t in PECmd LECmd JLECmd RBCmd; do mkdir "$t" && (cd "$t" && unzip -q "../$t.zip"); done
+          # Python's zipfile, not unzip: Git Bash on some runner images has no unzip.
+          for t in PECmd LECmd JLECmd RBCmd; do python -I -m zipfile -e "$t.zip" "$t"; done
+          ls PECmd LECmd JLECmd RBCmd
 
       - name: Run the four tools on the staged samples
         run: |
