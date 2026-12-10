@@ -1,0 +1,94 @@
+# Publishes a GitHub Release from a release request in release/<tag>.json, when the
+# request reaches main (or by hand). It never rebuilds anything: it takes the exact
+# zip that CI built and smoke-tested (the wlp-windows-x64-release artifact of the
+# named run), checks its SHA-256, layout and wlp.exe hash against the request,
+# checks that the commit to tag has the same source tree as the commit the zip was
+# built from (BUILD-INFO.txt), then creates the tag and the release with the zip
+# and its .sha256 file, and reads both assets back. An existing tag or release
+# with that name stops it; it never moves or replaces one.
+name: release
+
+on:
+  push:
+    branches: [main]
+    paths: ["release/*.json"]
+  # On a pull request every check runs, but nothing is created (a dry run).
+  pull_request:
+    paths: ["release/*.json", ".github/workflows/release.yml"]
+  workflow_dispatch:
+    inputs:
+      request:
+        description: "release request file, e.g. release/v0.1.0.json"
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out (SHA-256 object format)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=2 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+
+      - name: Find the release request
+        env:
+          INPUT: ${{ inputs.request }}
+        run: |
+          if [ -n "$INPUT" ]; then req="$INPUT"
+          else req=$(git diff --name-only --diff-filter=AM HEAD~1 HEAD -- 'release/*.json' | head -n1); fi
+          test -n "$req" && test -f "$req" || { echo "no release request in this push"; exit 1; }
+          echo "REQ=$req" >> "$GITHUB_ENV"
+          cat "$req"
+
+      - name: Fetch the tested zip and check it against the request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          j() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$REQ" "$1"; }
+          TAG=$(j tag); COMMIT=$(j commit); ZIP=$(j zip)
+          echo "TAG=$TAG" >> "$GITHUB_ENV"; echo "COMMIT=$COMMIT" >> "$GITHUB_ENV"; echo "ZIP=$ZIP" >> "$GITHUB_ENV"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then echo "tag $TAG already exists; not touching it"; exit 1; fi
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" >/dev/null 2>&1; then echo "release $TAG already exists"; exit 1; fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$(j artifact_id)" --jq .workflow_run.id)" = "$(j artifact_run_id)"
+          mkdir -p "$RUNNER_TEMP/a" && cd "$RUNNER_TEMP/a"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$(j artifact_id)/zip" > artifact.zip
+          python3 -I -c 'import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(".")' artifact.zip
+          ls -l
+          echo "$(j zip_sha256)  $ZIP" | sha256sum -c -
+          cmp "$ZIP.sha256" <(echo "$(j zip_sha256)  $ZIP")
+          cd "$GITHUB_WORKSPACE"
+          python3 -I tools/package_release.py check "$RUNNER_TEMP/a/$ZIP" --extract "$RUNNER_TEMP/x"
+          dir="$RUNNER_TEMP/x/${ZIP%.zip}"
+          echo "$(j exe_sha256)  $dir/wlp.exe" | sha256sum -c -
+          built=$(sed -n 's/^commit: //p' "$dir/BUILD-INFO.txt")
+          t1=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$built" --jq .tree.sha)
+          t2=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$COMMIT" --jq .tree.sha)
+          echo "zip built from $built (tree $t1); tagging $COMMIT (tree $t2)"
+          test "$t1" = "$t2"
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')" fetch -q origin main
+          git merge-base --is-ancestor "$COMMIT" FETCH_HEAD || { echo "$COMMIT is not on main"; exit 1; }
+
+      - name: Create the tag and the release, then read the assets back
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          j() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$REQ" "$1"; }
+          gh release create "$TAG" "$RUNNER_TEMP/a/$ZIP" "$RUNNER_TEMP/a/$ZIP.sha256" \
+            --repo "$GITHUB_REPOSITORY" --target "$COMMIT" --title "$(j title)" --notes-file "$(j notes)"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$COMMIT"
+          mkdir -p "$RUNNER_TEMP/back" && cd "$RUNNER_TEMP/back"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY"
+          echo "$(j zip_sha256)  $ZIP" | sha256sum -c -
+          cmp "$ZIP.sha256" "$RUNNER_TEMP/a/$ZIP.sha256"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,tagName,isDraft,assets --jq '{url, tagName, isDraft, assets: [.assets[].name]}'

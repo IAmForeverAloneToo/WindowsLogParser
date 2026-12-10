@@ -32,7 +32,13 @@ Every CI run of `.github/workflows/ci.yml` builds it; nothing is built by hand.
    with `tools/package_release.py`. Zip entries are sorted and carry the commit's time, so the
    same inputs give the same zip bytes; the job builds it twice and compares.
 3. The zip is kept as the workflow artifact **`wlp-windows-x64-release`** (90 days). Publishing a
-   GitHub Release or tag is a separate, manual decision.
+   GitHub Release or tag is a separate decision: a release request, `release/<tag>.json`, names
+   the CI run and artifact, the commit to tag and the expected SHA-256 of the zip and of
+   `wlp.exe`, with the notes beside it. When the request reaches `main`,
+   `.github/workflows/release.yml` downloads that exact artifact (it rebuilds nothing), checks the
+   hashes, the zip layout, and that the commit to tag has the same source tree as the commit the
+   zip was built from, then creates the tag and the release and reads both assets back. On a pull
+   request it runs every check and creates nothing.
 
 ## How the release is checked
 
