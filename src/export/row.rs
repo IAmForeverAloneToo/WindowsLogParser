@@ -25,6 +25,10 @@ pub const DESC_START: &str = "Start Time";
 pub const DESC_END: &str = "End Time";
 pub const DESC_RECORDED: &str = "Recorded Time";
 pub const DESC_LAST_CONNECTED: &str = "Last Connection Time";
+pub const DESC_LAST_VISITED: &str = "Last Visited Time";
+pub const DESC_EXPIRATION: &str = "Expiration Time";
+pub const DESC_LAST_USED: &str = "Last Used Time";
+pub const DESC_LAST_UPDATED: &str = "Last Update Time";
 
 /// The event's time as recorded in `timeline.jsonl`.
 #[derive(Debug, Clone)]
@@ -224,7 +228,7 @@ fn macb_from_descriptions(d: &[String]) -> [bool; 4] {
         // Plaso's output mediator (GetMACBRepresentation) for one
         // description: these count as an access, a modification or a birth.
         match one.as_str() {
-            DESC_ACCESS | DESC_LAST_RUN | DESC_LAST_CONNECTED | DESC_START => {
+            DESC_ACCESS | DESC_LAST_RUN | DESC_LAST_CONNECTED | DESC_START | DESC_LAST_VISITED => {
                 return [false, true, false, false]
             }
             DESC_DELETED => return [true, false, false, false],
@@ -304,6 +308,7 @@ pub fn from_event(v: &Value) -> Result<Row, String> {
         "firewall_log" => firewall_log(v, &mut row),
         "powershell_transcript" => powershell_transcript(v, &mut row),
         "defender_detection" => defender_detection(v, &mut row),
+        a if crate::browser::ARTIFACTS.contains(&a) => webhist(v, a, &mut row),
         _ => generic(v, &mut row),
     }
     if !row.time.is_valid() {
@@ -1090,6 +1095,188 @@ fn generic(v: &Value, row: &mut Row) {
         .collect::<Vec<_>>()
         .join(" ");
     row.label = format!("{} {}", row.artifact, row.locator_text());
+}
+
+/// Browser databases: Plaso's `WEBHIST` rows (sourcetype and time meaning as
+/// Plaso's Chrome and Firefox SQLite plugins write them, docs/browser.md).
+/// One row per WLP event: psort groups a record's times that fall in the
+/// same second into one row ("Creation Time; Last Access Time"), WLP does not.
+fn webhist(v: &Value, a: &str, row: &mut Row) {
+    let b = &v[a];
+    let t = |k: &str| text_of(&b[k]).unwrap_or_default();
+    let kind = b["kind"].as_str().unwrap_or("");
+    let record = b["record"].as_str().unwrap_or("");
+    row.source_short = "WEBHIST";
+    row.source_long = match (a, record) {
+        ("chromium_history", _) => "Chrome History",
+        ("chromium_cookies", _) => "Chrome Cookies",
+        ("chromium_autofill", _) => "Chrome Autofill",
+        ("chromium_extension_activity", _) => "Chrome Extension Activity",
+        // Plaso's sourcetype for Firefox cookies is "Firefox Cache"
+        ("firefox_cookies", _) => "Firefox Cookies",
+        _ => "Firefox History",
+    }
+    .into();
+    row.descriptions = vec![match kind {
+        "page_visited" => DESC_LAST_VISITED,
+        "download_started" => DESC_START,
+        "download_finished" => DESC_END,
+        "download_last_accessed" | "cookie_last_accessed" => DESC_ACCESS,
+        "cookie_created" | "autofill_created" => DESC_CREATION,
+        "cookie_expires" => DESC_EXPIRATION,
+        "cookie_last_updated" => DESC_LAST_UPDATED,
+        "autofill_last_used" => DESC_LAST_USED,
+        "extension_activity" => DESC_RECORDED,
+        "bookmark_added" | "bookmark_annotation_added" => DESC_ADDED,
+        "bookmark_modified" | "bookmark_annotation_modified" => DESC_MODIFICATION,
+        "bookmark_removed" => DESC_DELETED,
+        _ => "",
+    }
+    .to_string()];
+    if row.descriptions[0].is_empty() {
+        row.descriptions = vec![row.time.field.clone()];
+    }
+    row.user = text_of(&b["profile"]["user"]);
+    let titled = |url: String, title: String| {
+        if title.is_empty() {
+            url
+        } else {
+            format!("{url} ({title})")
+        }
+    };
+    let flag = |k: &str, alt: &str| match (&b[k], &b[alt]) {
+        (Value::Null, x) | (x, _) => x
+            .as_i64()
+            .map(|i| (i != 0).to_string())
+            .unwrap_or_else(|| "-".into()),
+    };
+    let (short, desc) = match (a, record) {
+        (_, "visit") => {
+            let url = t("url");
+            let mut d = format!("{} [count: {}]", titled(url.clone(), t("title")), t("visit_count"));
+            if a == "firefox_places" {
+                d.push_str(&format!(" Hostname: {}", t("host")));
+            }
+            if let Some(f) = text_of(&b["from_url"]) {
+                d.push_str(&format!(" Visit from: {f}"));
+            }
+            if let Some(x) = text_of(&b["visit_source_name"]) {
+                d.push_str(&format!(" Visit source: {x}"));
+            }
+            match a {
+                "chromium_history" => d.push_str(&format!(
+                    " Type: [{}{}]",
+                    t("transition_core_name"),
+                    text_of(&b["transition_qualifiers"]).map(|q| format!(" - {q}")).unwrap_or_default()
+                )),
+                _ => d.push_str(&format!(" Transition: {}", t("visit_type_name"))),
+            }
+            if let Some(x) = text_of(&b["search_terms"]).filter(|x| !x.is_empty()) {
+                d.push_str(&format!(" Search terms: {x}"));
+            }
+            (titled(url, t("title")), d)
+        }
+        (_, "download") => {
+            let target = [
+                "target_path",
+                "full_path",
+                "destination_uri",
+                "target",
+            ]
+            .iter()
+            .find_map(|k| text_of(&b[k]))
+            .unwrap_or_default();
+            let url = b["url_chain"]
+                .as_array()
+                .and_then(|c| c.last())
+                .and_then(text_of)
+                .or_else(|| text_of(&b["url"]))
+                .or_else(|| text_of(&b["source"]))
+                .unwrap_or_default();
+            let total = text_of(&b["total_bytes"])
+                .or_else(|| text_of(&b["maxBytes"]))
+                .or_else(|| text_of(&b["metadata"]["fileSize"]))
+                .unwrap_or_else(|| "-".into());
+            let state = ["state_name", "metadata_state_name", "state"]
+                .iter()
+                .find_map(|k| text_of(&b[k]))
+                .unwrap_or_default();
+            (
+                format!("{target} downloaded ({total} bytes)"),
+                format!("{url} ({target}). State: {state}. Total bytes: {total}"),
+            )
+        }
+        (_, "cookie") => {
+            let host = text_of(&b["host_key"]).or_else(|| text_of(&b["host"])).unwrap_or_default();
+            let name = t("name");
+            (
+                format!("{} ({name})", host.trim_start_matches('.')),
+                format!(
+                    "{host}{} ({name}) Flags: [Secure] = {} [HTTP only] = {}",
+                    t("path"),
+                    flag("secure", "isSecure"),
+                    flag("httponly", "isHttpOnly")
+                ),
+            )
+        }
+        (_, "autofill_entry") => (
+            format!("{}: {} ({})", t("name"), t("value"), t("count")),
+            format!("Form field name: {} Entered value: {} Times used: {}", t("name"), t("value"), t("count")),
+        ),
+        (_, "extension_activity") => (
+            format!("{} {}", t("extension_id"), t("api_name")),
+            format!(
+                "Chrome extension: {} Action type: {} API name: {} Args: {} Page URL: {} Page title: {} Arg URL: {}",
+                t("extension_id"),
+                t("action_type"),
+                t("api_name"),
+                t("args"),
+                t("page_url"),
+                t("page_title"),
+                t("arg_url")
+            ),
+        ),
+        (_, "bookmark") => {
+            let ty = t("type_name");
+            let d = if b["type"].as_i64() == Some(1) {
+                format!(
+                    "Bookmark {} [folder: {}] visit count {}",
+                    titled(t("url"), t("title")),
+                    t("parent_title"),
+                    t("visit_count")
+                )
+            } else {
+                format!("Bookmark {ty}: {} [folder: {}]", t("title"), t("parent_title"))
+            };
+            (format!("{ty}: {}", t("title")), d)
+        }
+        (_, "bookmark_annotation") => (
+            format!("Bookmark Annotation: {}", t("content")),
+            format!(
+                "Bookmark Annotation: [{}] {} to bookmark [{}] ({})",
+                t("name"),
+                t("content"),
+                t("bookmark_title"),
+                t("url")
+            ),
+        ),
+        (_, "bookmark_deleted") => (
+            format!("Bookmark removed: {}", t("guid")),
+            format!("Bookmark removed (moz_bookmarks_deleted tombstone), GUID {}", t("guid")),
+        ),
+        _ => (kind.to_string(), kind.to_string()),
+    };
+    let view = t("sqlite_view");
+    row.short = short;
+    row.desc = if view.is_empty() || view == "file" {
+        desc
+    } else {
+        format!("{desc} [SQLite view: {view}]")
+    };
+    row.label = format!("{} {kind}", row.source_long);
+    if let Some(o) = b.as_object() {
+        flatten("", o, &[], &mut row.extra);
+    }
 }
 
 #[cfg(test)]

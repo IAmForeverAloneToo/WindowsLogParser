@@ -11,7 +11,7 @@ The zip holds one folder, `wlp-<version>-windows-x64\`:
 |---|---|
 | `wlp.exe` | the program; the only executable in the zip |
 | `README.md`, `docs\*.md` | usage, output formats, verification and limits (this file is `docs\release.md`) |
-| `THIRD-PARTY-LICENSES.txt` | license expression and license, notice and copyright files of every Rust crate linked into `wlp.exe` |
+| `THIRD-PARTY-LICENSES.txt` | license expression and license, notice and copyright files of every Rust crate linked into `wlp.exe`, and the notice of the C code one of them compiles in (SQLite, public domain) |
 | `BUILD-INFO.txt` | commit, workflow run, runner image, `rustc -vV`, and the SHA-256 of `wlp.exe` |
 | `SHA256SUMS.txt` | SHA-256 of every other file in the folder |
 
@@ -107,10 +107,12 @@ fetch a public sample; everything after it can run with the network off.
    ```
    Expected: `wlp: complete: 1 file(s), 2261 event(s), 0 error line(s), ...`, exit status `0`,
    timeline.jsonl `7d243d8fb73e3aa476479f8313aaff2a47be621eba1a93f9ca2017f015999844`, and report.md
-   `d51ab753dd9a3e1477420e1c1f0f3000d46a3df9714e7db68ac52e6809a6db72`. The zip from run
+   `3e1dbd50d9322f13e3c805edf8116fade429b5fb59349354bc7eb7ce8deb1cf3`. The zip from run
    48477691125, built before the Prefetch, LNK and jump list input (PR 14), the registry value
-   parsers (PR 15) and the text logs (PR 16), gives the same timeline.jsonl and report.md
-   `8643d8b24f503716a06800e29c2c92777552cc6c1cde56baadcd107846b6588c`, because the report names
+   parsers (PR 15), the text logs (PR 16) and the browser databases, gives the same timeline.jsonl
+   and report.md `8643d8b24f503716a06800e29c2c92777552cc6c1cde56baadcd107846b6588c`, and a build
+   with the text logs but not the browser databases gives report.md
+   `d51ab753dd9a3e1477420e1c1f0f3000d46a3df9714e7db68ac52e6809a6db72`, because the report names
    the decoders and pivot rules of the build that wrote it.
 6. Send back the Windows edition, version and architecture from the last command, the exit
    status and the two hashes. Matching hashes mean the PC produced byte-for-byte the output that

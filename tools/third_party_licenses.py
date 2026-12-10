@@ -20,6 +20,12 @@ import os
 import re
 import sys
 
+# Crates that compile C source they bundle into wlp.exe: the C code's own notice,
+# copied verbatim from the source file (the crate's license file covers only the
+# Rust crate). SQLite is in the public domain (https://www.sqlite.org/copyright.html);
+# its amalgamation carries the author's disclaimer in place of a license.
+BUNDLED_C = {"libsqlite3-sys": "sqlite3/sqlite3.c"}
+
 LICENSE_FILE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense)", re.I)
 PERMISSIVE = {"MIT", "Apache-2.0", "Unlicense", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "BSL-1.0",
               "CC0-1.0", "MIT-0", "Unicode-3.0", "LLVM-exception"}
@@ -44,6 +50,25 @@ def git_root(d):
         if up == cur:
             return None
         cur = up
+
+
+def bundled_notice(path, problems, p):
+    """The version line and the first disclaimer comment of a bundled C amalgamation, verbatim."""
+    try:
+        lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
+    except OSError as e:
+        problems.append(f"{p['name']} {p['version']}: cannot read bundled source {path}: {e}")
+        return ""
+    head = next((i for i, x in enumerate(lines[:20]) if "amalgamation of many separate C source files" in x), None)
+    start = next((i for i, x in enumerate(lines) if "The author disclaims copyright" in x), None)
+    if head is None or start is None:
+        problems.append(f"{p['name']} {p['version']}: no notice found in bundled source {path}")
+        return ""
+    end = next(i for i in range(start, len(lines)) if lines[i].startswith("****"))
+    ver = re.search(r"version (\d+\.\d+\.\d+)", " ".join(lines[head:head + 3]))
+    rel = os.path.relpath(path, os.path.dirname(os.path.dirname(path)))
+    return (f"\n----- bundled C source {rel}: SQLite {ver.group(1) if ver else '(version not found)'}, "
+            "compiled into wlp.exe; its notice, verbatim -----\n\n" + "\n".join(lines[start - 2:end]).rstrip() + "\n")
 
 
 def ids(expr):
@@ -107,6 +132,8 @@ def main():
             missing.append(p)
             body = ("\n  This crate ships no license file. It is licensed under the license(s) named above;\n"
                     "  their standard texts are reproduced in STANDARD LICENSE TEXTS at the end of this file.\n")
+        if p["name"] in BUNDLED_C:
+            body += bundled_notice(os.path.join(d, BUNDLED_C[p["name"]]), problems, p)
         sections.append(head + body)
 
     std = []

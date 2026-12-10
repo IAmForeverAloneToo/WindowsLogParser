@@ -7,7 +7,7 @@
 Every `wlp timeline` run writes six filtered views of the timeline it has just written:
 `pivots/execution.jsonl`, `pivots/logon.jsonl`, `pivots/persistence.jsonl`, `pivots/lateral_movement.jsonl`, `pivots/powershell.jsonl`, `pivots/network.jsonl`.
 Each row points at one timeline line that a pivot rule matched. Rule set version
-**2026-12-10.3** (62 rules, schema `wlp.pivot-rules/1`).
+**2026-12-10.4** (65 rules, schema `wlp.pivot-rules/1`).
 
 A pivot row is a lead for an analyst to read, not a detection: most rules select a kind of
 event (a network logon, a service install), and almost all such events are routine. The rules
@@ -66,7 +66,8 @@ timeline, and compares rows, counts and output hashes with the run's files and m
 The rules are data (`src/pivots/rules.json`, compiled into the binary); the semantics are:
 
 - **Artifact.** A rule applies to one artifact: `evtx`, `mft`, `usn`, `registry_hive`, `prefetch`,
-  `lnk`, `jump_list`, `recycle_bin`, `pca`, `powershell_transcript` or `firewall_log`.
+  `lnk`, `jump_list`, `recycle_bin`, `pca`, `powershell_transcript`, `firewall_log`,
+  `chromium_history`, `firefox_places` or `firefox_downloads`.
 - **EVTX candidates.** An EVTX event is a candidate for a rule when its provider name is one
   of the rule's providers and its log (channel) is one of the rule's logs, both compared
   ignoring ASCII case. An event with no provider or no channel is never a candidate. The rule's
@@ -87,7 +88,8 @@ The rules are data (`src/pivots/rules.json`, compiled into the binary); the sema
   whose values are unnamed. A selector starting with `/` is a JSON pointer into the timeline
   event; non-EVTX rules use pointers (`/event/path` for `$MFT`, `/usn/path/full_path` for USN,
   `/registry/key_path` for hives, `/prefetch/...`, `/lnk/...`, `/pca/...`,
-  `/powershell_transcript/...` and `/firewall_log/...` for the other artifacts' bodies, and
+  `/powershell_transcript/...`, `/firewall_log/...`, `/chromium_history/...`, `/firefox_places/...`
+  and `/firefox_downloads/...` for the other artifacts' bodies, and
   `/source/relative_path` for the file's path in the input, which uses `/`). A field with several
   values holds when any value does.
 - **Paths.** `$MFT` and USN paths are volume-rooted (`\Windows\Prefetch\X.pf`). Registry key
@@ -246,7 +248,7 @@ Notes:
 
 ### Network (`pivots/network.jsonl`)
 
-Network connections and DNS queries recorded by the Windows Filtering Platform, Sysmon and the Windows Firewall log, and BITS transfers.
+Network connections and DNS queries recorded by the Windows Filtering Platform, Sysmon and the Windows Firewall log, BITS transfers, and files downloaded by Chromium-family browsers and Firefox.
 
 | Rule | Matches | Fields shown | Sources | Evidence |
 |---|---|---|---|---|
@@ -256,12 +258,18 @@ Network connections and DNS queries recorded by the Windows Filtering Platform, 
 | `network.sysmon_dns_query`<br>DNS query (Sysmon 22) | provider `Microsoft-Windows-Sysmon`; log `Microsoft-Windows-Sysmon/Operational`; event ID 22 | `Image`, `QueryName`, `QueryStatus`, `QueryResults` | [ms-sysmon](#ref-ms-sysmon) | 1 case, 1 look-alike<br>EVTX-ATTACK-SAMPLES: Sysmon_UACME_64.evtx (1) |
 | `network.bits_transfer`<br>BITS transfer started or stopped (Bits-Client 59, 60) | provider `Microsoft-Windows-Bits-Client`; log `Microsoft-Windows-Bits-Client/Operational`; event ID 59, 60 | `name`, `url`, `bytesTotal`, `bytesTransferred`, `hr` | [attack-t1197](#ref-attack-t1197) | 2 cases, 2 look-alikes<br>EVTX-ATTACK-SAMPLES: windows_bits_4_59_60_lolbas_desktopimgdownldr.evtx (2) |
 | `network.firewall_log_connection`<br>Windows Firewall log line (pfirewall.log) | Windows Firewall log line; `/firewall_log/kind` equals `connection` | `/firewall_log/record/action`, `/firewall_log/record/protocol`, `/firewall_log/record/src_ip`, `/firewall_log/record/src_port`, `/firewall_log/record/dst_ip`, `/firewall_log/record/dst_port`, `/firewall_log/record/path`, `/firewall_log/record/pid` | [ms-firewall-logging](#ref-ms-firewall-logging) | 2 cases, 1 look-alike<br>Plaso pfirewall.log sample: every one of its 15 lines, no other |
+| `network.browser_download_chromium`<br>Chromium-family browser download (History downloads table) | Chromium History row; `/chromium_history/kind` equals `download_started` | `/chromium_history/url_chain`, `/chromium_history/url`, `/chromium_history/target_path`, `/chromium_history/full_path`, `/chromium_history/total_bytes`, `/chromium_history/state_name`, `/chromium_history/danger_type_name`, `/chromium_history/mime_type`, `/chromium_history/referrer`, `/chromium_history/tab_url`, `/chromium_history/sqlite_view`, `/chromium_history/profile/browser`, `/chromium_history/profile/user` | [chromium-download-database](#ref-chromium-download-database) | 2 cases, 3 look-alikes<br>Plaso and Hindsight Chrome History samples (schemas 20 to 60 and later): every one of their 16 downloads, no other |
+| `network.browser_download_firefox`<br>Firefox download (places.sqlite annotation, Firefox 26 and later) | Firefox places.sqlite row; `/firefox_places/kind` equals `download_started` | `/firefox_places/url`, `/firefox_places/destination_uri`, `/firefox_places/metadata/fileSize`, `/firefox_places/metadata_state_name`, `/firefox_places/sqlite_view`, `/firefox_places/profile/user` | [mozilla-download-history](#ref-mozilla-download-history) | 2 cases, 2 look-alikes<br>Plaso and Hindsight places.sqlite samples: every one of their 9 download annotations, no other |
+| `network.browser_download_firefox_legacy`<br>Firefox download (downloads.sqlite, Firefox 25 and earlier) | Firefox downloads.sqlite row; `/firefox_downloads/kind` equals `download_started` | `/firefox_downloads/source`, `/firefox_downloads/target`, `/firefox_downloads/referrer`, `/firefox_downloads/mimeType`, `/firefox_downloads/maxBytes`, `/firefox_downloads/state`, `/firefox_downloads/sqlite_view` | [mozilla-download-history](#ref-mozilla-download-history) | 1 case, 1 look-alike<br>Plaso downloads.sqlite sample: its one download, no other |
 
 Notes:
 
 - `network.wfp_connection_permitted`: Needs 'Audit Filtering Platform Connection'.
 - `network.wfp_connection_blocked`: Needs 'Audit Filtering Platform Connection'.
 - `network.firewall_log_connection`: Nothing is logged until dropped packets or successful connections are set to be logged, so an absent log says nothing about traffic. Every line is a row whatever its action. pid is filled only in logs whose #Fields line declares it. Times are local unless the header says UTC, and are converted with the collection's own time zone.
+- `network.browser_download_chromium`: One row per download, at its start time. url_chain is the redirect chain, the last entry the URL the file came from; files before History schema 27 have url and full_path instead. A download the user removed from the list is deleted from the table, so absence says little; sqlite_view file_superseded_by_wal marks a row the file still held after a WAL transaction deleted it.
+- `network.browser_download_firefox`: One row per download, at the time the downloads/destinationFileURI annotation was added (the download's start). The end time and size are in the downloads/metaData annotation, written when the download stops. Clearing history removes both.
+- `network.browser_download_firefox_legacy`: The moz_downloads table of the separate downloads.sqlite that Firefox used before version 26; one row per download at its startTime.
 
 ## Verification
 
@@ -269,7 +277,7 @@ Every check below runs on Linux and, in CI, natively on Windows x64 (except the 
 failure, which uses a Unix shell file-size limit).
 
 - **Synthetic cases** (`tests/fixtures/pivots/cases.jsonl`, generated by `make_cases.py`
-  beside it): 197 timeline events, each naming exactly the rules it must match (often none).
+  beside it): 207 timeline events, each naming exactly the rules it must match (often none).
   Every rule has at least one true match and at least one look-alike: the same event ID from
   another provider or log (several taken from real records in the pinned benign samples), a
   neighbouring event ID, a near-miss path or value. `tests/pivots.rs` evaluates every case
@@ -573,6 +581,14 @@ Cited by: `powershell.transcript_command`
 <a id="ref-ms-firewall-logging"></a>**ms-firewall-logging**: [Microsoft Learn: Configure Windows Firewall logging](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/configure-logging)  
 Used for: The default log is %windir%\system32\logfiles\firewall\pfirewall.log, and no logging occurs until Log dropped packets or Log successful connections is set to Yes. The page lists no fields and does not say whether times are local or UTC.  
 Cited by: `network.firewall_log_connection`
+
+<a id="ref-chromium-download-database"></a>**chromium-download-database**: [Chromium source: components/history/core/browser/download_database.cc (commit b57da4e8340358ba364a0c8623a6e81b977dceb2)](https://chromium.googlesource.com/chromium/src/+/b57da4e8340358ba364a0c8623a6e81b977dceb2/components/history/core/browser/download_database.cc)  
+Used for: The downloads and downloads_url_chains tables of the History database (one row per download, the redirect chain in chain_index order), and that start_time was time_t seconds before schema 27 (MigrateDownloadsReasonPathsAndDangerType).  
+Cited by: `network.browser_download_chromium`
+
+<a id="ref-mozilla-download-history"></a>**mozilla-download-history**: [Firefox source: toolkit/components/downloads/DownloadHistory.sys.mjs (mozilla-central f0f8ee76aec083407118a7b6daf6ebe4bc926544)](https://hg.mozilla.org/mozilla-central/file/f0f8ee76aec083407118a7b6daf6ebe4bc926544/toolkit/components/downloads/DownloadHistory.sys.mjs)  
+Used for: A download is a page annotation in places.sqlite: downloads/destinationFileURI, written when the download starts, and downloads/metaData (JSON with state, endTime in milliseconds and fileSize), written when it stops.  
+Cited by: `network.browser_download_firefox`, `network.browser_download_firefox_legacy`
 
 ## Changing the rules
 

@@ -40,7 +40,12 @@
   "logs_only_in_wlp_defender_initial_detection_time": "The detection's resource-set value 18 (dtformats: 'InitialDetectionTime?'). Plaso 20261027 from PyPI writes only the tracking start ('Recorded Time'); Plaso's main branch (commit 34d63daa) adds this time.",
   "logs_only_in_wlp_defender_last_threat_status_change_time": "The detection's resource-set value 6 (dtformats: 'LastThreatStatusChangeTime?'). Plaso 20261027 writes only the tracking start; Plaso's main branch adds this time.",
   "logs_only_in_wlp_defender_remediation_time": "The detection's resource-set value 20 (dtformats: 'RemediationTime?'), when not zero. Plaso 20261027 writes only the tracking start; Plaso's main branch adds this time.",
-  "logs_only_in_wlp_defender_earlier_resource_tracking": "ThreatTrackingStartTime of a resource before the last one that has it. Plaso merges every resource's tracking data into one dictionary, so the last resource's value wins and is its one 'Recorded Time'; WLP writes one event per resource."
+  "logs_only_in_wlp_defender_earlier_resource_tracking": "ThreatTrackingStartTime of a resource before the last one that has it. Plaso merges every resource's tracking data into one dictionary, so the last resource's value wins and is its one 'Recorded Time'; WLP writes one event per resource.",
+  "webhist_rows_equal": "Browser databases (WEBHIST rows): the same (file, sourcetype, time meaning, date, time) key on both sides. psort writes one row for a record's times that fall in the same second ('Creation Time; Last Access Time') and drops repeated events, where WLP writes one row per time, so the comparison is of key sets and the count is WLP's rows. Plaso's 'Firefox Cache' sourcetype for its cookie rows is compared as 'Firefox Cookies'. Being set-based at whole seconds, it cannot see a WLP row whose key another row of the same file supplies (for example the bookmark separators and annotations Plaso skips); the event-by-event comparison with Plaso is tools/browser-eval/plaso_browser.py (tests/fixtures/browser-plaso-expected.json), where every such difference is listed.",
+  "webhist_macb_equal": "For each (sourcetype, time meaning), the MACB letters of Plaso's single-meaning rows equal WLP's (WLP takes them from Plaso's l2tcsv formatter rules for the same time descriptions).",
+  "webhist_only_in_wlp": "A WLP row with no Plaso row of the same key, by file and time meaning: hindsight/chrome/01/History visits (the file has no visit_source table and Plaso's chrome_8_history stops on the first row with 'no such table: visit_source'); hindsight/chrome/20/History download end times (chrome_8_history's downloads query has no end_time); hindsight/firefox/places.sqlite visits, bookmarks and download (Hindsight's make_fixtures.py creates no moz_items_annos, which firefox_history requires, and firefox_118_downloads finds no metaData annotation); plaso/firefox/firefox_25_places.sqlite download start and end (firefox_118_downloads pairs an annotation with the attribute id one higher and fails on the file's row 0); the synthetic tree's cookie last update times (Chromium last_update_utc and Firefox updateTime, which Plaso's cookie plugins do not read), its moz_bookmarks_deleted tombstone (no Plaso plugin reads the table) and its schema 17 cookie expiry in milliseconds (Plaso reads it as seconds: see webhist_only_in_plaso). Each is a difference tools/browser-eval/plaso_browser.py lists event by event, with the source of the reason, in tests/fixtures/browser-plaso-expected.json.",
+  "webhist_only_in_plaso": "A Plaso row with no WLP row of the same key: an expiry or modification time that is not set (0): Plaso writes it as 01/01/1601 (Chromium) or 00/00/0000 (Firefox) where WLP writes no row for an unset time (session cookies; three moz_items_annos lastModified 0 in plaso/firefox/places.sqlite, one key); and the synthetic schema 17 cookie's expiry, which Firefox stores in milliseconds from cookies schema 16 (netwerk/cookie/CookiePersistentStorage.cpp, case 15: expiry * 1000) and Plaso reads as seconds, dating it 05/28/59300.",
+  "webhist_only_in_plaso_google_analytics": "Plaso's chrome_cookies and firefox_cookies plugins decode Google Analytics __utma, __utmb and __utmz cookie values into separate 'Google Analytics Cookies' events. WLP writes each cookie once with its raw value and does not decode the analytics fields (a gap listed in docs/browser.md)."
  },
  "samples": {
   "categories": {
@@ -342,6 +347,78 @@
    "logs_rows_equal:pca": 62,
    "logs_rows_equal:powershell_transcript": 3,
    "logs_rows_equal:setupapi": 522
+  }
+ },
+ "browser": {
+  "categories": {
+   "webhist_macb_equal:Chrome Autofill:Creation Time": 1,
+   "webhist_macb_equal:Chrome Autofill:Last Used Time": 1,
+   "webhist_macb_equal:Chrome Cookies:Creation Time": 1,
+   "webhist_macb_equal:Chrome Cookies:Expiration Time": 1,
+   "webhist_macb_equal:Chrome Cookies:Last Access Time": 1,
+   "webhist_macb_equal:Chrome Extension Activity:Recorded Time": 1,
+   "webhist_macb_equal:Chrome History:End Time": 1,
+   "webhist_macb_equal:Chrome History:Last Visited Time": 1,
+   "webhist_macb_equal:Chrome History:Start Time": 1,
+   "webhist_macb_equal:Firefox Cookies:Creation Time": 1,
+   "webhist_macb_equal:Firefox Cookies:Expiration Time": 1,
+   "webhist_macb_equal:Firefox Cookies:Last Access Time": 1,
+   "webhist_macb_equal:Firefox History:Added Time": 1,
+   "webhist_macb_equal:Firefox History:Content Modification Time": 1,
+   "webhist_macb_equal:Firefox History:End Time": 1,
+   "webhist_macb_equal:Firefox History:Last Visited Time": 1,
+   "webhist_macb_equal:Firefox History:Start Time": 1,
+   "webhist_only_in_plaso:Firefox Cookies:Expiration Time:hindsight/firefox/cookies.sqlite": 1,
+   "webhist_only_in_plaso:Firefox History:Content Modification Time:plaso/firefox/places.sqlite": 1,
+   "webhist_only_in_plaso_google_analytics:plaso/chrome/Cookies-68.0.3440.106": 1,
+   "webhist_only_in_plaso_google_analytics:plaso/chrome/cookies.db": 47,
+   "webhist_only_in_plaso_google_analytics:plaso/firefox/firefox_2_cookies.sqlite": 15,
+   "webhist_only_in_wlp:Chrome History:End Time:hindsight/chrome/20/History": 2,
+   "webhist_only_in_wlp:Chrome History:Last Visited Time:hindsight/chrome/01/History": 46,
+   "webhist_only_in_wlp:Firefox History:Added Time:hindsight/firefox/places.sqlite": 3,
+   "webhist_only_in_wlp:Firefox History:Content Modification Time:hindsight/firefox/places.sqlite": 3,
+   "webhist_only_in_wlp:Firefox History:End Time:plaso/firefox/firefox_25_places.sqlite": 1,
+   "webhist_only_in_wlp:Firefox History:Last Visited Time:hindsight/firefox/places.sqlite": 3,
+   "webhist_only_in_wlp:Firefox History:Start Time:hindsight/firefox/places.sqlite": 1,
+   "webhist_only_in_wlp:Firefox History:Start Time:plaso/firefox/firefox_25_places.sqlite": 1,
+   "webhist_rows_equal:Chrome Autofill": 6,
+   "webhist_rows_equal:Chrome Cookies": 1695,
+   "webhist_rows_equal:Chrome Extension Activity": 56,
+   "webhist_rows_equal:Chrome History": 346,
+   "webhist_rows_equal:Firefox Cookies": 314,
+   "webhist_rows_equal:Firefox History": 431
+  }
+ },
+ "browser_synthetic": {
+  "categories": {
+   "webhist_macb_equal:Chrome Autofill:Creation Time": 1,
+   "webhist_macb_equal:Chrome Autofill:Last Used Time": 1,
+   "webhist_macb_equal:Chrome Cookies:Creation Time": 1,
+   "webhist_macb_equal:Chrome Cookies:Expiration Time": 1,
+   "webhist_macb_equal:Chrome Cookies:Last Access Time": 1,
+   "webhist_macb_equal:Chrome History:End Time": 1,
+   "webhist_macb_equal:Chrome History:Last Visited Time": 1,
+   "webhist_macb_equal:Chrome History:Start Time": 1,
+   "webhist_macb_equal:Firefox Cookies:Creation Time": 1,
+   "webhist_macb_equal:Firefox Cookies:Expiration Time": 1,
+   "webhist_macb_equal:Firefox Cookies:Last Access Time": 1,
+   "webhist_macb_equal:Firefox History:Added Time": 1,
+   "webhist_macb_equal:Firefox History:Content Modification Time": 1,
+   "webhist_macb_equal:Firefox History:End Time": 1,
+   "webhist_macb_equal:Firefox History:Last Visited Time": 1,
+   "webhist_macb_equal:Firefox History:Start Time": 1,
+   "webhist_only_in_plaso:Chrome Cookies:Expiration Time:DFIR_SYNTH-PC_20261210/06_Browser/alice/Chrome/Default/Network/Cookies": 1,
+   "webhist_only_in_plaso:Firefox Cookies:Expiration Time:DFIR_SYNTH-PC_20261210/06_Browser/alice/Firefox/x1y2z3.default-release/cookies.sqlite": 2,
+   "webhist_only_in_plaso:Firefox Cookies:Expiration Time:DFIR_SYNTH-PC_20261210/06_Browser/carol/Firefox/a9b8c7.default/cookies.sqlite": 1,
+   "webhist_only_in_wlp:Chrome Cookies:Last Update Time:DFIR_SYNTH-PC_20261210/06_Browser/alice/Chrome/Default/Network/Cookies": 2,
+   "webhist_only_in_wlp:Firefox Cookies:Expiration Time:DFIR_SYNTH-PC_20261210/06_Browser/alice/Firefox/x1y2z3.default-release/cookies.sqlite": 1,
+   "webhist_only_in_wlp:Firefox Cookies:Last Update Time:DFIR_SYNTH-PC_20261210/06_Browser/alice/Firefox/x1y2z3.default-release/cookies.sqlite": 1,
+   "webhist_only_in_wlp:Firefox History:Content Deletion Time:DFIR_SYNTH-PC_20261210/06_Browser/alice/Firefox/x1y2z3.default-release/places.sqlite": 1,
+   "webhist_rows_equal:Chrome Autofill": 2,
+   "webhist_rows_equal:Chrome Cookies": 5,
+   "webhist_rows_equal:Chrome History": 13,
+   "webhist_rows_equal:Firefox Cookies": 9,
+   "webhist_rows_equal:Firefox History": 10
   }
  }
 }

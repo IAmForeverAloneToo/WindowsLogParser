@@ -623,6 +623,131 @@ def check_log_event(h, o, f):
     return probs
 
 
+BROWSER_ARTIFACTS = ("chromium_history", "chromium_cookies", "chromium_autofill", "chromium_extension_activity",
+                     "firefox_places", "firefox_cookies", "firefox_downloads")
+WEBKIT_DIFF = 11644473600 * 10**7   # 1601 to 1970 in FILETIME ticks
+# (artifact, kind) -> the column the time is in. The encoding is the browser's:
+# Chromium base::Time is microseconds since 1601 (sql/statement.cc ColumnTime),
+# except time_t seconds in downloads before schema 27 and in autofill
+# (download_database.cc, autocomplete_table.cc); Firefox PRTime is
+# microseconds since 1970, cookie expiry is seconds before cookies schema 16
+# and milliseconds from it (CookiePersistentStorage.cpp), and the download
+# metaData endTime is milliseconds (DownloadHistory.sys.mjs).
+BROWSER_TIME_COLUMN = {
+    ("chromium_history", "page_visited"): "visit_time",
+    ("chromium_history", "download_started"): "start_time",
+    ("chromium_history", "download_finished"): "end_time",
+    ("chromium_history", "download_last_accessed"): "last_access_time",
+    ("chromium_cookies", "cookie_created"): "creation_utc",
+    ("chromium_cookies", "cookie_last_accessed"): "last_access_utc",
+    ("chromium_cookies", "cookie_expires"): "expires_utc",
+    ("chromium_cookies", "cookie_last_updated"): "last_update_utc",
+    ("chromium_autofill", "autofill_created"): "date_created",
+    ("chromium_autofill", "autofill_last_used"): "date_last_used",
+    ("chromium_extension_activity", "extension_activity"): "time",
+    ("firefox_places", "page_visited"): "visit_date",
+    ("firefox_places", "bookmark_added"): "dateAdded",
+    ("firefox_places", "bookmark_modified"): "lastModified",
+    ("firefox_places", "bookmark_annotation_added"): "dateAdded",
+    ("firefox_places", "bookmark_annotation_modified"): "lastModified",
+    ("firefox_places", "bookmark_removed"): "dateRemoved",
+    ("firefox_places", "download_started"): "dateAdded",
+    ("firefox_places", "download_finished"): None,  # metaData endTime, below
+    ("firefox_cookies", "cookie_created"): "creationTime",
+    ("firefox_cookies", "cookie_last_accessed"): "lastAccessed",
+    ("firefox_cookies", "cookie_expires"): "expiry",
+    ("firefox_cookies", "cookie_last_updated"): "updateTime",
+    ("firefox_downloads", "download_started"): "startTime",
+    ("firefox_downloads", "download_finished"): "endTime",
+}
+
+
+class BrowserDb:
+    """One database as Python's own SQLite reads it: the file alone
+    (immutable, read-only) and, when a -wal or -journal is beside it, a copy
+    with the sidecar that SQLite recovers or rolls back on open."""
+
+    def __init__(self, path, tmp):
+        import shutil
+        import sqlite3
+        from urllib.request import pathname2url
+        self.file = sqlite3.connect("file:%s?immutable=1" % pathname2url(os.path.abspath(path)), uri=True)
+        self.cur = None
+        for suf in ("-wal", "-journal"):
+            if os.path.exists(path + suf) and os.path.getsize(path + suf) > 0:
+                d = os.path.join(tmp, str(len(os.listdir(tmp))))
+                os.makedirs(d)
+                c = os.path.join(d, "db")
+                shutil.copyfile(path, c)
+                shutil.copyfile(path + suf, c + suf)
+                self.cur = sqlite3.connect(c)
+                break
+        self.uv = self.file.execute("PRAGMA user_version").fetchone()[0]
+
+    def row(self, view, table, rowid):
+        con = self.file if view in ("file", "file_superseded_by_wal", "file_uncommitted") or self.cur is None else self.cur
+        c = con.execute('SELECT * FROM "%s" WHERE rowid = ?' % table.replace('"', '""'), (rowid,))
+        r = c.fetchone()
+        return None if r is None else dict(zip([d[0] for d in c.description], r))
+
+    def con(self, view):
+        return self.file if view in ("file", "file_superseded_by_wal", "file_uncommitted") or self.cur is None else self.cur
+
+
+def browser_ticks(a, kind, col, v, db, table_cols):
+    if not isinstance(v, int) or isinstance(v, bool):
+        return None
+    if a.startswith("chromium_"):
+        seconds = a == "chromium_autofill" or (a == "chromium_history" and kind.startswith("download_") and "full_path" in table_cols)
+        return v * 10**7 + WEBKIT_DIFF if seconds else v * 10
+    if kind == "cookie_expires":
+        return v * 10**4 + WEBKIT_DIFF if db.uv >= 16 else v * 10**7 + WEBKIT_DIFF
+    return v * 10 + WEBKIT_DIFF
+
+
+def check_browser_event(o, f, inp, dbs, tmp):
+    """The record is in the database (the view the event names, as Python's
+    SQLite reads it) and its time column holds the event's time."""
+    a = o["source"]["artifact"]
+    b = o[a]
+    loc = o["locator"]
+    p = os.path.join(inp, *f["relative_path"].split("/"))
+    if p not in dbs:
+        dbs[p] = BrowserDb(p, tmp)
+    db = dbs[p]
+    view = loc.get("view")
+    if view != b.get("sqlite_view"):
+        return ["locator view %r, body sqlite_view %r" % (view, b.get("sqlite_view"))]
+    row = db.row(view, loc["table"], loc["rowid"])
+    if row is None:
+        return ["no %s row %s in the %s view of %s" % (loc["table"], loc["rowid"], view, f["relative_path"])]
+    probs = []
+    if view in ("file_and_wal", "file_and_journal") and db.row("file", loc["table"], loc["rowid"]) is None:
+        probs.append("view %s but the file alone has no %s row %s" % (view, loc["table"], loc["rowid"]))
+    if view in ("wal", "journal_rollback") and not b.get("changed_between_views") \
+            and db.row("file", loc["table"], loc["rowid"]) is not None:
+        probs.append("view %s (not changed) but the file alone has %s row %s" % (view, loc["table"], loc["rowid"]))
+    t = o["time"]
+    if t["status"] != "valid":
+        return probs
+    kind = b["kind"]
+    col = BROWSER_TIME_COLUMN.get((a, kind), "?")
+    if col is None:
+        # Firefox download end: the metaData annotation of the same page
+        r = db.con(view).execute(
+            "SELECT m.content FROM moz_annos m JOIN moz_anno_attributes n ON n.id = m.anno_attribute_id "
+            "WHERE n.name = 'downloads/metaData' AND m.place_id = ?", (row["place_id"],)).fetchone()
+        end = json.loads(r[0]).get("endTime") if r else None
+        want = end * 10**4 + WEBKIT_DIFF if isinstance(end, int) else None
+    elif col not in row:
+        return probs + ["%s row has no column %s" % (loc["table"], col)]
+    else:
+        want = browser_ticks(a, kind, col, row[col], db, row.keys())
+    if want != t["filetime"]:
+        probs.append("%s.%s gives %s, event says %s" % (loc["table"], col, want, t["filetime"]))
+    return probs
+
+
 def main(out, inp):
     problems = []
     m = json.load(open(os.path.join(out, "manifest.json"), encoding="utf-8"))
@@ -651,6 +776,10 @@ def main(out, inp):
     reg_counts = collections.Counter()
     shell_counts = collections.Counter()
     log_counts = collections.Counter()
+    browser_counts = collections.Counter()
+    import tempfile
+    browser_tmp = tempfile.mkdtemp(prefix="wlp-verify-sqlite-")
+    browser_dbs = {}
     handles = {}
     prev = None
     n = 0
@@ -670,10 +799,16 @@ def main(out, inp):
                 continue
             loc = o["locator"]
             p = os.path.join(inp, *f["relative_path"].split("/"))
-            if sid not in handles:
+            if s.get("artifact") in BROWSER_ARTIFACTS:
+                problems.extend("event line %d: %s" % (n, x) for x in check_browser_event(o, f, inp, browser_dbs, browser_tmp))
+                browser_counts[s["artifact"]] += 1
+                h = None
+            elif sid not in handles:
                 handles[sid] = open(p, "rb")
-            h = handles[sid]
-            if s.get("artifact") == "registry_hive" and o["registry"]["event_type"] != "key_last_write":
+            h = handles.get(sid)
+            if s.get("artifact") in BROWSER_ARTIFACTS:
+                pass
+            elif s.get("artifact") == "registry_hive" and o["registry"]["event_type"] != "key_last_write":
                 check_artifact(o, h, n, f, problems, reg_counts)
             elif s.get("artifact") == "registry_hive":
                 check_key(o, h, n, f, problems, reg_counts)
@@ -705,7 +840,7 @@ def main(out, inp):
                     if ft != o["written_time"].get("filetime") and o["written_time"]["status"] == "valid":
                         problems.append("event line %d: header FILETIME %d, event says %s" % (n, ft, o["written_time"].get("filetime")))
             for tk in ("time", "written_time"):
-                if tk not in o and s.get("artifact") in ("mft", "usn", "registry_hive") + SHELL_ARTIFACTS + LOG_ARTIFACTS:
+                if tk not in o and s.get("artifact") in ("mft", "usn", "registry_hive") + SHELL_ARTIFACTS + LOG_ARTIFACTS + BROWSER_ARTIFACTS:
                     continue
                 t = o[tk]
                 if t["status"] == "valid":
@@ -718,13 +853,19 @@ def main(out, inp):
                     problems.append("event line %d: bad time status" % n)
             key = (0, o["time"]["filetime"]) if o["time"]["status"] == "valid" else (1, 0)
             # the new artifacts break ties by the event's index in its file
-            tie = loc["item"] if s.get("artifact") in SHELL_ARTIFACTS + LOG_ARTIFACTS else loc["file_offset"]
+            tie = loc["item"] if s.get("artifact") in SHELL_ARTIFACTS + LOG_ARTIFACTS + BROWSER_ARTIFACTS else loc["file_offset"]
             key = key + (s["relative_path"].encode("utf-8"), tie)
             if prev is not None and key < prev:
                 problems.append("event line %d: out of order" % n)
             prev = key
     for h in handles.values():
         h.close()
+    for db in browser_dbs.values():
+        db.file.close()
+        if db.cur is not None:
+            db.cur.close()
+    import shutil
+    shutil.rmtree(browser_tmp, ignore_errors=True)
     if n != m["outputs"]["timeline.jsonl"]["lines"]:
         problems.append("timeline line count differs from manifest")
     er = collections.Counter()
@@ -774,6 +915,7 @@ def main(out, inp):
         "registry_key_events": dict(sorted(reg_counts.items())),
         "artifact_events": dict(sorted(shell_counts.items())),
         "log_events_read_back": dict(sorted(log_counts.items())),
+        "browser_events_read_back": dict(sorted(browser_counts.items())),
         "problems": problems[:50],
         "problem_count": len(problems),
     }

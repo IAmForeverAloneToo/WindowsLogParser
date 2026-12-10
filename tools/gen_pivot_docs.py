@@ -54,7 +54,7 @@ EAS_GAPS = [
 if len(EAS_GAPS) != len(re.findall(r'\(\s*"', table_block("EAS_KNOWN_GAPS"))):
     sys.exit("tests/pivots.rs: every EAS_KNOWN_GAPS entry needs a comment line above it")
 
-# Evidence from the other ignored sample tests in tests/pivots.rs, by rule.
+# Evidence from the other ignored sample tests (tests/pivots.rs, logs_samples.rs, browser_samples.rs), by rule.
 OTHER_SAMPLE_EVIDENCE = {
     "execution.prefetch_file_mft": "omerbenamram `$MFT` sample: every `\\Windows\\Prefetch\\*.pf` record, no other",
     "persistence.service_installed_system": "omerbenamram system.evtx: every 7045 record",
@@ -67,6 +67,9 @@ OTHER_SAMPLE_EVIDENCE = {
     "execution.pca_app_launch": "Plaso and DFIR Artifact Museum PcaAppLaunchDic.txt samples: every one of their 59 entries, no other",
     "powershell.transcript_command": "Plaso transcript samples (English and German): their 2 session starts and 2 command starts, no other",
     "network.firewall_log_connection": "Plaso pfirewall.log sample: every one of its 15 lines, no other",
+    "network.browser_download_chromium": "Plaso and Hindsight Chrome History samples (schemas 20 to 60 and later): every one of their 16 downloads, no other",
+    "network.browser_download_firefox": "Plaso and Hindsight places.sqlite samples: every one of their 9 download annotations, no other",
+    "network.browser_download_firefox_legacy": "Plaso downloads.sqlite sample: its one download, no other",
 }
 
 OPS = {
@@ -107,7 +110,9 @@ def match_text(r):
         parts.append({"mft": "`$MFT` record", "usn": "USN record", "registry_hive": "registry key",
                       "prefetch": "Prefetch event", "lnk": "LNK event", "jump_list": "jump list event",
                       "recycle_bin": "Recycle Bin record", "pca": "PCA event",
-                      "powershell_transcript": "PowerShell transcript event", "firewall_log": "Windows Firewall log line"}[
+                      "powershell_transcript": "PowerShell transcript event", "firewall_log": "Windows Firewall log line",
+                  "chromium_history": "Chromium History row", "firefox_places": "Firefox places.sqlite row",
+                  "firefox_downloads": "Firefox downloads.sqlite row"}[
             r["artifact"]
         ])
     for c in r.get("where", []):
@@ -210,7 +215,8 @@ timeline, and compares rows, counts and output hashes with the run's files and m
 The rules are data (`src/pivots/rules.json`, compiled into the binary); the semantics are:
 
 - **Artifact.** A rule applies to one artifact: `evtx`, `mft`, `usn`, `registry_hive`, `prefetch`,
-  `lnk`, `jump_list`, `recycle_bin`, `pca`, `powershell_transcript` or `firewall_log`.
+  `lnk`, `jump_list`, `recycle_bin`, `pca`, `powershell_transcript`, `firewall_log`,
+  `chromium_history`, `firefox_places` or `firefox_downloads`.
 - **EVTX candidates.** An EVTX event is a candidate for a rule when its provider name is one
   of the rule's providers and its log (channel) is one of the rule's logs, both compared
   ignoring ASCII case. An event with no provider or no channel is never a candidate. The rule's
@@ -231,7 +237,8 @@ The rules are data (`src/pivots/rules.json`, compiled into the binary); the sema
   whose values are unnamed. A selector starting with `/` is a JSON pointer into the timeline
   event; non-EVTX rules use pointers (`/event/path` for `$MFT`, `/usn/path/full_path` for USN,
   `/registry/key_path` for hives, `/prefetch/...`, `/lnk/...`, `/pca/...`,
-  `/powershell_transcript/...` and `/firewall_log/...` for the other artifacts' bodies, and
+  `/powershell_transcript/...`, `/firewall_log/...`, `/chromium_history/...`, `/firefox_places/...`
+  and `/firefox_downloads/...` for the other artifacts' bodies, and
   `/source/relative_path` for the file's path in the input, which uses `/`). A field with several
   values holds when any value does.
 - **Paths.** `$MFT` and USN paths are volume-rooted (`\\Windows\\Prefetch\\X.pf`). Registry key

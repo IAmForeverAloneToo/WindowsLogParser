@@ -3,6 +3,7 @@
 //! It reads copies only; see `guard` for the locations it refuses.
 
 pub mod artifacts;
+pub mod browser;
 pub mod collector;
 pub mod discover;
 pub mod evtx_source;

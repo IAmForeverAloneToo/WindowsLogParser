@@ -291,6 +291,11 @@ fn tool_meta() -> Value {
             "powershell_transcript": {"decoder": crate::artifacts::DECODERS[3].0, "source": crate::artifacts::DECODERS[3].1},
             "defender_detection": {"decoder": crate::artifacts::DECODERS[4].0, "source": crate::artifacts::DECODERS[4].1},
             "zip": {"decoder": crate::zip_input::DECODER, "source": crate::zip_input::DECODER_SOURCE},
+            "browser_sqlite": {
+                "decoder": crate::browser::DECODER,
+                "source": crate::browser::DECODER_SOURCE,
+                "artifacts": crate::browser::ARTIFACTS,
+            },
         },
     })
 }
@@ -345,6 +350,9 @@ struct JobResult {
 pub struct JobCx<'a> {
     pub mfts: &'a [(String, PathBuf)],
     pub zone: Result<crate::localtime::Zone, String>,
+    /// Where browser databases are copied with their WAL or journal
+    /// (`<out>/.wlp-work/sqlite`), one subdirectory per job, removed after it.
+    pub sqlite_work: &'a Path,
 }
 
 /// A ZIP input, shared by the workers.
@@ -422,7 +430,24 @@ fn run_inner(
     } else {
         discover::walk(input)
     };
-    let paired = crate::registry::pair_logs(&found);
+    let mut paired = crate::registry::pair_logs(&found);
+    // SQLite -wal/-journal/-shm files go with the database of the same name
+    for (db, sides) in crate::browser::pair_sidecars(&found) {
+        let v = paired.entry(db).or_default();
+        for k in sides {
+            if !v.contains(&k) {
+                v.push(k);
+            }
+        }
+        v.sort_by(|&a, &b| found[a].rel.cmp(&found[b].rel));
+    }
+    {
+        // a file claimed by another is not also a database with sidecars
+        let claimed: std::collections::BTreeSet<usize> =
+            paired.values().flatten().copied().collect();
+        paired.retain(|h, _| !claimed.contains(h));
+    }
+    let sqlite_work = work.join("sqlite");
     let claimed: std::collections::BTreeSet<usize> = paired.values().flatten().copied().collect();
     let jobs: Vec<Job> = found
         .iter()
@@ -503,7 +528,11 @@ fn run_inner(
                 .collect();
             crate::localtime::Zone::from_evidence(&crate::registry::time_zone_summary(ev, &done))
         };
-        let cx = JobCx { mfts: &mfts, zone };
+        let cx = JobCx {
+            mfts: &mfts,
+            zone,
+            sqlite_work: &sqlite_work,
+        };
         let workers = workers.min(jobs.len().max(1));
         std::thread::scope(|scope| {
             let mut handles = Vec::new();
@@ -610,6 +639,15 @@ fn run_inner(
     }
     if let Some(e) = fatal_err.into_inner().unwrap() {
         return Err(e);
+    }
+    if sqlite_work.exists() {
+        // every job removed its own copies
+        fs::remove_dir(&sqlite_work).map_err(|e| {
+            format!(
+                "removing the SQLite work directory {}: {e}",
+                sqlite_work.display()
+            )
+        })?;
     }
     if let Some(z) = &zip {
         // every spool file is gone, so the spool directory removes cleanly
@@ -1057,6 +1095,26 @@ fn process_group(
     sink: &mut WorkerSink,
     mat: &mut Materialize,
 ) -> io::Result<Vec<(usize, JobResult)>> {
+    type Pairs<'a> = Vec<(usize, &'a Discovered)>;
+    let (sides, logs): (Pairs, Pairs) = logs
+        .iter()
+        .partition(|(_, l)| crate::browser::sidecar_suffix(&l.rel).is_some());
+    let logs = &logs[..];
+    if !sides.is_empty() {
+        if sqlite_head(&d.abs) {
+            let mut out = process_sqlite(i, d, &sides, ev, cx, sink)?;
+            for (k, l) in logs {
+                out.push((*k, process_one(l, ev, cx, sink, mat)?));
+            }
+            return Ok(out);
+        }
+        // not a SQLite database: every file on its own
+        let mut out = vec![(i, process_one(d, ev, cx, sink, mat)?)];
+        for (k, l) in sides.iter().chain(logs) {
+            out.push((*k, process_one(l, ev, cx, sink, mat)?));
+        }
+        return Ok(out);
+    }
     if !logs.is_empty() {
         let log_refs: Vec<&Discovered> = logs.iter().map(|(_, l)| *l).collect();
         sink.reset();
@@ -1248,6 +1306,12 @@ fn process_one(
             });
         }
     }
+    if sqlite_head(&d.abs) {
+        let mut done = process_sqlite(usize::MAX, d, &[], ev, cx, sink)?;
+        let (_, mut r) = done.remove(0);
+        r.input_changed |= r.entry.sha256.as_deref() != Some(&sha_before);
+        return Ok(r);
+    }
     let is_evtx =
         discover::has_evtx_magic(&d.abs).unwrap_or(false) || discover::has_evtx_extension(&d.rel);
     let mut shell_kind = None;
@@ -1269,6 +1333,12 @@ fn process_one(
         } else {
             Err("named like an $MFT export (MFT or *.mft) but no FILE record header in its first 64 KiB; not decoded")
         }
+    } else if let Some(why) = crate::browser::sidecar_suffix(&d.rel).and_then(|_| {
+        crate::registry::format::read_head(&d.abs, 32)
+            .ok()
+            .and_then(|h| crate::browser::lone_sidecar_reason(&d.rel, &h))
+    }) {
+        Err(why)
     } else {
         match crate::artifacts::detect_file(&d.rel, &d.abs) {
             Ok(crate::artifacts::Detection::Found(k)) => {
@@ -1276,7 +1346,7 @@ fn process_one(
                 Ok(k.artifact())
             }
             Ok(crate::artifacts::Detection::Unsupported(why)) => Err(why),
-            _ => Err("not a recognised artifact (no EVTX, $MFT, registry, Prefetch, LNK, jump list, Recycle Bin, SetupAPI, Windows Firewall log, PowerShell transcript or Defender DetectionHistory signature, not named like a PCA database, and not named like a USN journal); this release decodes EVTX, $MFT, USN journals, registry hives with their transaction logs, Prefetch, LNK, jump lists, Recycle Bin index files, PCA databases, SetupAPI logs, Windows Firewall logs, PowerShell transcripts and Defender DetectionHistory files"),
+            _ => Err("not a recognised artifact (no EVTX, $MFT, registry, Prefetch, LNK, jump list, Recycle Bin, SetupAPI, Windows Firewall log, PowerShell transcript or Defender DetectionHistory signature, not named like a PCA database, and not named like a USN journal); this release decodes EVTX, $MFT, USN journals, registry hives with their transaction logs, Prefetch, LNK, jump lists, Recycle Bin index files, PCA databases, SetupAPI logs, Windows Firewall logs, PowerShell transcripts, Defender DetectionHistory files and Chromium and Firefox browser databases (SQLite, recognised by their tables)"),
         }
     };
     let artifact = match artifact {
@@ -1690,6 +1760,14 @@ fn reconcile(
                 off = loc["item"].as_u64();
                 off.is_some()
             }
+            // browser databases: the table and rowid, and which view
+            a if crate::browser::ARTIFACTS.contains(&a) => {
+                off = loc["item"].as_u64();
+                off.is_some()
+                    && loc["table"].as_str().is_some()
+                    && !loc["rowid"].is_null()
+                    && loc["view"].as_str().is_some()
+            }
             _ => {
                 return Err(format!(
                     "timeline.jsonl line {n}: unknown artifact {artifact:?}"
@@ -1817,4 +1895,436 @@ fn reconcile(
         warning_lines,
         codes,
     }
+}
+
+/// Starts with the SQLite 3 header string.
+fn sqlite_head(p: &Path) -> bool {
+    crate::registry::format::read_head(p, 16).is_ok_and(|h| crate::browser::has_sqlite_header(&h))
+}
+
+fn plain_entry(
+    d: &Discovered,
+    ev: &str,
+    source_id: String,
+    disposition: Disposition,
+    reason: String,
+    sha: Option<String>,
+    artifact: Option<&'static str>,
+) -> FileEntry {
+    FileEntry {
+        source_id,
+        relative_path: d.rel.clone(),
+        evidence_instance: ev.to_string(),
+        size: d.size,
+        sha256: sha,
+        artifact,
+        disposition,
+        reason,
+        events: 0,
+        errors: 0,
+        warnings: 0,
+        first_event_time: None,
+        last_event_time: None,
+        evtx: None,
+        mft: None,
+        usn: None,
+        registry: None,
+        details: None,
+        path_not_unicode: d.lossy_name,
+    }
+}
+
+/// A SQLite database and the `-wal`, `-journal` and `-shm` files beside it
+/// (see `crate::browser`). Returns the database's result first (index `i`),
+/// then one per sidecar.
+fn process_sqlite(
+    i: usize,
+    d: &Discovered,
+    sides: &[(usize, &Discovered)],
+    ev: &str,
+    cx: &JobCx,
+    sink: &mut WorkerSink,
+) -> io::Result<Vec<(usize, JobResult)>> {
+    use crate::browser::{self, sqlite};
+    sink.reset();
+    let hash = |p: &Path| discover::sha256_file(p).ok();
+    let sha_db = hash(&d.abs);
+    let side_sha: Vec<Option<String>> = sides.iter().map(|(_, s)| hash(&s.abs)).collect();
+    let sid = |d: &Discovered, sha: &Option<String>| {
+        discover::source_id(&d.rel, sha.as_deref().unwrap_or("unreadable"))
+    };
+    let db_sid = sid(d, &sha_db);
+
+    // what each sidecar holds, from its bytes
+    let mut wal: Option<(usize, sqlite::WalInfo)> = None;
+    let mut journal: Option<(usize, sqlite::JournalInfo)> = None;
+    let mut side_problem: Vec<Option<String>> = vec![None; sides.len()];
+    for (n, (_, s)) in sides.iter().enumerate() {
+        match browser::sidecar_suffix(&s.rel) {
+            Some("-wal") => match sqlite::inspect_wal(&s.abs) {
+                Ok(w) => wal = Some((n, w)),
+                Err(e) => side_problem[n] = Some(format!("cannot read file: {e}")),
+            },
+            Some("-journal") => match sqlite::inspect_journal(&s.abs) {
+                Ok(j) => journal = Some((n, j)),
+                Err(e) => side_problem[n] = Some(format!("cannot read file: {e}")),
+            },
+            _ => {}
+        }
+    }
+    // the sidecars SQLite would read: a WAL with a valid header, a journal
+    // that starts with the journal magic
+    let wal_applies = wal.as_ref().is_some_and(|(_, w)| w.header_valid);
+    let journal_applies = journal.as_ref().is_some_and(|(_, j)| j.magic && j.size > 0);
+
+    let mut src = SourceRef {
+        source_id: db_sid.clone(),
+        relative_path: d.rel.clone(),
+        evidence_instance: ev.to_string(),
+        artifact: "sqlite",
+    };
+    let mut db_entry: FileEntry;
+    let mut db_stats: Option<crate::artifacts::Stats> = None;
+    let mut applied_label: Option<&'static str> = None;
+    let mut open_err = String::new();
+    let file = match sqlite::open_file_view(&d.abs) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            open_err = e.clone();
+            let mut ctx = evtx_source::Ctx {
+                src: &src,
+                sink: &mut *sink,
+                stats: FileStats::default(),
+            };
+            ctx.emit_error(
+                Severity::Error,
+                "read",
+                "sqlite.unreadable",
+                format!("the SQLite database cannot be opened: {e}"),
+                Locator::default(),
+            )?;
+            None
+        }
+    };
+    let mut kind: Option<browser::Db> = None;
+    if let Some(file) = file {
+        let schema = sqlite::schema(&file).map_err(|e| e.to_string());
+        kind = schema.as_ref().ok().and_then(browser::identify);
+        match (&schema, kind) {
+            (Ok(s), None) => {
+                let mut names: Vec<&str> = s.keys().map(String::as_str).collect();
+                let more = names.len().saturating_sub(12);
+                names.truncate(12);
+                db_entry = plain_entry(
+                    d,
+                    ev,
+                    db_sid.clone(),
+                    Disposition::Unsupported,
+                    format!(
+                        "SQLite database whose tables match none of the browser databases WLP reads (Chromium History, Cookies, Web Data autofill, Extension Activity; Firefox places, cookies, downloads); tables: {}{}",
+                        if names.is_empty() { "none".to_string() } else { names.join(", ") },
+                        if more > 0 { format!(" and {more} more") } else { String::new() }
+                    ),
+                    sha_db.clone(),
+                    None,
+                );
+            }
+            (Err(e), _) => {
+                src.artifact = "sqlite";
+                let mut ctx = evtx_source::Ctx {
+                    src: &src,
+                    sink: &mut *sink,
+                    stats: FileStats::default(),
+                };
+                ctx.emit_error(
+                    Severity::Error,
+                    "read",
+                    "sqlite.unreadable",
+                    format!("the SQLite schema cannot be read: {e}"),
+                    Locator::default(),
+                )?;
+                db_entry = plain_entry(
+                    d,
+                    ev,
+                    db_sid.clone(),
+                    Disposition::Failed,
+                    format!("the SQLite schema cannot be read: {e}"),
+                    sha_db.clone(),
+                    None,
+                );
+                db_entry.errors = 1;
+            }
+            (Ok(s), Some(db)) => {
+                src.artifact = db.artifact();
+                let (uv, ps, meta) = browser::header_facts(&file, s);
+                let qs = browser::queries(db, s, uv);
+                let mut st = browser::DbStats {
+                    database: format!("{db:?}"),
+                    user_version: uv,
+                    page_size: ps,
+                    chromium_meta_version: meta,
+                    profile: browser::path_hint(&d.rel),
+                    ..Default::default()
+                };
+                let mut em = crate::artifacts::Emitter::new(&src, &mut *sink);
+                em.stats.format = format!("{db:?} SQLite database");
+                // the sidecars SQLite applies, on a copy in the work directory
+                let mut copy_sides: Vec<(&Path, &str)> = Vec::new();
+                if wal_applies {
+                    copy_sides.push((&sides[wal.as_ref().unwrap().0].1.abs, "-wal"));
+                }
+                if journal_applies {
+                    copy_sides.push((&sides[journal.as_ref().unwrap().0].1.abs, "-journal"));
+                }
+                let res = catch_unwind(AssertUnwindSafe(|| -> io::Result<()> {
+                    if copy_sides.is_empty() {
+                        return browser::read_records(db, &qs, &file, None, &mut em, &mut st);
+                    }
+                    let dir = cx
+                        .sqlite_work
+                        .join(format!("{}", if i == usize::MAX { 0 } else { i + 1 }));
+                    let copy = sqlite::WorkCopy::make(&dir, &d.abs, &copy_sides)?;
+                    let r = match copy.open() {
+                        Ok(cur) => {
+                            let is_wal = wal_applies;
+                            applied_label = Some(if is_wal { "wal" } else { "journal" });
+                            let r = browser::read_records(
+                                db,
+                                &qs,
+                                &file,
+                                Some((&cur, is_wal)),
+                                &mut em,
+                                &mut st,
+                            );
+                            drop(cur);
+                            r
+                        }
+                        Err(e) => {
+                            em.error(
+                                Severity::Error,
+                                "read",
+                                "sqlite.sidecar_not_applied",
+                                format!("the database could not be opened with its WAL or journal applied ({e}); only the file alone is read"),
+                                None,
+                            )?;
+                            browser::read_records(db, &qs, &file, None, &mut em, &mut st)
+                        }
+                    };
+                    copy.remove()?;
+                    r
+                }));
+                match res {
+                    Ok(r) => r?,
+                    Err(p) => {
+                        let msg = p
+                            .downcast_ref::<String>()
+                            .cloned()
+                            .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                            .unwrap_or_else(|| "unknown panic".into());
+                        em.error(
+                            Severity::Error,
+                            "decode",
+                            "wlp.decoder_panic",
+                            format!("decoder panicked; file abandoned at this point: {msg}"),
+                            None,
+                        )?;
+                        let dir = cx
+                            .sqlite_work
+                            .join(format!("{}", if i == usize::MAX { 0 } else { i + 1 }));
+                        if dir.exists() {
+                            fs::remove_dir_all(&dir)?;
+                        }
+                    }
+                }
+                st.sidecar = applied_label.map(|l| {
+                    let (n, info) = if l == "wal" {
+                        let (n, w) = wal.as_ref().unwrap();
+                        (*n, serde_json::to_value(w).unwrap_or(Value::Null))
+                    } else {
+                        let (n, j) = journal.as_ref().unwrap();
+                        (*n, serde_json::to_value(j).unwrap_or(Value::Null))
+                    };
+                    serde_json::json!({
+                        "kind": l,
+                        "relative_path": sides[n].1.rel,
+                        "source_id": sid(sides[n].1, &side_sha[n]),
+                        "header": info,
+                    })
+                });
+                let mut stats = em.stats;
+                stats.sqlite = serde_json::to_value(&st).ok();
+                let (events, errors, warnings) = (sink.n_events, sink.n_errors, sink.n_warnings);
+                let (disposition, reason) = match (errors > 0, events > 0) {
+                    (false, true) => (Disposition::ParsedWithEvents, "decoded".to_string()),
+                    (false, false) => (
+                        Disposition::ParsedNoEvents,
+                        "decoded; the database holds no records of the kinds WLP reads".to_string(),
+                    ),
+                    (true, true) => (
+                        Disposition::Partial,
+                        format!("decoded with {errors} error(s); see errors.jsonl"),
+                    ),
+                    (true, false) => (
+                        Disposition::Failed,
+                        format!("no record could be read; {errors} error(s)"),
+                    ),
+                };
+                db_entry = plain_entry(
+                    d,
+                    ev,
+                    db_sid.clone(),
+                    disposition,
+                    reason,
+                    sha_db.clone(),
+                    Some(db.artifact()),
+                );
+                db_entry.events = events;
+                db_entry.errors = errors;
+                db_entry.warnings = warnings;
+                db_entry.first_event_time = stats.first_time.and_then(format_ticks);
+                db_entry.last_event_time = stats.last_time.and_then(format_ticks);
+                db_stats = Some(stats);
+            }
+        }
+    } else {
+        db_entry = plain_entry(
+            d,
+            ev,
+            db_sid.clone(),
+            Disposition::Failed,
+            format!("starts with the SQLite header but cannot be opened: {open_err}"),
+            sha_db.clone(),
+            None,
+        );
+        db_entry.errors = 1;
+    }
+    db_entry.details = db_stats;
+    let db_changed = hash(&d.abs) != sha_db;
+    let mut out = vec![(
+        i,
+        JobResult {
+            entry: db_entry,
+            input_changed: db_changed,
+            collector: None,
+        },
+    )];
+
+    // one entry per sidecar
+    for (n, (k, s)) in sides.iter().enumerate() {
+        sink.reset();
+        let suf = browser::sidecar_suffix(&s.rel).unwrap_or("");
+        let what = match suf {
+            "-wal" => "SQLite write-ahead log",
+            "-journal" => "SQLite rollback journal",
+            _ => "SQLite shared-memory index (-shm)",
+        };
+        let (disp, reason, art, details) = if let Some(p) = &side_problem[n] {
+            (Disposition::Failed, p.clone(), None, None)
+        } else if kind.is_none() {
+            (
+                Disposition::Unsupported,
+                format!(
+                    "{what} of {}, which WLP does not read (see that file's entry)",
+                    d.rel
+                ),
+                None,
+                None,
+            )
+        } else {
+            let info = match suf {
+                "-wal" => wal
+                    .as_ref()
+                    .map(|(_, w)| serde_json::to_value(w).unwrap_or(Value::Null)),
+                "-journal" => journal
+                    .as_ref()
+                    .map(|(_, j)| serde_json::to_value(j).unwrap_or(Value::Null)),
+                _ => None,
+            };
+            let applied =
+                matches!(
+                    (suf, applied_label),
+                    ("-wal", Some("wal")) | ("-journal", Some("journal"))
+                ) || (suf == "-journal" && applied_label == Some("wal") && journal_applies);
+            let reason = match suf {
+                "-wal" if applied => {
+                    let w = &wal.as_ref().unwrap().1;
+                    format!(
+                        "applied to {} on a copy: {} committed transaction(s) in {} frame(s); {} uncommitted and {} ignored frame(s) are not read. Records it adds, changes or removes are on that database's events (sqlite_view)",
+                        d.rel, w.transactions_committed, w.frames_committed, w.frames_uncommitted, w.frames_ignored
+                    )
+                }
+                "-wal" => format!(
+                    "not applied to {}: {}",
+                    d.rel,
+                    wal.as_ref()
+                        .and_then(|(_, w)| w.header_problem.clone())
+                        .unwrap_or_else(|| "the database could not be opened with it".into())
+                ),
+                "-journal" if applied => format!(
+                    "hot rollback journal of {}: rolled back on a copy, as SQLite would; records it restores or removes are on that database's events (sqlite_view)",
+                    d.rel
+                ),
+                "-journal" => format!(
+                    "rollback journal of {} that is not hot (it does not start with the journal header), so SQLite would not roll it back; not read",
+                    d.rel
+                ),
+                _ => format!(
+                    "shared-memory index of {}; SQLite rebuilds it from the WAL, so it is not read",
+                    d.rel
+                ),
+            };
+            let details = info.map(|v| crate::artifacts::Stats {
+                format: what.to_string(),
+                sqlite: Some(v),
+                ..Default::default()
+            });
+            (
+                Disposition::ParsedNoEvents,
+                reason,
+                Some(browser::SQLITE_SIDECAR),
+                details,
+            )
+        };
+        let mut e = plain_entry(
+            s,
+            ev,
+            sid(s, &side_sha[n]),
+            disp,
+            reason.clone(),
+            side_sha[n].clone(),
+            art,
+        );
+        if disp == Disposition::Failed {
+            let src = SourceRef {
+                source_id: e.source_id.clone(),
+                relative_path: s.rel.clone(),
+                evidence_instance: ev.to_string(),
+                artifact: "unknown",
+            };
+            let mut ctx = evtx_source::Ctx {
+                src: &src,
+                sink: &mut *sink,
+                stats: FileStats::default(),
+            };
+            ctx.emit_error(
+                Severity::Error,
+                "read",
+                "read.failed",
+                reason,
+                Locator::default(),
+            )?;
+            e.errors = 1;
+        }
+        e.details = details;
+        let changed = hash(&s.abs) != side_sha[n];
+        out.push((
+            *k,
+            JobResult {
+                entry: e,
+                input_changed: changed,
+                collector: None,
+            },
+        ));
+    }
+    Ok(out)
 }

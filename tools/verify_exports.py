@@ -11,7 +11,7 @@ checks, row by row:
     "00/00/0000", "--:--:--", "-" placeholders and a "no valid time" note
     exactly when the time is not valid; a time still in local time (no zone to
     convert it) in neither export, counted as local_time_not_converted; MACB as the artifact's mapping
-    defines it (docs/exports.md, docs/shell-artifacts.md); filename = relative path; inode; version 2;
+    defines it (docs/exports.md, docs/shell-artifacts.md, docs/browser.md); filename = relative path; inode; version 2;
     extra starting with source_id, then relative_path, evidence_instance,
     artifact and every locator key=value, time_utc at full precision
   - body file: 11 '|'-separated fields, the name decoded from %XX as mactime
@@ -100,6 +100,13 @@ def expected_macb(o):
         return "...." if o["powershell_transcript"]["kind"] == "transcript_end" else ".A.."  # End / Start Time
     if a == "defender_detection":
         return "...."  # Recorded, Initial Detection, Last Threat Status Change, Remediation Time
+    if a in BROWSER_KIND_MACB_ARTIFACTS:
+        # by the time description Plaso's browser plugins give each time
+        # (docs/browser.md), under the mediator rules above; "Last Visited
+        # Time" and "Last Access Time" are .A.., "Creation Time" ...B,
+        # "Content Deletion Time" M..., expiry, end, last used, last update
+        # and recorded times no letter
+        return BROWSER_KIND_MACB.get(o[a]["kind"], "....")
     if a in ("lnk", "jump_list"):
         b = o[a]
         if b["kind"] in ("tracker_created", "destlist_tracker_created"):
@@ -110,6 +117,23 @@ def expected_macb(o):
         return link["macb"]
     return "...."
 
+
+BROWSER_KIND_MACB_ARTIFACTS = {"chromium_history", "chromium_cookies", "chromium_autofill",
+                               "chromium_extension_activity", "firefox_places", "firefox_cookies",
+                               "firefox_downloads"}
+BROWSER_KIND_MACB = {
+    "page_visited": ".A..",                  # Last Visited Time
+    "download_started": ".A..",              # Start Time
+    "download_last_accessed": ".A..",        # Last Access Time
+    "cookie_last_accessed": ".A..",          # Last Access Time
+    "cookie_created": "...B",                # Creation Time
+    "autofill_created": "...B",              # Creation Time
+    "bookmark_added": "...B",                # Added Time
+    "bookmark_annotation_added": "...B",     # Added Time
+    "bookmark_modified": "M...",             # Content Modification Time
+    "bookmark_annotation_modified": "M...",  # Content Modification Time
+    "bookmark_removed": "M...",              # Content Deletion Time
+}
 
 REGISTRY_FIELD_MACB = {
     "key last-write time": "M...",

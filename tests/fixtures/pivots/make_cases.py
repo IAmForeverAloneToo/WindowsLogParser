@@ -161,6 +161,37 @@ def fwlog(action="DROP", pid=None):
                              "fields_declared": True, "version": "1.5"}}
 
 
+def browser(artifact, kind, body, rel, table, field):
+    """A timeline event line for a browser SQLite row, shaped like WLP's output for the pinned samples."""
+    N[0] += 1
+    b = dict(body)
+    b.update({"sqlite_view": "file", "kind": kind})
+    return {"wlp_schema": "wlp.timeline.event/1", "time": {**TIME, "field": field},
+            "source": {"source_id": "wlp-src-br%02x" % (N[0] % 256), "relative_path": rel,
+                       "evidence_instance": "synthetic", "artifact": artifact},
+            "locator": {"table": table, "rowid": N[0], "view": "file", "item": N[0]}, artifact: b}
+
+
+CHROME_DL = {"record": "download", "id": 1, "guid": "00000000-0000-4000-8000-000000000001",
+             "current_path": "C:\\Users\\alice\\Downloads\\tool.exe", "target_path": "C:\\Users\\alice\\Downloads\\tool.exe",
+             "start_time": 13410000000000000, "end_time": 13410000005000000, "received_bytes": 1024, "total_bytes": 1024,
+             "state": 1, "danger_type": 0, "interrupt_reason": 0, "opened": 0, "referrer": "https://example.test/",
+             "tab_url": "https://example.test/get", "mime_type": "application/octet-stream",
+             "url_chain": ["https://example.test/get", "https://198.51.100.7/tool.exe"],
+             "state_name": "COMPLETE", "danger_type_name": "NOT_DANGEROUS", "interrupt_reason_name": "NONE",
+             "profile": {"user": "alice", "browser": "Chrome", "profile": "Default"}}
+CHROME_REL = "06_Browser/alice/Chrome/Default/History"
+FF_DL = {"record": "download", "id": 1, "place_id": 3, "url": "https://198.51.100.7/tool.exe", "title": "tool.exe",
+         "destination_uri": "file:///C:/Users/alice/Downloads/tool.exe", "dateAdded": 1767323045123456, "lastModified": 1767323045123456,
+         "metadata": {"state": 1, "endTime": 1767323050000, "fileSize": 1024}, "metadata_end_time": 1767323050000,
+         "metadata_state_name": "FINISHED", "profile": {"user": "alice", "browser": "Firefox", "profile": "x1y2z3.default-release"}}
+FF_REL = "06_Browser/alice/Firefox/x1y2z3.default-release/places.sqlite"
+FF_LEGACY = {"record": "download", "id": 1, "name": "tool.exe", "source": "http://198.51.100.7/tool.exe",
+             "target": "file:///C:/Users/alice/Downloads/tool.exe", "startTime": 1374173999312000, "endTime": 1374174078578000,
+             "state": 1, "referrer": None, "currBytes": 1024, "maxBytes": 1024, "mimeType": "application/octet-stream"}
+FF_LEGACY_REL = "06_Browser/alice/Firefox/old.default/downloads.sqlite"
+
+
 CASES = []
 
 
@@ -536,6 +567,33 @@ case("Firewall log DROP", fwlog(), ["network.firewall_log_connection"])
 case("Firewall log ALLOW with pid", fwlog("ALLOW", pid="4"), ["network.firewall_log_connection"])
 case("5156 for the same connection", evtx(SEC, 5156, WFP), ["network.wfp_connection_permitted"], ["network.firewall_log_connection"],
      "the Filtering Platform audit event is its own rule, not a firewall log line")
+case("Chrome download started", browser("chromium_history", "download_started", CHROME_DL, CHROME_REL, "downloads",
+     "Chromium downloads.start_time"), ["network.browser_download_chromium"])
+case("Chrome download (pre-27 schema: url and full_path)", browser("chromium_history", "download_started",
+     {"record": "download", "id": 1, "url": "http://198.51.100.7/a.exe", "full_path": "C:\\x\\a.exe", "total_bytes": 10, "state": 1},
+     "06_Browser/bob/Chrome/Default/History", "downloads", "Chromium downloads.start_time (time_t, schema before 27)"),
+     ["network.browser_download_chromium"])
+case("Chrome download finished", browser("chromium_history", "download_finished", CHROME_DL, CHROME_REL, "downloads",
+     "Chromium downloads.end_time"), [], ["network.browser_download_chromium"],
+     "the same download's end time; one pivot row per download, at its start")
+case("Chrome visit with a DOWNLOAD transition", browser("chromium_history", "page_visited",
+     {"record": "visit", "url": "https://198.51.100.7/tool.exe", "transition_core_name": "DOWNLOAD"}, CHROME_REL, "visits",
+     "Chromium visits.visit_time"), [], ["network.browser_download_chromium"], "a page visit, not a row of the downloads table")
+case("Firefox download started (annotation)", browser("firefox_places", "download_started", FF_DL, FF_REL, "moz_annos",
+     "Firefox downloads/destinationFileURI annotation dateAdded"), ["network.browser_download_firefox"])
+case("Firefox download finished (metaData endTime)", browser("firefox_places", "download_finished", FF_DL, FF_REL, "moz_annos",
+     "Firefox downloads/metaData endTime"), [], ["network.browser_download_firefox"],
+     "the same download's end; one pivot row per download, at its start")
+case("Firefox page visit of the download URL", browser("firefox_places", "page_visited",
+     {"record": "visit", "url": "https://198.51.100.7/tool.exe", "visit_type_name": "DOWNLOAD"}, FF_REL, "moz_historyvisits",
+     "Firefox moz_historyvisits.visit_date"), [], ["network.browser_download_firefox"], "a history visit, not the download annotation")
+case("Firefox legacy downloads.sqlite row", browser("firefox_downloads", "download_started", FF_LEGACY, FF_LEGACY_REL, "moz_downloads",
+     "Firefox downloads.sqlite startTime"), ["network.browser_download_firefox_legacy"])
+case("Firefox legacy download end", browser("firefox_downloads", "download_finished", FF_LEGACY, FF_LEGACY_REL, "moz_downloads",
+     "Firefox downloads.sqlite endTime"), [], ["network.browser_download_firefox_legacy"], "the same download's end time")
+case("Chrome download kind in a Firefox places row", browser("firefox_places", "download_started", CHROME_DL, FF_REL, "moz_annos",
+     "Firefox downloads/destinationFileURI annotation dateAdded"), ["network.browser_download_firefox"], ["network.browser_download_chromium"],
+     "rules key on the artifact, so a Chromium-shaped body under firefox_places is only the Firefox rule")
 
 if __name__ == "__main__":
     # bytes, so the output is UTF-8 with \n line ends on every platform

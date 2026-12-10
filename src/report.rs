@@ -67,6 +67,12 @@ pub fn render(r: &ReportInput) -> String {
     }
     let _ = writeln!(
         o,
+        "- Browser database reader (Chromium History, Cookies, Web Data autofill, Extension Activity; Firefox places, cookies, downloads): {} (`{}`)",
+        crate::browser::DECODER,
+        crate::browser::DECODER_SOURCE
+    );
+    let _ = writeln!(
+        o,
         "- Output verification: {}",
         if r.problems.is_empty() {
             "passed (timeline.jsonl and errors.jsonl were read back from disk and reconciled with every file's counts)"

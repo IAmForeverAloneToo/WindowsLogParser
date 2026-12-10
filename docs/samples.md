@@ -4,7 +4,8 @@ No sample log, `$MFT`, USN journal or hive is committed to this repository.
 `tests/fixtures/samples.lock` (EVTX, `$MFT`), `tests/fixtures/usn-samples.lock` (USN journals),
 `tests/fixtures/registry-samples.lock` (registry), `tests/fixtures/registry-artifact-samples.lock`
 (registry value parsers), `tests/fixtures/shell-samples.lock` (Prefetch, LNK, jump lists, Recycle
-Bin) and `tests/fixtures/logs-samples.lock` (PCA, SetupAPI, firewall log, transcripts, Defender),
+Bin), `tests/fixtures/logs-samples.lock` (PCA, SetupAPI, firewall log, transcripts, Defender) and
+`tests/fixtures/browser-samples.lock` with `tests/fixtures/browser-schema.lock` (browser databases),
 each described in its own section below, pin every sample to an
 upstream commit, path, size and SHA-256, and `scripts/fetch-samples.sh` downloads them
 from that commit and refuses any file whose hash differs. Tests and CI use the fetched copies.
@@ -311,3 +312,30 @@ Microsoft's documentation shows was found; those are covered by inputs written i
 `tests/text_logs.rs`. As with the other sets, a code licence does not state terms for the sample
 files, so none is committed. What WLP reads from them and how the output is checked is in
 [text-logs.md](text-logs.md).
+
+## Browser samples
+
+`tests/fixtures/browser-samples.lock` pins 24 SQLite databases, fetched with `bash
+scripts/fetch-samples.sh .samples-browser tests/fixtures/browser-samples.lock`, which refuses any
+file whose SHA-256 differs:
+
+| Local path | Upstream repository and commit | Files | Code licence | What it covers |
+|---|---|---:|---|---|
+| `plaso/chrome/` | [log2timeline/plaso](https://github.com/log2timeline/plaso) `34d63daad1beee52006f93de75ff17934700e3af`, `test_data/chrome/` | 9 | Apache-2.0 | History at schemas 20 (downloads in seconds, before schema 27), 32, 33 and 36 (Chrome 57 to 59, one with an extra column added), Cookies at schemas 5 and 10 (Chrome 68), Web Data at schema 77 (autofill), Extension Activity |
+| `plaso/firefox/` | the same, `test_data/firefox/` | 6 | Apache-2.0 | places.sqlite at Places schemas 10, 23 (download annotations; the file is named for Firefox 25) and 75 (named for Firefox 118), cookies.sqlite at cookies schemas 5 and 12 (named for Firefox 2 and 10), and downloads.sqlite at schema 8 |
+| `hindsight/chrome/` | [obsidianforensics/hindsight](https://github.com/obsidianforensics/hindsight) `36beb3b929c23f202279c03dbc0ef264a7292a3b`, `tests/fixtures/profiles/{01,10,20,30,60}/History` | 5 | Apache-2.0 | History at schemas 16 (no `visit_source` table), 20, 22 (the downloads table from before schema 27), 28 and 36 |
+| `hindsight/firefox/` | the same, `tests/fixtures/firefox/` | 4 | Apache-2.0 | a synthetic profile made by its `make_fixtures.py`: places.sqlite (Places schema 80, a download annotation, no `moz_items_annos`), cookies.sqlite, and formhistory.sqlite and permissions.sqlite, which WLP does not read and must report as `unsupported` |
+
+`tests/fixtures/browser-schema.lock` pins Chromium's own schema dumps of the current History
+(version 70) and Web Data (version 163) databases from
+[chromium/chromium](https://github.com/chromium/chromium) `b57da4e8340358ba364a0c8623a6e81b977dceb2`
+(`components/test/data/history/history.70.sql`, `components/test/data/web_database/version_163.sql`,
+BSD-3-Clause), fetched with `bash scripts/fetch-samples.sh .samples-browser-schema
+tests/fixtures/browser-schema.lock`. `tools/browser-eval/make_synthetic.py` builds the WAL, hot
+journal and current-schema samples from them at test time; nothing it writes is committed either.
+
+No public browser database with a `-wal` or a hot journal was found, so those cases are built:
+by `make_synthetic.py` for the comparisons with Plaso and Hindsight, and by `tests/browser.rs` with
+the bundled SQLite. As with the other sets, a code licence does not state terms for the sample
+files, so none is committed. What WLP reads from them and how the output is checked is in
+[browser.md](browser.md).
