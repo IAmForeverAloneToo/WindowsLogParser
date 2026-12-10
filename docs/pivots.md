@@ -7,7 +7,7 @@
 Every `wlp timeline` run writes six filtered views of the timeline it has just written:
 `pivots/execution.jsonl`, `pivots/logon.jsonl`, `pivots/persistence.jsonl`, `pivots/lateral_movement.jsonl`, `pivots/powershell.jsonl`, `pivots/network.jsonl`.
 Each row points at one timeline line that a pivot rule matched. Rule set version
-**2026-12-10.4** (65 rules, schema `wlp.pivot-rules/1`).
+**2026-12-10.5** (67 rules, schema `wlp.pivot-rules/1`).
 
 A pivot row is a lead for an analyst to read, not a detection: most rules select a kind of
 event (a network logon, a service install), and almost all such events are routine. The rules
@@ -67,7 +67,7 @@ The rules are data (`src/pivots/rules.json`, compiled into the binary); the sema
 
 - **Artifact.** A rule applies to one artifact: `evtx`, `mft`, `usn`, `registry_hive`, `prefetch`,
   `lnk`, `jump_list`, `recycle_bin`, `pca`, `powershell_transcript`, `firewall_log`,
-  `chromium_history`, `firefox_places` or `firefox_downloads`.
+  `chromium_history`, `firefox_places`, `firefox_downloads` or `srum`.
 - **EVTX candidates.** An EVTX event is a candidate for a rule when its provider name is one
   of the rule's providers and its log (channel) is one of the rule's logs, both compared
   ignoring ASCII case. An event with no provider or no channel is never a candidate. The rule's
@@ -88,8 +88,8 @@ The rules are data (`src/pivots/rules.json`, compiled into the binary); the sema
   whose values are unnamed. A selector starting with `/` is a JSON pointer into the timeline
   event; non-EVTX rules use pointers (`/event/path` for `$MFT`, `/usn/path/full_path` for USN,
   `/registry/key_path` for hives, `/prefetch/...`, `/lnk/...`, `/pca/...`,
-  `/powershell_transcript/...`, `/firewall_log/...`, `/chromium_history/...`, `/firefox_places/...`
-  and `/firefox_downloads/...` for the other artifacts' bodies, and
+  `/powershell_transcript/...`, `/firewall_log/...`, `/chromium_history/...`, `/firefox_places/...`,
+  `/firefox_downloads/...` and `/srum/...` for the other artifacts' bodies, and
   `/source/relative_path` for the file's path in the input, which uses `/`). A field with several
   values holds when any value does.
 - **Paths.** `$MFT` and USN paths are volume-rooted (`\Windows\Prefetch\X.pf`). Registry key
@@ -248,7 +248,7 @@ Notes:
 
 ### Network (`pivots/network.jsonl`)
 
-Network connections and DNS queries recorded by the Windows Filtering Platform, Sysmon and the Windows Firewall log, BITS transfers, and files downloaded by Chromium-family browsers and Firefox.
+Network connections and DNS queries recorded by the Windows Filtering Platform, Sysmon and the Windows Firewall log, BITS transfers, files downloaded by Chromium-family browsers and Firefox, and the per-application network use and network connections that SRUM records.
 
 | Rule | Matches | Fields shown | Sources | Evidence |
 |---|---|---|---|---|
@@ -261,6 +261,8 @@ Network connections and DNS queries recorded by the Windows Filtering Platform, 
 | `network.browser_download_chromium`<br>Chromium-family browser download (History downloads table) | Chromium History row; `/chromium_history/kind` equals `download_started` | `/chromium_history/url_chain`, `/chromium_history/url`, `/chromium_history/target_path`, `/chromium_history/full_path`, `/chromium_history/total_bytes`, `/chromium_history/state_name`, `/chromium_history/danger_type_name`, `/chromium_history/mime_type`, `/chromium_history/referrer`, `/chromium_history/tab_url`, `/chromium_history/sqlite_view`, `/chromium_history/profile/browser`, `/chromium_history/profile/user` | [chromium-download-database](#ref-chromium-download-database) | 2 cases, 3 look-alikes<br>Plaso and Hindsight Chrome History samples (schemas 20 to 60 and later): every one of their 16 downloads, no other |
 | `network.browser_download_firefox`<br>Firefox download (places.sqlite annotation, Firefox 26 and later) | Firefox places.sqlite row; `/firefox_places/kind` equals `download_started` | `/firefox_places/url`, `/firefox_places/destination_uri`, `/firefox_places/metadata/fileSize`, `/firefox_places/metadata_state_name`, `/firefox_places/sqlite_view`, `/firefox_places/profile/user` | [mozilla-download-history](#ref-mozilla-download-history) | 2 cases, 2 look-alikes<br>Plaso and Hindsight places.sqlite samples: every one of their 9 download annotations, no other |
 | `network.browser_download_firefox_legacy`<br>Firefox download (downloads.sqlite, Firefox 25 and earlier) | Firefox downloads.sqlite row; `/firefox_downloads/kind` equals `download_started` | `/firefox_downloads/source`, `/firefox_downloads/target`, `/firefox_downloads/referrer`, `/firefox_downloads/mimeType`, `/firefox_downloads/maxBytes`, `/firefox_downloads/state`, `/firefox_downloads/sqlite_view` | [mozilla-download-history](#ref-mozilla-download-history) | 1 case, 1 look-alike<br>Plaso downloads.sqlite sample: its one download, no other |
+| `network.srum_network_usage`<br>Per-application network use recorded by SRUM (network usage table) | SRUM record; `/srum/kind` equals `network_usage`; `/srum/event` equals `recorded` | `/srum/app`, `/srum/user_sid`, `/srum/user_name`, `/srum/columns/BytesSent`, `/srum/columns/BytesRecvd`, `/srum/interface_type`, `/srum/columns/InterfaceLuid`, `/srum/columns/L2ProfileId` | [plaso-srum](#ref-plaso-srum), [magnet-srum](#ref-magnet-srum), [isc-srum-dump](#ref-isc-srum-dump) | 1 case, 2 look-alikes<br>Plaso and DFIR Artifact Museum SRUDB.dat samples (Windows 10, 11, Server 2022): every one of their 3,198 network usage records, no other |
+| `network.srum_network_connectivity`<br>Network connection recorded by SRUM (network connectivity table) | SRUM record; `/srum/kind` equals `network_connectivity`; `/srum/event` equals `ConnectStartTime` | `/srum/columns/ConnectStartTime_utc`, `/srum/columns/ConnectedTime`, `/srum/interface_type`, `/srum/columns/InterfaceLuid`, `/srum/columns/L2ProfileId`, `/srum/columns/L2ProfileFlags` | [plaso-srum](#ref-plaso-srum), [magnet-srum](#ref-magnet-srum) | 1 case, 2 look-alikes<br>Plaso and DFIR Artifact Museum SRUDB.dat samples: every one of their 390 connection starts, no other |
 
 Notes:
 
@@ -270,6 +272,8 @@ Notes:
 - `network.browser_download_chromium`: One row per download, at its start time. url_chain is the redirect chain, the last entry the URL the file came from; files before History schema 27 have url and full_path instead. A download the user removed from the list is deleted from the table, so absence says little; sqlite_view file_superseded_by_wal marks a row the file still held after a WAL transaction deleted it.
 - `network.browser_download_firefox`: One row per download, at the time the downloads/destinationFileURI annotation was added (the download's start). The end time and size are in the downloads/metaData annotation, written when the download stops. Clearing history removes both.
 - `network.browser_download_firefox_legacy`: The moz_downloads table of the separate downloads.sqlite that Firefox used before version 26; one row per download at its startTime.
+- `network.srum_network_usage`: One row per SRUM record: the bytes one application sent and received on one interface over the interval SRUM summarised. The time is when SRUM wrote the record (it writes hourly and at shutdown), not when the traffic happened, and a row names no remote address. app is null when the id map holds no name for the AppId.
+- `network.srum_network_connectivity`: One row per network connectivity record, at its ConnectStartTime (Plaso: the last time the connection was established). ConnectedTime is the connection's duration as SRUM recorded it, in units no cited source states. WLP does not resolve L2ProfileId to a wireless network name.
 
 ## Verification
 
@@ -277,7 +281,7 @@ Every check below runs on Linux and, in CI, natively on Windows x64 (except the 
 failure, which uses a Unix shell file-size limit).
 
 - **Synthetic cases** (`tests/fixtures/pivots/cases.jsonl`, generated by `make_cases.py`
-  beside it): 207 timeline events, each naming exactly the rules it must match (often none).
+  beside it): 212 timeline events, each naming exactly the rules it must match (often none).
   Every rule has at least one true match and at least one look-alike: the same event ID from
   another provider or log (several taken from real records in the pinned benign samples), a
   neighbouring event ID, a near-miss path or value. `tests/pivots.rs` evaluates every case
@@ -349,6 +353,18 @@ Other limits, by choice or for lack of a public source WLP could verify:
 ## References
 
 Each reference was read for this work; *Used for* says what each rule takes from it.
+
+<a id="ref-plaso-srum"></a>**plaso-srum**: [Plaso source: parsers/esedb_plugins/srum.py (SRUM ESE database plugin)](https://plaso.readthedocs.io/en/stable/_modules/plaso/parsers/esedb_plugins/srum.html)  
+Used for: The network usage table {973F5D5C-1D90-4944-BE8E-24B94231A174}: application, bytes sent and received, interface LUID and user per record; the network connectivity table {DD6636C4-8929-4683-974E-22C046A43763}: ConnectStartTime as the last time the connection was established; TimeStamp as the time the sample was recorded.  
+Cited by: `network.srum_network_usage`, `network.srum_network_connectivity`
+
+<a id="ref-magnet-srum"></a>**magnet-srum**: [Magnet Forensics: SRUM: Forensic Analysis of Windows System Resource Utilization Monitor (2022)](https://www.magnetforensics.com/blog/srum-forensic-analysis-of-windows-system-resource-utilization-monitor/)  
+Used for: SRUM Network Usage captures bytes sent and received by application; SRUM Network Connections captures the connection start time, the interface type and the duration of the connection; information is written to the database hourly and at system shutdown.  
+Cited by: `network.srum_network_usage`, `network.srum_network_connectivity`
+
+<a id="ref-isc-srum-dump"></a>**isc-srum-dump**: [SANS ISC diary, Mark Baggett: SRUM-DUMP Version 3: Uncovering Malware Activity in Forensics (2025)](https://isc.sans.edu/diary/31896)  
+Used for: The Network Data table (srum-dump's configuration_file.md maps it to {973F5D5C-1D90-4944-BE8E-24B94231A174}) records bytes sent and received, interface LUIDs and timestamps.  
+Cited by: `network.srum_network_usage`
 
 <a id="ref-ms-4624"></a>**ms-4624**: [Microsoft Learn: 4624(S) An account was successfully logged on](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4624)  
 Used for: Event meaning, the LogonType values (3 Network, 10 RemoteInteractive) and the EventData names TargetUserName, TargetDomainName, LogonType, IpAddress, WorkstationName, LogonProcessName, AuthenticationPackageName.  

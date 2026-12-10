@@ -100,6 +100,11 @@ def expected_macb(o):
         return "...." if o["powershell_transcript"]["kind"] == "transcript_end" else ".A.."  # End / Start Time
     if a == "defender_detection":
         return "...."  # Recorded, Initial Detection, Last Threat Status Change, Remediation Time
+    if a == "srum":
+        # Plaso's SRUM plugin: "Recorded Time" (no letter) and "Last
+        # Connection Time" (.A..); WLP's "Start Time" is .A.., "End Time" and
+        # EventTimestamp no letter (docs/srum.md)
+        return ".A.." if o["srum"]["event"] in ("ConnectStartTime", "StartTime") else "...."
     if a in BROWSER_KIND_MACB_ARTIFACTS:
         # by the time description Plaso's browser plugins give each time
         # (docs/browser.md), under the mediator rules above; "Last Visited

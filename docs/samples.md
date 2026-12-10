@@ -5,7 +5,8 @@ No sample log, `$MFT`, USN journal or hive is committed to this repository.
 `tests/fixtures/registry-samples.lock` (registry), `tests/fixtures/registry-artifact-samples.lock`
 (registry value parsers), `tests/fixtures/shell-samples.lock` (Prefetch, LNK, jump lists, Recycle
 Bin), `tests/fixtures/logs-samples.lock` (PCA, SetupAPI, firewall log, transcripts, Defender) and
-`tests/fixtures/browser-samples.lock` with `tests/fixtures/browser-schema.lock` (browser databases),
+`tests/fixtures/browser-samples.lock` with `tests/fixtures/browser-schema.lock` (browser databases)
+and `tests/fixtures/srum-samples.lock` (SRUM databases),
 each described in its own section below, pin every sample to an
 upstream commit, path, size and SHA-256, and `scripts/fetch-samples.sh` downloads them
 from that commit and refuses any file whose hash differs. Tests and CI use the fetched copies.
@@ -339,3 +340,25 @@ by `make_synthetic.py` for the comparisons with Plaso and Hindsight, and by `tes
 the bundled SQLite. As with the other sets, a code licence does not state terms for the sample
 files, so none is committed. What WLP reads from them and how the output is checked is in
 [browser.md](browser.md).
+
+## SRUM samples
+
+`tests/fixtures/srum-samples.lock` pins 33 files, fetched with `bash scripts/fetch-samples.sh
+.samples-srum tests/fixtures/srum-samples.lock`. Some are members of 7-Zip archives upstream: the
+lock pins the archive's SHA-256 and the member's, and the script extracts the member with the `7z`
+command (7-Zip or p7zip) and refuses either hash if it differs. The local layout puts each database
+where WLP's SOFTWARE pairing rules look ([srum.md](srum.md#applications-and-users)).
+
+| Local path | Upstream repository and commit, path | Files | Code licence | What it covers |
+|---|---|---:|---|---|
+| `plaso/SRUDB.dat` | [log2timeline/plaso](https://github.com/log2timeline/plaso) `34d63daad1beee52006f93de75ff17934700e3af`, `test_data/SRUDB.dat` | 1 | Apache-2.0 | Windows 10 (header 10.0.16299), clean; Plaso's own SRUM test database, with push notifications and the long-term energy table |
+| `w10-aptsimulator/Windows/System32/` | [AndrewRathbun/DFIRArtifactMuseum](https://github.com/AndrewRathbun/DFIRArtifactMuseum) `b26e860e0168a47870da9ce8e7681b87691c7ab7`, `Windows/SRUM/Win10/APTSimulatorVM/Clean/SRUDB.dat` and `SOFTWARE`, `.LOG1`, `.LOG2` from `Windows/Registry/Win10/APTSimulatorVM/APTSimulatorVM_RegistryHives.7z` | 4 | MIT | Windows 10 (10.0.19044) in an image's layout, with its SOFTWARE hive (13 log entries replayed) |
+| `w10-belkasoft/` | the same, `Windows/SRUM/Win10/BelkasoftCTF_InsiderThreat/{Clean,Dirty}/SRUDB.dat` and `SOFTWARE` from `Windows/Registry/Win10/BelkasoftCTF_InsiderThreat/BelkasoftCTF_InsiderThreat_W10RegistryHives.7z` | 3 | MIT | a clean and a dirty database (header state `DirtyShutdown`, no logs collected), and a SOFTWARE hive in the same directory that is itself dirty with no logs |
+| `w10-rathbun/` | the same, `Windows/SRUM/Win10/RathbunVM/{Clean,Dirty}/SRUDB.dat` | 2 | MIT | Windows 10 (10.0.19043); the museum's "Dirty" copy has a clean header (`CleanShutdown`), so both are read as clean |
+| `w11-rathbun/Clean/SRUDB.dat` | the same, `Windows/SRUM/Win11/RathbunVM/Clean/SRUDB.dat` | 1 | MIT | Windows 11 (10.0.22000), clean |
+| `DFIR_W11RATHBUN/` | the same, `Windows/SRUM/Win11/RathbunVM/Dirty/` (`SRUDB.dat` and its 8 ESE files) and `SOFTWARE`, `.LOG1`, `.LOG2` from `Windows/Registry/Win11/RathbunVM/RathbunVM_W11RegistryHives.7z` | 13 | MIT | the DFIR collector's layout: the dirty Windows 11 database in `04_Execution` and again, byte-identical, in `04_Execution/SRU_Dir` with its transaction logs, checkpoint, reserved logs and flush map; the SOFTWARE hive in `02_Registry` (60 log entries replayed) |
+| `server2022-aptsimulator/sru/` | the same, `SRU/` from `Windows/SRUM/Server2022/APTSimulatorVM/APTSimulatorVM_SRUM_Clean_Server2022_1DayLater.7z` | 9 | MIT | Windows Server 2022 (10.0.20348): four provider tables WLP does not know by GUID (written as `other_provider`), id map entries of `IdType` 4, two reserved logs |
+
+The header versions are what each database's own header records. As with the other sets, a code
+licence does not state terms for the sample files, so none is committed. What WLP reads from them
+and how the output is checked is in [srum.md](srum.md).

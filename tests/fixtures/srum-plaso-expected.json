@@ -1,0 +1,12 @@
+{
+ "categories": {
+  "ConnectStartTime: same FILETIME": 399,
+  "WLP events of the three tables Plaso reads": 26610,
+  "application: Plaso keeps the number, the SruDbIdMapTable entry has no IdBlob (WLP: app null)": 1024,
+  "joined through the copy WLP read (WLP excluded this byte-identical copy)": 823,
+  "joined, every value equal": 27433,
+  "recorded time: same microsecond": 27034,
+  "user_identifier: Plaso keeps the number, the SruDbIdMapTable entry has no IdBlob (WLP: user_sid null)": 1024
+ },
+ "max_rounding_us": 0
+}

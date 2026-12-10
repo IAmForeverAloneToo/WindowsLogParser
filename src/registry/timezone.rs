@@ -47,6 +47,8 @@ pub struct Capture {
     pub select: Vec<(String, Option<u32>)>,
     pub select_present: bool,
     pub tz_keys: Vec<CapturedKey>,
+    /// SOFTWARE keys for SRUM (`ProfileList`, `SRUM\Extensions`).
+    pub software: crate::srum::Software,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

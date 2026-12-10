@@ -125,13 +125,14 @@ fetch a public sample; everything after it can run with the network off.
    ```
    Expected: `wlp: complete: 1 file(s), 2261 event(s), 0 error line(s), ...`, exit status `0`,
    timeline.jsonl `7d243d8fb73e3aa476479f8313aaff2a47be621eba1a93f9ca2017f015999844`, and report.md
-   `3e1dbd50d9322f13e3c805edf8116fade429b5fb59349354bc7eb7ce8deb1cf3`. The zip from run
+   `cdb4f09ee05cd2217155f22640b866dd2d265a089e65b299afcad8583bcb310b`. The zip from run
    48477691125, built before the Prefetch, LNK and jump list input (PR 14), the registry value
-   parsers (PR 15), the text logs (PR 16) and the browser databases, gives the same timeline.jsonl
-   and report.md `8643d8b24f503716a06800e29c2c92777552cc6c1cde56baadcd107846b6588c`, and a build
-   with the text logs but not the browser databases gives report.md
-   `d51ab753dd9a3e1477420e1c1f0f3000d46a3df9714e7db68ac52e6809a6db72`, because the report names
-   the decoders and pivot rules of the build that wrote it.
+   parsers (PR 15), the text logs (PR 16), the browser databases and SRUM, gives the same
+   timeline.jsonl and report.md `8643d8b24f503716a06800e29c2c92777552cc6c1cde56baadcd107846b6588c`;
+   a build with the text logs but not the browser databases gives report.md
+   `d51ab753dd9a3e1477420e1c1f0f3000d46a3df9714e7db68ac52e6809a6db72`, and one with the browser
+   databases but not SRUM `3e1dbd50d9322f13e3c805edf8116fade429b5fb59349354bc7eb7ce8deb1cf3`,
+   because the report names the decoders and pivot rules of the build that wrote it.
 6. Send back the Windows edition, version and architecture from the last command, the exit
    status and the two hashes. Matching hashes mean the PC produced byte-for-byte the output that
    Linux and the CI Windows runners produce. Delete `$HOME\wlp-check` afterwards.

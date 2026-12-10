@@ -286,6 +286,10 @@ pub struct Stats {
     /// (`crate::browser::DbStats`), or what a WAL or journal held.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sqlite: Option<serde_json::Value>,
+    /// SRUM databases: the ESE header, the paired SOFTWARE hive, the id map
+    /// and each table (`crate::srum`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub srum: Option<serde_json::Value>,
     #[serde(skip)]
     pub first_time: Option<i64>,
     #[serde(skip)]

@@ -172,6 +172,28 @@ def browser(artifact, kind, body, rel, table, field):
             "locator": {"table": table, "rowid": N[0], "view": "file", "item": N[0]}, artifact: b}
 
 
+def srum(kind, event, columns, table, field):
+    """A timeline event line for a SRUM provider table row, shaped like WLP's output for the pinned samples."""
+    N[0] += 1
+    b = {"kind": kind, "event": event, "table": table, "provider": "provider", "auto_inc_id": N[0],
+         "recorded": {"utc": TIME["value"], "ole_date": 46024.12783564815}, "app_id": 418,
+         "app": "\\Device\\HarddiskVolume3\\Users\\alice\\Downloads\\tool.exe", "app_id_type": 0,
+         "user_id": 224, "user_sid": "S-1-5-21-1-2-3-1001", "user_profile_path": "C:\\Users\\alice", "user_name": "alice",
+         "columns": dict(columns)}
+    if "InterfaceLuid" in columns:
+        b["interface_type"] = columns["InterfaceLuid"] >> 48
+    return {"wlp_schema": "wlp.timeline.event/1", "time": {**TIME, "field": field},
+            "source": {"source_id": "wlp-src-sr%02x" % (N[0] % 256), "relative_path": "04_Execution/SRUDB.dat",
+                       "evidence_instance": "synthetic", "artifact": "srum"},
+            "locator": {"table": table, "row": N[0], "page": 40, "item": N[0]}, "srum": b}
+
+
+SRUM_NET = "{973F5D5C-1D90-4944-BE8E-24B94231A174}"
+SRUM_CONN = "{DD6636C4-8929-4683-974E-22C046A43763}"
+SRUM_APP = "{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}"
+SRUM_LUID = 1689399632855040  # IfType 6 (Ethernet) in bits 48 to 63
+
+
 CHROME_DL = {"record": "download", "id": 1, "guid": "00000000-0000-4000-8000-000000000001",
              "current_path": "C:\\Users\\alice\\Downloads\\tool.exe", "target_path": "C:\\Users\\alice\\Downloads\\tool.exe",
              "start_time": 13410000000000000, "end_time": 13410000005000000, "received_bytes": 1024, "total_bytes": 1024,
@@ -594,6 +616,19 @@ case("Firefox legacy download end", browser("firefox_downloads", "download_finis
 case("Chrome download kind in a Firefox places row", browser("firefox_places", "download_started", CHROME_DL, FF_REL, "moz_annos",
      "Firefox downloads/destinationFileURI annotation dateAdded"), ["network.browser_download_firefox"], ["network.browser_download_chromium"],
      "rules key on the artifact, so a Chromium-shaped body under firefox_places is only the Firefox rule")
+case("SRUM network usage record", srum("network_usage", "recorded", {"InterfaceLuid": SRUM_LUID, "L2ProfileId": 0, "L2ProfileFlags": 0,
+     "BytesSent": 4096, "BytesRecvd": 1048576}, SRUM_NET, "SRUM TimeStamp"), ["network.srum_network_usage"])
+case("SRUM network connection start", srum("network_connectivity", "ConnectStartTime", {"InterfaceLuid": SRUM_LUID, "L2ProfileId": 0,
+     "ConnectedTime": 3613, "ConnectStartTime": 134116992000000000, "L2ProfileFlags": 0,
+     "ConnectStartTime_utc": "2026-01-01T00:00:00.0000000Z"}, SRUM_CONN, "SRUM ConnectStartTime"), ["network.srum_network_connectivity"])
+case("SRUM network connectivity record time", srum("network_connectivity", "recorded", {"InterfaceLuid": SRUM_LUID, "L2ProfileId": 0,
+     "ConnectedTime": 3613, "ConnectStartTime": 134116992000000000, "L2ProfileFlags": 0}, SRUM_CONN, "SRUM TimeStamp"), [],
+     ["network.srum_network_connectivity"], "the same record's recording time; one pivot row per connection, at its start")
+case("SRUM application resource usage record", srum("app_resource_usage", "recorded", {"ForegroundCycleTime": 1, "BackgroundCycleTime": 2,
+     "ForegroundBytesRead": 3, "ForegroundBytesWritten": 4}, SRUM_APP, "SRUM TimeStamp"), [], ["network.srum_network_usage"],
+     "CPU and disk use of the same application, not network use; and no execution rule (docs/srum.md)")
+case("SRUDB.dat in USN", usn("\\Windows\\System32\\sru\\SRUDB.dat", ("DATA_EXTEND",)), [],
+     ["network.srum_network_usage", "network.srum_network_connectivity"], "a file-system record of the database is not its content")
 
 if __name__ == "__main__":
     # bytes, so the output is UTF-8 with \n line ends on every platform
