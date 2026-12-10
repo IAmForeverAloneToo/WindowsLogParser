@@ -324,7 +324,8 @@ and synthetic artifact tests; the public-sample test (`tests/shell_samples.rs`);
 byte check (`tools/verify_output.py`, 0 problems on both trees); the export readbacks and Plaso's
 bodyfile parser; and the Plaso l2tcsv comparison (every row in an explained category).
 
-Not verified outside CI: Eric Zimmerman's tools ran only in the `ez-reference` CI job on Windows,
-and the native Windows runs only in the Windows CI job. `tools/verify_output.py` counts but does
+Not verified outside CI: Eric Zimmerman's tools ran only in the `ez-reference` CI job on Windows
+(no compared field differs; 9 cases explained in `tests/fixtures/ez-expected.json`), and the native
+Windows runs only in the Windows CI job. `tools/verify_output.py` counts but does
 not re-read MAM-compressed Prefetch files (56 events) or the links inside automatic jump lists
 (195 events); those rest on the Plaso and Eric Zimmerman comparisons.

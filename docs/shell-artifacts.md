@@ -87,7 +87,7 @@ sootmark-shell than 0.3.0 was published when this was written.
 | Exact counts on the 1,101 public samples, identical output with 1 and 4 workers, inputs unchanged | `tests/shell_samples.rs` (needs `WLP_SHELL_SAMPLES`) | 6,169 events, 1,096 files with events, 2 decoded with none, 3 unsupported, 0 errors |
 | Independent re-read of the bytes (Python, no WLP code): uncompressed Prefetch run and volume times, LNK header and tracker times, `$I` and `INFO2` | `tools/verify_output.py` | 0 problems. It counts but does not re-read MAM-compressed Prefetch (56 events) and the links inside automatic jump lists (195 events, in a compound file); those rest on the two comparisons below |
 | Plaso 20261027's own l2tcsv, every row on both sides accounted for | `tools/export-eval/plaso_compare.py`, expectations in `tests/fixtures/plaso-l2tcsv-expected.json` (`shell`) | 5,962 rows equal; every other row is in an explained category (below) |
-| Eric Zimmerman's PECmd, LECmd, JLECmd and RBCmd, every compared field of every file accounted for | `tools/shell-eval/ez_compare.py` in the `ez-reference` CI job (native Windows), expectations in `tests/fixtures/ez-expected.json` | every category that is not equal carries its explanation in that file |
+| Eric Zimmerman's PECmd, LECmd, JLECmd and RBCmd 2026.11.0, every compared field of every file accounted for | `tools/shell-eval/ez_compare.py` in the `ez-reference` CI job (native Windows), expectations in `tests/fixtures/ez-expected.json` | no field differs; 9 cases are explained (below) |
 | Exports read back, by TSK `mactime` and by Plaso's bodyfile parser | `tools/verify_exports.py`, `tools/export-eval/mactime_check.py`, `plaso_bodyfile_check.py` | 6,169 l2tcsv rows; 5,764 body lines (405 events have no valid time); Plaso's bodyfile parser reads all 5,764 |
 | 13,212 damaged copies of the samples (12 per file: truncated, four bytes replaced, or four `0xFF` bytes) | `tools/shell-eval/mutate.py`, then WLP and `tools/verify_output.py`, in the Linux CI job | finishes in seconds with every file accounted for (failed, partial, unsupported or decoded); every event still matches the bytes |
 | Native Windows (MSVC and the Linux cross-build) equals Linux | `tools/compare_runs.py` in the Windows CI job | equal outputs, run metadata excluded |
@@ -121,3 +121,37 @@ name, and many public samples are not named that way, so `ez_compare.py stage` c
 WLP decoded (or that is named like one) into a folder per tool, adding the extension the tool
 expects, and records the mapping. The tools ran only in CI: they are .NET programs and were not
 run on the machine where this was written.
+
+What is compared, per file: PECmd's run times (last and previous), executable name, hash, run
+count and the creation times of `Volume0` and `Volume1`; LECmd's three target times, tracker
+creation time, machine ID, MAC address, file size, local path, network path, relative path,
+working directory, arguments, description and icon location; JLECmd's last-used time, pin state,
+host name, tracker time and target times for each DestList entry, and the links of each custom
+jump list as a multiset (its CSV gives no link index); RBCmd's file name, size and deletion time.
+A field both sides leave empty is counted apart (`both_empty`), so a column neither side fills
+can't pass as a match. On the 1,101 samples every compared field with a value is equal: 63
+Prefetch files, 1,003 links, 40 DestList entries, 21 custom jump list links and 24 Recycle Bin
+entries. Shell item times inside links are not in LECmd's CSV and rest on the Plaso comparison.
+
+### Differences from Eric Zimmerman's tools, all explained
+
+- **Prefetch volumes past the second** (6 events): `WUAUCLT.EXE-830BCC14.pf` (in both sample sets)
+  records 5 volumes. PECmd's CSV, and its `--json`, which writes the same row, has columns for two
+  and sets `Note` to "File contains > 2 volumes!". The other 3 per file are checked against Plaso.
+- **Files the tools refuse or find empty** (3 files): PECmd fails `notAPrefetch.pf` ("Invalid
+  signature! Should be 'SCCA'"), which WLP leaves unsupported. JLECmd writes no row for an
+  automatic jump list whose only stream is a 0-byte DestList, nor for a 12-byte custom jump list
+  that declares 0 categories ("Empty custom destinations jump list"); WLP decodes both and finds no
+  events.
+
+Two staging and comparison mistakes surfaced on the first run and were fixed in
+`ez_compare.py`, not explained away: RBCmd's directory mode reads only files named `$I*` or
+exactly `INFO2`, so `INFO2_MultiFiles` is staged as `INFO2`; and LECmd puts a network link's
+common path suffix in `CommonPath` with an empty `LocalPath`, so it is compared with WLP's
+`network_path` (LECmd's `NetworkPath` is the share name alone).
+
+The first run also showed that sootmark-shell reports DestList version 0, no entries and no
+problem when the DestList stream is empty, missing, or shorter than its 32-byte header. WLP now
+looks at the stream itself: `automatic, empty DestList` for an empty one, a warning
+(`jump_list.no_destlist`) when there is none, and an error (`jump_list.damaged`) for a short one;
+`tests/shell_samples.rs` checks all three on copies of a sample.

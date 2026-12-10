@@ -50,6 +50,9 @@ import re
 import shutil
 import sys
 
+# LECmd and JLECmd put whole property stores and extra blocks in one cell.
+csv.field_size_limit(2**31 - 1)
+
 TOOLS = ("pecmd", "lecmd", "jlecmd", "rbcmd")
 ART_TOOL = {"prefetch": "pecmd", "lnk": "lecmd", "jump_list": "jlecmd", "recycle_bin": "rbcmd"}
 
@@ -83,6 +86,9 @@ def staged_name(tool, name, fmt):
         if custom:
             return name + ".customDestinations-ms"
         return name + ".customDestinations-ms"
+    # RBCmd's directory mode takes only files named $I* or exactly INFO2.
+    if tool == "rbcmd" and not name.startswith("$I"):
+        return "INFO2"
     return name
 
 
@@ -143,6 +149,22 @@ def s(v):
     return "" if v is None else str(v)
 
 
+def ez_local_path(r):
+    # LinkInfo: LocalBasePath then CommonPathSuffix ([MS-SHLLINK] 2.3). The
+    # suffix also follows a network share, so it belongs to the local path
+    # only when there is one.
+    return s(r.get("LocalPath")) + s(r.get("CommonPath")) if s(r.get("LocalPath")) else ""
+
+
+def ez_network_path(r):
+    # LECmd's NetworkPath is the share name alone; WLP writes the share, a
+    # separator and the common path suffix.
+    net, common = s(r.get("NetworkPath")), s(r.get("CommonPath"))
+    if not net:
+        return ""
+    return net + "\\" + common if common else net
+
+
 def read_csvs(path, suffix=None):
     rows = []
     for f in sorted(glob.glob(os.path.join(path, "*.csv"))):
@@ -176,7 +198,9 @@ class Tally:
 
     def field(self, tool, fld, ez, wlp, rel, reason=None):
         if ez == wlp:
-            self.add(f"{tool}:{fld}:equal")
+            # Count agreement on an empty or unset value apart, so a field
+            # that neither side ever fills can't pass as a match.
+            self.add(f"{tool}:{fld}:equal" if ez not in (None, "", [], ()) else f"{tool}:{fld}:both_empty")
         else:
             self.add(f"{tool}:{fld}:{reason or 'differs'}", {"file": rel, "ez": ez, "wlp": wlp})
 
@@ -231,6 +255,12 @@ def compare_pecmd(t, rows, files, ev):
             ez = ez_time(r.get(f"Volume{i}Created"))
             got = [v for d, v in vols if d == name]
             t.field("pecmd", f"volume{i}_created", ez, got[0] if len(got) == 1 else (got or None), rel)
+        # PECmd's CSV (and its --json, which writes the same row) has columns
+        # for two volumes; past that it only sets Note. Count the rest.
+        named = {s(r.get("Volume0Name")), s(r.get("Volume1Name"))}
+        for d, v in vols:
+            if d not in named:
+                t.add("pecmd:volume_past_ez_csv_columns", {"file": rel, "device": d, "wlp": v, "ez_note": s(r.get("Note"))})
     for n, f in files.items():
         if n not in seen:
             t.add("pecmd:file_without_ez_row", {"file": f["relative_path"], "wlp": f["disposition"]})
@@ -258,7 +288,9 @@ def lnk_compare(t, tool, r, body, tracker, rel, strings=True):
     t.field(tool, "machine_id", s(r.get("MachineID")), s(tr.get("machine_id")), rel)
     t.field(tool, "mac_address", s(r.get("MachineMACAddress")).lower(), s(tr.get("mac_address")).lower(), rel)
     t.field(tool, "file_size", s(r.get("FileSize")), s((body or {}).get("file_size", "0" if body is None else "")), rel)
-    t.field(tool, "local_path", s(r.get("LocalPath")) + s(r.get("CommonPath")), s((body or {}).get("local_path")), rel)
+    t.field(tool, "local_path", ez_local_path(r), s((body or {}).get("local_path")), rel)
+    if "NetworkPath" in r:  # LECmd only; JLECmd's CSV has no such column
+        t.field(tool, "network_path", ez_network_path(r), s((body or {}).get("network_path")), rel)
     if strings:
         for col, k in LNK_STRINGS:
             if col in r:
@@ -326,7 +358,7 @@ def compare_jlecmd(t, auto, custom, files, ev):
         seen.add(k[1])
         ez_c[k[1]][(ez_time(r.get("TargetCreated")), ez_time(r.get("TargetModified")),
                     ez_time(r.get("TargetAccessed")), s(r.get("FileSize")),
-                    s(r.get("LocalPath")) + s(r.get("CommonPath")))] += 1
+                    ez_local_path(r))] += 1
     for n, f in files.items():
         if n not in seen:
             t.add("jlecmd:file_without_ez_row", {"file": f["relative_path"], "wlp": f["disposition"]})
@@ -405,7 +437,8 @@ def compare(out, dest, csvdir, expect=None, observed=None):
         exp = json.load(open(expect, encoding="utf-8"))
         want = exp["categories"]
         expl = exp["explanations"]
-        result["unexplained"] = sorted(c for c in t.counts if not c.endswith(":equal") and c not in expl)
+        result["unexplained"] = sorted(
+            c for c in t.counts if not c.endswith((":equal", ":both_empty")) and c not in expl)
         result["count_differences"] = {
             c: {"expected": want.get(c, 0), "observed": t.counts.get(c, 0)}
             for c in sorted(set(want) | set(t.counts))

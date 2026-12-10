@@ -480,7 +480,37 @@ pub fn decode_automatic<S: Sink>(data: &[u8], em: &mut Emitter<'_, S>) -> io::Re
             );
         }
     };
-    em.stats.format = format!("automatic, DestList version {}", list.version);
+    let cf = shell::compound::CompoundFile::parse(data).ok();
+    // The decoder gives version 0, no entries and no problem when the
+    // DestList stream is missing or shorter than its 32-byte header, so look
+    // at the stream and say which.
+    let dest_len = cf
+        .as_ref()
+        .map(|c| c.stream("DestList").ok().flatten().map(|d| d.len()));
+    em.stats.format = match dest_len {
+        Some(None) => "automatic, no DestList stream".into(),
+        Some(Some(0)) => "automatic, empty DestList".into(),
+        Some(Some(n)) if n < 32 => format!("automatic, DestList of {n} bytes"),
+        _ => format!("automatic, DestList version {}", list.version),
+    };
+    match dest_len {
+        Some(None) => em.error(
+            Severity::Warning,
+            "decode",
+            "jump_list.no_destlist",
+            "no DestList stream: shortcut streams are read, but no entry carries a last-used time"
+                .to_string(),
+            None,
+        )?,
+        Some(Some(n)) if (1..32).contains(&n) => em.error(
+            Severity::Error,
+            "decode",
+            "jump_list.damaged",
+            format!("DestList stream is {n} bytes, shorter than its 32-byte header"),
+            None,
+        )?,
+        _ => {}
+    }
     for p in &list.problems {
         em.error(
             Severity::Error,
@@ -492,7 +522,6 @@ pub fn decode_automatic<S: Sink>(data: &[u8], em: &mut Emitter<'_, S>) -> io::Re
     }
     // Every shortcut stream, whether or not a DestList entry names it (as
     // Plaso reads them): stream names are the entry numbers in hexadecimal.
-    let cf = shell::compound::CompoundFile::parse(data).ok();
     let mut streams: BTreeMap<u32, String> = BTreeMap::new();
     if let Some(cf) = &cf {
         for e in &cf.entries {

@@ -168,3 +168,114 @@ fn public_samples_decode_with_exact_counts_and_deterministically() {
     assert_eq!(comparable_outputs(&out), comparable_outputs(&out1));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Where the `DestList` directory entry sits in a compound file: its name is
+/// UTF-16LE at the start of the 128-byte entry.
+fn destlist_entry(data: &[u8]) -> usize {
+    let name: Vec<u8> = "DestList"
+        .encode_utf16()
+        .flat_map(|c| c.to_le_bytes())
+        .collect();
+    let at: Vec<usize> = (0..data.len().saturating_sub(name.len()))
+        .step_by(128)
+        .filter(|&i| data[i..].starts_with(&name))
+        .collect();
+    assert_eq!(at.len(), 1, "one DestList directory entry");
+    at[0]
+}
+
+#[test]
+#[ignore = "needs the shell samples (scripts/fetch-samples.sh .samples-shell tests/fixtures/shell-samples.lock)"]
+fn empty_missing_and_short_destlist_streams_are_named() {
+    // The decoder gives "version 0" and no problem for all three; WLP looks
+    // at the stream itself.
+    let t = tree();
+    let root = tmp("shell-destlist");
+    let input = root.join("in");
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::copy(
+        t.join("ez-jumplist/Win10/5f7b5f1e01b83767.automaticDestinations-ms"),
+        input.join("5f7b5f1e01b83767.automaticDestinations-ms"),
+    )
+    .unwrap();
+    let good = std::fs::read(t.join("ez-jumplist/Win10/7e4dca80246863e3.automaticDestinations-ms"))
+        .unwrap();
+    let at = destlist_entry(&good);
+    // Renamed: no stream called DestList.
+    let mut missing = good.clone();
+    missing[at] = b'X';
+    std::fs::write(
+        input.join("1111111111111111.automaticDestinations-ms"),
+        &missing,
+    )
+    .unwrap();
+    // A 332-byte stream whose directory entry says 16 bytes.
+    assert_eq!(
+        u64::from_le_bytes(good[at + 120..at + 128].try_into().unwrap()),
+        332
+    );
+    let mut short = good.clone();
+    short[at + 120..at + 128].copy_from_slice(&16u64.to_le_bytes());
+    std::fs::write(
+        input.join("2222222222222222.automaticDestinations-ms"),
+        &short,
+    )
+    .unwrap();
+
+    let out = root.join("out");
+    let o = run(&input, &out, &[]);
+    assert_eq!(code(&o), 3, "{}", String::from_utf8_lossy(&o.stderr));
+    let m = manifest(&out);
+    let format = |rel: &str| file(&m, rel)["details"]["format"].clone();
+    assert_eq!(
+        format("5f7b5f1e01b83767.automaticDestinations-ms"),
+        "automatic, empty DestList"
+    );
+    assert_eq!(
+        disposition_of(&m, "5f7b5f1e01b83767.automaticDestinations-ms"),
+        "parsed_no_events"
+    );
+    assert_eq!(
+        format("1111111111111111.automaticDestinations-ms"),
+        "automatic, no DestList stream"
+    );
+    assert_eq!(
+        format("2222222222222222.automaticDestinations-ms"),
+        "automatic, DestList of 16 bytes"
+    );
+    let errs = lines(&out.join("errors.jsonl"));
+    let codes: Vec<(String, String, String)> = errs
+        .iter()
+        .map(|e| {
+            (
+                e["source"]["relative_path"].as_str().unwrap().to_string(),
+                e["severity"].as_str().unwrap().to_string(),
+                e["code"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert!(codes.contains(&(
+        "1111111111111111.automaticDestinations-ms".into(),
+        "warning".into(),
+        "jump_list.no_destlist".into()
+    )));
+    assert!(codes.contains(&(
+        "2222222222222222.automaticDestinations-ms".into(),
+        "error".into(),
+        "jump_list.damaged".into()
+    )));
+    assert!(
+        !codes
+            .iter()
+            .any(|c| c.0 == "5f7b5f1e01b83767.automaticDestinations-ms"),
+        "{codes:?}"
+    );
+    // The shortcut streams are still read in both damaged copies.
+    for rel in [
+        "1111111111111111.automaticDestinations-ms",
+        "2222222222222222.automaticDestinations-ms",
+    ] {
+        assert!(file(&m, rel)["events"].as_u64().unwrap() > 0, "{rel}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
