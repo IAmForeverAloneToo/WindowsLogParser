@@ -363,14 +363,23 @@ struct Case<'a> {
 
 impl Case<'_> {
     fn new<'a>(vol: &mut Volume, name: &'a str, input: PathBuf) -> Case<'a> {
-        let roomy = vol.empty() - (1 << 20);
-        let (out, o, _) = vol.run(&input, roomy, &[]);
-        assert_eq!(
-            code(&o),
-            3,
-            "{name}: complete run: {}",
-            String::from_utf8_lossy(&o.stderr)
+        let empty = vol.empty();
+        let roomy = empty - (1 << 20);
+        let (out, o, free) = vol.run(&input, roomy, &[]);
+        eprintln!(
+            "disk-full: {name}: complete run with {free} bytes free ({empty} with no filler)"
         );
+        if code(&o) != 3 {
+            let after = free_bytes(&vol.root);
+            let mut listing = Vec::new();
+            list(&vol.root, &mut listing);
+            panic!(
+                "{name}: complete run with {free} bytes free ({empty} with no filler; {after} after the run) \
+                 exited {}: {}\nvolume holds: {listing:?}",
+                code(&o),
+                String::from_utf8_lossy(&o.stderr)
+            );
+        }
         let baseline = read_tree(&out);
         assert_eq!(baseline.len(), 11, "{name}: {:?}", baseline.keys());
         let total = walk_size(&out);
@@ -531,6 +540,18 @@ fn disk_full_in_every_write_phase_is_surfaced() {
 
 fn name(p: usize) -> &'static str {
     PHASES.get(p).copied().unwrap_or("complete")
+}
+
+fn list(p: &Path, out: &mut Vec<(String, u64)>) {
+    for e in fs::read_dir(p).unwrap() {
+        let e = e.unwrap();
+        let m = e.metadata().unwrap();
+        if m.is_dir() {
+            list(&e.path(), out);
+        } else {
+            out.push((e.path().display().to_string(), m.len()));
+        }
+    }
 }
 
 fn walk_size(p: &Path) -> u64 {
