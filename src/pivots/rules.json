@@ -1,15 +1,18 @@
 {
   "schema": "wlp.pivot-rules/1",
-  "version": "2026-12-10.4",
+  "version": "2026-12-10.5",
   "pivots": [
     {"name": "execution", "title": "Execution", "summary": "Programs that ran: process creation events, scheduled task actions, Prefetch files, Program Compatibility Assistant launches, and the BAM and UserAssist registry entries."},
     {"name": "logon", "title": "Logon and authentication", "summary": "Logons, failed logons, logoffs, explicit-credential use, privileged logons, Kerberos and NTLM validation, and session reconnects."},
     {"name": "persistence", "title": "Persistence", "summary": "Services, scheduled tasks, accounts and group membership, WMI event subscriptions, autostart registry keys and values, service keys, and Startup folder files."},
     {"name": "lateral_movement", "title": "Lateral movement", "summary": "Traces of remote logons, RDP, admin-share and PsExec use, remote services and tasks, WMI and WinRM/WinRS execution."},
     {"name": "powershell", "title": "PowerShell", "summary": "PowerShell script block and module logging, the Windows PowerShell log, PowerShell process creation and PowerShell transcripts."},
-    {"name": "network", "title": "Network", "summary": "Network connections and DNS queries recorded by the Windows Filtering Platform, Sysmon and the Windows Firewall log, BITS transfers, and files downloaded by Chromium-family browsers and Firefox."}
+    {"name": "network", "title": "Network", "summary": "Network connections and DNS queries recorded by the Windows Filtering Platform, Sysmon and the Windows Firewall log, BITS transfers, files downloaded by Chromium-family browsers and Firefox, and the per-application network use and network connections that SRUM records."}
   ],
   "references": {
+    "plaso-srum": {"title": "Plaso source: parsers/esedb_plugins/srum.py (SRUM ESE database plugin)", "url": "https://plaso.readthedocs.io/en/stable/_modules/plaso/parsers/esedb_plugins/srum.html", "used_for": "The network usage table {973F5D5C-1D90-4944-BE8E-24B94231A174}: application, bytes sent and received, interface LUID and user per record; the network connectivity table {DD6636C4-8929-4683-974E-22C046A43763}: ConnectStartTime as the last time the connection was established; TimeStamp as the time the sample was recorded."},
+    "magnet-srum": {"title": "Magnet Forensics: SRUM: Forensic Analysis of Windows System Resource Utilization Monitor (2022)", "url": "https://www.magnetforensics.com/blog/srum-forensic-analysis-of-windows-system-resource-utilization-monitor/", "used_for": "SRUM Network Usage captures bytes sent and received by application; SRUM Network Connections captures the connection start time, the interface type and the duration of the connection; information is written to the database hourly and at system shutdown."},
+    "isc-srum-dump": {"title": "SANS ISC diary, Mark Baggett: SRUM-DUMP Version 3: Uncovering Malware Activity in Forensics (2025)", "url": "https://isc.sans.edu/diary/31896", "used_for": "The Network Data table (srum-dump's configuration_file.md maps it to {973F5D5C-1D90-4944-BE8E-24B94231A174}) records bytes sent and received, interface LUIDs and timestamps."},
     "ms-4624": {"title": "Microsoft Learn: 4624(S) An account was successfully logged on", "url": "https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4624", "used_for": "Event meaning, the LogonType values (3 Network, 10 RemoteInteractive) and the EventData names TargetUserName, TargetDomainName, LogonType, IpAddress, WorkstationName, LogonProcessName, AuthenticationPackageName."},
     "ms-4625": {"title": "Microsoft Learn: 4625(F) An account failed to log on", "url": "https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4625", "used_for": "Event meaning and EventData names (TargetUserName, Status, SubStatus, LogonType, IpAddress, WorkstationName, ProcessName)."},
     "ms-4634": {"title": "Microsoft Learn: 4634(S) An account was logged off", "url": "https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4634", "used_for": "Event meaning and EventData names."},
@@ -372,6 +375,14 @@
     {"id": "network.browser_download_firefox_legacy", "pivot": "network", "title": "Firefox download (downloads.sqlite, Firefox 25 and earlier)", "artifact": "firefox_downloads",
      "where": [{"field": "/firefox_downloads/kind", "op": "equals", "values": ["download_started"]}],
      "fields": ["/firefox_downloads/source", "/firefox_downloads/target", "/firefox_downloads/referrer", "/firefox_downloads/mimeType", "/firefox_downloads/maxBytes", "/firefox_downloads/state", "/firefox_downloads/sqlite_view"],
-     "refs": ["mozilla-download-history"], "note": "The moz_downloads table of the separate downloads.sqlite that Firefox used before version 26; one row per download at its startTime."}
+     "refs": ["mozilla-download-history"], "note": "The moz_downloads table of the separate downloads.sqlite that Firefox used before version 26; one row per download at its startTime."},
+    {"id": "network.srum_network_usage", "pivot": "network", "title": "Per-application network use recorded by SRUM (network usage table)", "artifact": "srum",
+     "where": [{"field": "/srum/kind", "op": "equals", "values": ["network_usage"]}, {"field": "/srum/event", "op": "equals", "values": ["recorded"]}],
+     "fields": ["/srum/app", "/srum/user_sid", "/srum/user_name", "/srum/columns/BytesSent", "/srum/columns/BytesRecvd", "/srum/interface_type", "/srum/columns/InterfaceLuid", "/srum/columns/L2ProfileId"],
+     "refs": ["plaso-srum", "magnet-srum", "isc-srum-dump"], "note": "One row per SRUM record: the bytes one application sent and received on one interface over the interval SRUM summarised. The time is when SRUM wrote the record (it writes hourly and at shutdown), not when the traffic happened, and a row names no remote address. app is null when the id map holds no name for the AppId."},
+    {"id": "network.srum_network_connectivity", "pivot": "network", "title": "Network connection recorded by SRUM (network connectivity table)", "artifact": "srum",
+     "where": [{"field": "/srum/kind", "op": "equals", "values": ["network_connectivity"]}, {"field": "/srum/event", "op": "equals", "values": ["ConnectStartTime"]}],
+     "fields": ["/srum/columns/ConnectStartTime_utc", "/srum/columns/ConnectedTime", "/srum/interface_type", "/srum/columns/InterfaceLuid", "/srum/columns/L2ProfileId", "/srum/columns/L2ProfileFlags"],
+     "refs": ["plaso-srum", "magnet-srum"], "note": "One row per network connectivity record, at its ConnectStartTime (Plaso: the last time the connection was established). ConnectedTime is the connection's duration as SRUM recorded it, in units no cited source states. WLP does not resolve L2ProfileId to a wireless network name."}
   ]
 }

@@ -1316,6 +1316,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sootmark-ese"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4d9c42c816e3f6f07c5c4794cc1bd4661977e9b2443a894b3ae3adbbbe45bdf"
+
+[[package]]
 name = "sootmark-prefetch"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1684,6 +1690,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sootmark-defender",
+ "sootmark-ese",
  "sootmark-prefetch",
  "sootmark-recyclebin",
  "sootmark-shell",

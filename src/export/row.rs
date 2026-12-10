@@ -308,6 +308,7 @@ pub fn from_event(v: &Value) -> Result<Row, String> {
         "firewall_log" => firewall_log(v, &mut row),
         "powershell_transcript" => powershell_transcript(v, &mut row),
         "defender_detection" => defender_detection(v, &mut row),
+        "srum" => srum(v, &mut row),
         a if crate::browser::ARTIFACTS.contains(&a) => webhist(v, a, &mut row),
         _ => generic(v, &mut row),
     }
@@ -1064,6 +1065,50 @@ fn defender_detection(v: &Value, row: &mut Row) {
     }
     if let Some(o) = res.as_object() {
         flatten("resource", o, &[], &mut row.extra);
+    }
+}
+
+/// SRUM: Plaso's `windows:srum:*` data types (source "System Resource Usage
+/// Monitor", short source LOG). The row's TimeStamp is Plaso's "Recorded
+/// Time" and the network connectivity table's ConnectStartTime its "Last
+/// Connection Time". Plaso reads no other SRUM table; for the other FILETIME
+/// columns WLP uses Plaso's "Start Time" and "End Time" where the column says
+/// so, and the column's own field name (no MACB letter) for EventTimestamp.
+fn srum(v: &Value, row: &mut Row) {
+    let p = &v["srum"];
+    row.source_short = "LOG";
+    row.source_long = "System Resource Usage Monitor".into();
+    row.descriptions = vec![match p["event"].as_str() {
+        Some("recorded") => DESC_RECORDED.into(),
+        Some("ConnectStartTime") => DESC_LAST_CONNECTED.into(),
+        Some("StartTime") => DESC_START.into(),
+        Some("EndTime") => DESC_END.into(),
+        _ => row.time.field.clone(),
+    }];
+    let app = text_of(&p["app"]).unwrap_or_else(|| format!("AppId {}", scalar_text(&p["app_id"])));
+    row.user = text_of(&p["user_name"]).or_else(|| text_of(&p["user_sid"]));
+    row.short = app.clone();
+    let mut desc = format!(
+        "{} ({}) Application: {app}",
+        p["provider"].as_str().unwrap_or("unknown provider"),
+        p["kind"].as_str().unwrap_or("")
+    );
+    match (text_of(&p["user_sid"]), text_of(&p["user_name"])) {
+        (Some(s), Some(n)) => desc.push_str(&format!(" User: {s} ({n})")),
+        (Some(s), None) => desc.push_str(&format!(" User: {s}")),
+        _ => desc.push_str(&format!(" UserId: {}", scalar_text(&p["user_id"]))),
+    }
+    if let Some(cols) = p["columns"].as_object() {
+        for (k, x) in cols {
+            if !k.ends_with("_utc") && !x.is_null() {
+                desc.push_str(&format!(" {k}: {}", scalar_text(x)));
+            }
+        }
+    }
+    row.desc = desc;
+    row.label = format!("SRUM {}", p["kind"].as_str().unwrap_or(""));
+    if let Some(o) = p.as_object() {
+        flatten("", o, &[], &mut row.extra);
     }
 }
 

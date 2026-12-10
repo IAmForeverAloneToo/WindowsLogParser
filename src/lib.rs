@@ -19,6 +19,7 @@ pub mod render;
 pub mod report;
 pub mod run;
 pub mod sorter;
+pub mod srum;
 pub mod timefmt;
 pub mod usn_source;
 pub mod zip_input;

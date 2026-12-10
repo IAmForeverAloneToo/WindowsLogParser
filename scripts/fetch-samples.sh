@@ -12,7 +12,10 @@
 # against column 7. A 7th column of the form zip:<member>|<sha256> means the
 # upstream file is a ZIP archive: the download is checked against column 6,
 # the named member is extracted (Python's zipfile module) and checked against
-# the SHA-256 after the "|". An archive is downloaded once per run.
+# the SHA-256 after the "|". A 7th column 7z:<member>|<sha256> is the same for
+# a 7-Zip archive (extracted with the 7z command, 7-Zip or p7zip). An archive
+# is downloaded once per run.
+# For SRUM databases:   scripts/fetch-samples.sh .samples-srum tests/fixtures/srum-samples.lock
 # For PCA, SetupAPI, firewall, transcript and Defender samples:
 #                       scripts/fetch-samples.sh .samples-logs tests/fixtures/logs-samples.lock
 # The samples are NOT committed to this repository; see docs/samples.md for why.
@@ -33,8 +36,10 @@ while IFS=$'\t' read -r local repo commit path bytes want unxz; do
   n=$((n+1))
   out="$dest/$local"
   mkdir -p "$(dirname "$out")"
-  member=""
-  if [[ "$unxz" == zip:* ]]; then member="${unxz#zip:}"; unxz="${member##*|}"; member="${member%|*}"; fi
+  member=""; archive=""
+  if [[ "$unxz" == zip:* || "$unxz" == 7z:* ]]; then
+    archive="${unxz%%:*}"; member="${unxz#*:}"; unxz="${member##*|}"; member="${member%|*}"
+  fi
   final="${unxz:-$want}"
   if [[ -f "$out" && "$(sha "$out")" == "$final" ]]; then continue; fi
   if [[ -n "$py" ]]; then
@@ -54,7 +59,17 @@ while IFS=$'\t' read -r local repo commit path bytes want unxz; do
   if [[ "$got" != "$want" ]]; then
     echo "HASH MISMATCH $local: got $got want $want ($url)" >&2; fail=1; rm -f "$out.tmp"; continue
   fi
-  if [[ -n "$member" ]]; then
+  if [[ "$archive" == 7z ]]; then
+    if ! command -v 7z >/dev/null; then echo "fetch-samples: $local is inside a 7-Zip archive upstream and needs the 7z command" >&2; fail=1; rm -f "$out.tmp"; continue; fi
+    mkdir -p "$dest/.zip-cache"; [[ -f "$cache" ]] || cp "$out.tmp" "$cache"
+    7z x -so "$out.tmp" "$member" > "$out.unzip" 2>/dev/null || true
+    rm -f "$out.tmp"
+    got="$(sha "$out.unzip")"
+    if [[ "$got" != "$unxz" ]]; then
+      echo "HASH MISMATCH after extracting $local from the 7-Zip archive: got $got want $unxz" >&2; fail=1; rm -f "$out.unzip"; continue
+    fi
+    mv "$out.unzip" "$out"
+  elif [[ -n "$member" ]]; then
     if [[ -z "$py" ]]; then echo "fetch-samples: $local is inside a ZIP upstream and needs Python" >&2; fail=1; rm -f "$out.tmp"; continue; fi
     mkdir -p "$dest/.zip-cache"; [[ -f "$cache" ]] || cp "$out.tmp" "$cache"
     "$py" -I -c 'import shutil,sys,zipfile; shutil.copyfileobj(zipfile.ZipFile(sys.argv[1]).open(sys.argv[2]), open(sys.argv[3], "wb"))' "$out.tmp" "$member" "$out.unzip"

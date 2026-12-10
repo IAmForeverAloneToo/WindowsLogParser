@@ -606,6 +606,8 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
                 .collect();
         } else if let Some(cs) = tz_control_set(key_path) {
             self.capture.tz_keys.push((cs, lw, off, capture_vals()));
+        } else {
+            crate::srum::capture_key(&mut self.capture.software, key_path, off, &raw_vals);
         }
         let path_status = if ancestor_unreliable {
             "ancestor_name_past_cell"

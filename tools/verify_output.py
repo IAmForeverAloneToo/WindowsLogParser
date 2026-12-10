@@ -623,6 +623,69 @@ def check_log_event(h, o, f):
     return probs
 
 
+SRUM_OLE_EPOCH = 109205 * 864000000000   # 1899-12-30 as FILETIME ticks
+SRUM_FILETIME_EVENTS = {
+    "network_connectivity": ("ConnectStartTime",),
+    "energy_usage": ("EventTimestamp",),
+    "energy_usage_long_term": ("EventTimestamp",),
+    "app_timeline": ("EndTime",),
+    "vfu": ("StartTime", "EndTime"),
+}
+
+
+def srum_ole_ticks(value):
+    """.NET's DateTime.FromOADate (DoubleDateToTicks): round to the
+    millisecond, with the fix-up for negative dates; None where .NET throws
+    or the date is zero (unset)."""
+    if value == 0 or not (-657435.0 < value < 2958466.0):
+        return None
+    millis = int(value * 86400000 + (0.5 if value >= 0 else -0.5))
+    if millis < 0:
+        millis -= -((-millis) % 86400000) * 2
+    t = millis * 10000 + SRUM_OLE_EPOCH
+    return t if t >= 0 else None
+
+
+def check_srum_event(h, o, f):
+    """A SRUM event against its file and its own body: the locator names a
+    leaf page inside the ESE database, and the event time is the row's OLE
+    TimeStamp rounded as .NET does or the FILETIME column the event names.
+    The values themselves are compared with dissect.esedb and Plaso
+    (tools/srum-eval)."""
+    probs = []
+    loc, b, t = o["locator"], o["srum"], o["time"]
+    if b.get("table") != loc.get("table"):
+        probs.append("body table differs from the locator")
+    h.seek(4)
+    if h.read(4) != b"\xef\xcd\xab\x89":
+        probs.append("%s has no ESE header" % f["relative_path"])
+        return probs
+    h.seek(236)
+    ps = struct.unpack("<I", h.read(4))[0]
+    h.seek((loc["page"] + 1) * ps + 36)
+    fl = h.read(4)
+    if len(fl) < 4 or not struct.unpack("<I", fl)[0] & 2:
+        probs.append("locator page %d is not a leaf page" % loc["page"])
+    if b["event"] == "recorded":
+        rec = b["recorded"]
+        if t["status"] == "valid":
+            if srum_ole_ticks(float(t["raw"])) != t["filetime"] or rec.get("ole_date") != float(t["raw"]):
+                probs.append("TimeStamp %s is not FILETIME %s" % (t.get("raw"), t.get("filetime")))
+            if rec.get("utc") != t["value"]:
+                probs.append("recorded.utc differs from the event time")
+        elif t["status"] == "invalid" and srum_ole_ticks(float(t["raw"])) is not None and t["filetime"] is None:
+            probs.append("TimeStamp %s is valid but the event says invalid" % t["raw"])
+    else:
+        if b["event"] not in SRUM_FILETIME_EVENTS.get(b["kind"], ()):
+            probs.append("event %s is not a FILETIME column of %s" % (b["event"], b["kind"]))
+        col = b["columns"].get(b["event"])
+        if t["status"] != "valid" or col != t["filetime"]:
+            probs.append("%s column %r is not the event time %r" % (b["event"], col, t.get("filetime")))
+        elif b["columns"].get(b["event"] + "_utc") != t["value"]:
+            probs.append("%s_utc differs from the event time" % b["event"])
+    return probs
+
+
 BROWSER_ARTIFACTS = ("chromium_history", "chromium_cookies", "chromium_autofill", "chromium_extension_activity",
                      "firefox_places", "firefox_cookies", "firefox_downloads")
 WEBKIT_DIFF = 11644473600 * 10**7   # 1601 to 1970 in FILETIME ticks
@@ -776,6 +839,7 @@ def main(out, inp):
     reg_counts = collections.Counter()
     shell_counts = collections.Counter()
     log_counts = collections.Counter()
+    srum_counts = collections.Counter()
     browser_counts = collections.Counter()
     import tempfile
     browser_tmp = tempfile.mkdtemp(prefix="wlp-verify-sqlite-")
@@ -821,6 +885,9 @@ def main(out, inp):
             elif s.get("artifact") in LOG_ARTIFACTS:
                 problems.extend("event line %d: %s" % (n, p) for p in check_log_event(h, o, f))
                 log_counts[s["artifact"]] += 1
+            elif s.get("artifact") == "srum":
+                problems.extend("event line %d: %s" % (n, p) for p in check_srum_event(h, o, f))
+                srum_counts[o["srum"]["kind"]] += 1
             else:
                 h.seek(loc["file_offset"])
                 hdr = h.read(24)
@@ -840,7 +907,7 @@ def main(out, inp):
                     if ft != o["written_time"].get("filetime") and o["written_time"]["status"] == "valid":
                         problems.append("event line %d: header FILETIME %d, event says %s" % (n, ft, o["written_time"].get("filetime")))
             for tk in ("time", "written_time"):
-                if tk not in o and s.get("artifact") in ("mft", "usn", "registry_hive") + SHELL_ARTIFACTS + LOG_ARTIFACTS + BROWSER_ARTIFACTS:
+                if tk not in o and s.get("artifact") in ("mft", "usn", "registry_hive", "srum") + SHELL_ARTIFACTS + LOG_ARTIFACTS + BROWSER_ARTIFACTS:
                     continue
                 t = o[tk]
                 if t["status"] == "valid":
@@ -853,7 +920,7 @@ def main(out, inp):
                     problems.append("event line %d: bad time status" % n)
             key = (0, o["time"]["filetime"]) if o["time"]["status"] == "valid" else (1, 0)
             # the new artifacts break ties by the event's index in its file
-            tie = loc["item"] if s.get("artifact") in SHELL_ARTIFACTS + LOG_ARTIFACTS + BROWSER_ARTIFACTS else loc["file_offset"]
+            tie = loc["item"] if s.get("artifact") in SHELL_ARTIFACTS + LOG_ARTIFACTS + BROWSER_ARTIFACTS + ("srum",) else loc["file_offset"]
             key = key + (s["relative_path"].encode("utf-8"), tie)
             if prev is not None and key < prev:
                 problems.append("event line %d: out of order" % n)
@@ -915,6 +982,7 @@ def main(out, inp):
         "registry_key_events": dict(sorted(reg_counts.items())),
         "artifact_events": dict(sorted(shell_counts.items())),
         "log_events_read_back": dict(sorted(log_counts.items())),
+        "srum_events_read_back": dict(sorted(srum_counts.items())),
         "browser_events_read_back": dict(sorted(browser_counts.items())),
         "problems": problems[:50],
         "problem_count": len(problems),

@@ -233,6 +233,10 @@ pub struct FileStats {
     /// Time-zone settings found in this hive (summarized in the manifest's `time_zone`).
     #[serde(skip)]
     pub time_zone: Option<timezone::HiveTimeZone>,
+    /// SOFTWARE keys the SRUM reader uses (`crate::srum::Software`), when the
+    /// hive has any.
+    #[serde(skip)]
+    pub srum_software: Option<std::sync::Arc<crate::srum::Software>>,
 }
 
 impl FileStats {
@@ -252,6 +256,7 @@ impl FileStats {
             hive: None,
             replay: None,
             time_zone: None,
+            srum_software: None,
         }
     }
 }
@@ -372,6 +377,12 @@ impl LoadGate {
         *used += n;
         LoadPermit { gate: self, n }
     }
+}
+
+/// Hold `n` bytes of the shared load budget while another reader keeps a
+/// whole file in memory (the SRUM database reader, `crate::srum`).
+pub(crate) fn acquire_load(n: u64) -> impl Drop {
+    GATE.acquire(n)
 }
 
 impl Drop for LoadPermit<'_> {
@@ -706,6 +717,9 @@ pub fn process<S: Sink>(
 
     // time zone
     stats.time_zone = timezone::derive(&hive_src.source_id, &hive_src.relative_path, &capture);
+    if !capture.software.is_empty() {
+        stats.srum_software = Some(std::sync::Arc::new(capture.software.clone()));
+    }
     if let Some(tz) = &stats.time_zone {
         if tz.status != "derived" {
             hout.error(

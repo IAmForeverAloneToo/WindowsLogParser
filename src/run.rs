@@ -291,6 +291,7 @@ fn tool_meta() -> Value {
             "powershell_transcript": {"decoder": crate::artifacts::DECODERS[3].0, "source": crate::artifacts::DECODERS[3].1},
             "defender_detection": {"decoder": crate::artifacts::DECODERS[4].0, "source": crate::artifacts::DECODERS[4].1},
             "zip": {"decoder": crate::zip_input::DECODER, "source": crate::zip_input::DECODER_SOURCE},
+            "srum": {"decoder": crate::srum::DECODER, "source": crate::srum::DECODER_SOURCE},
             "browser_sqlite": {
                 "decoder": crate::browser::DECODER,
                 "source": crate::browser::DECODER_SOURCE,
@@ -353,6 +354,9 @@ pub struct JobCx<'a> {
     /// Where browser databases are copied with their WAL or journal
     /// (`<out>/.wlp-work/sqlite`), one subdirectory per job, removed after it.
     pub sqlite_work: &'a Path,
+    /// SOFTWARE hives decoded in the first wave that hold the keys the SRUM
+    /// reader uses (empty in the first wave).
+    pub software: Vec<crate::srum::SoftwareHive>,
 }
 
 /// A ZIP input, shared by the workers.
@@ -441,6 +445,17 @@ fn run_inner(
         }
         v.sort_by(|&a, &b| found[a].rel.cmp(&found[b].rel));
     }
+    // SRUM databases (one group: byte-identical copies are read once) and
+    // the ESE logs beside them
+    for (db, members) in crate::srum::pair(&found) {
+        let v = paired.entry(db).or_default();
+        for k in members {
+            if !v.contains(&k) {
+                v.push(k);
+            }
+        }
+        v.sort_by(|&a, &b| found[a].rel.cmp(&found[b].rel));
+    }
     {
         // a file claimed by another is not also a database with sidecars
         let claimed: std::collections::BTreeSet<usize> =
@@ -516,9 +531,20 @@ fn run_inner(
             break;
         }
         next.store(0, Ordering::SeqCst);
+        let mut software = Vec::new();
         let zone = if wave_no == 0 {
             Err("registry hives are decoded before the time zone is known".to_string())
         } else {
+            for r in results.lock().unwrap().iter().flatten() {
+                if let Some(sw) = r
+                    .entry
+                    .registry
+                    .as_ref()
+                    .and_then(|x| x.srum_software.clone())
+                {
+                    software.push((r.entry.relative_path.clone(), r.entry.source_id.clone(), sw));
+                }
+            }
             let done: Vec<FileEntry> = results
                 .lock()
                 .unwrap()
@@ -532,6 +558,7 @@ fn run_inner(
             mfts: &mfts,
             zone,
             sqlite_work: &sqlite_work,
+            software,
         };
         let workers = workers.min(jobs.len().max(1));
         std::thread::scope(|scope| {
@@ -902,6 +929,7 @@ fn run_inner(
             crate::artifacts::PREFETCH, crate::artifacts::LNK, crate::artifacts::JUMP_LIST, crate::artifacts::RECYCLE_BIN,
             crate::artifacts::PCA, crate::artifacts::SETUPAPI, crate::artifacts::FIREWALL_LOG,
             crate::artifacts::POWERSHELL_TRANSCRIPT, crate::artifacts::DEFENDER_DETECTION,
+            crate::srum::ARTIFACT,
         ],
         "collections": collections,
         "time_zone": &time_zone,
@@ -1100,6 +1128,13 @@ fn process_group(
         .iter()
         .partition(|(_, l)| crate::browser::sidecar_suffix(&l.rel).is_some());
     let logs = &logs[..];
+    if crate::srum::is_database_name(&d.rel)
+        && logs.iter().all(|(_, l)| {
+            crate::srum::is_database_name(&l.rel) || crate::srum::sidecar_kind(&l.rel).is_some()
+        })
+    {
+        return process_srum_group(i, d, logs, ev, cx, sink);
+    }
     if !sides.is_empty() {
         if sqlite_head(&d.abs) {
             let mut out = process_sqlite(i, d, &sides, ev, cx, sink)?;
@@ -1312,6 +1347,11 @@ fn process_one(
         r.input_changed |= r.entry.sha256.as_deref() != Some(&sha_before);
         return Ok(r);
     }
+    if crate::srum::file_has_database_header(&d.abs) || crate::srum::is_database_name(&d.rel) {
+        let mut r = process_srum(d, &[], ev, cx, sink)?;
+        r.input_changed |= r.entry.sha256.as_deref() != Some(&sha_before);
+        return Ok(r);
+    }
     let is_evtx =
         discover::has_evtx_magic(&d.abs).unwrap_or(false) || discover::has_evtx_extension(&d.rel);
     let mut shell_kind = None;
@@ -1333,6 +1373,8 @@ fn process_one(
         } else {
             Err("named like an $MFT export (MFT or *.mft) but no FILE record header in its first 64 KiB; not decoded")
         }
+    } else if crate::srum::sidecar_kind(&d.rel).is_some() {
+        Err("named like an ESE transaction log, checkpoint or flush map of the SRUM database (SRU*.log, SRU.chk, SRUres*.jrs, SRUDB.jfm) with no SRUDB.dat beside it; ESE logs are not read")
     } else if let Some(why) = crate::browser::sidecar_suffix(&d.rel).and_then(|_| {
         crate::registry::format::read_head(&d.abs, 32)
             .ok()
@@ -1346,7 +1388,7 @@ fn process_one(
                 Ok(k.artifact())
             }
             Ok(crate::artifacts::Detection::Unsupported(why)) => Err(why),
-            _ => Err("not a recognised artifact (no EVTX, $MFT, registry, Prefetch, LNK, jump list, Recycle Bin, SetupAPI, Windows Firewall log, PowerShell transcript or Defender DetectionHistory signature, not named like a PCA database, and not named like a USN journal); this release decodes EVTX, $MFT, USN journals, registry hives with their transaction logs, Prefetch, LNK, jump lists, Recycle Bin index files, PCA databases, SetupAPI logs, Windows Firewall logs, PowerShell transcripts, Defender DetectionHistory files and Chromium and Firefox browser databases (SQLite, recognised by their tables)"),
+            _ => Err("not a recognised artifact (no EVTX, $MFT, registry, Prefetch, LNK, jump list, Recycle Bin, SetupAPI, Windows Firewall log, PowerShell transcript or Defender DetectionHistory signature, not named like a PCA database, and not named like a USN journal); this release decodes EVTX, $MFT, USN journals, registry hives with their transaction logs, Prefetch, LNK, jump lists, Recycle Bin index files, PCA databases, SetupAPI logs, Windows Firewall logs, PowerShell transcripts, Defender DetectionHistory files, Chromium and Firefox browser databases (SQLite, recognised by their tables) and SRUM databases (ESE, recognised by SruDbIdMapTable)"),
         }
     };
     let artifact = match artifact {
@@ -1759,6 +1801,14 @@ fn reconcile(
             a if crate::artifacts::ARTIFACTS.contains(&a) => {
                 off = loc["item"].as_u64();
                 off.is_some()
+            }
+            // SRUM: the table, the row's position in it and its leaf page
+            crate::srum::ARTIFACT => {
+                off = loc["item"].as_u64();
+                off.is_some()
+                    && loc["table"].as_str().is_some()
+                    && loc["row"].as_u64().is_some()
+                    && loc["page"].as_u64().is_some()
             }
             // browser databases: the table and rowid, and which view
             a if crate::browser::ARTIFACTS.contains(&a) => {
@@ -2325,6 +2375,325 @@ fn process_sqlite(
                 collector: None,
             },
         ));
+    }
+    Ok(out)
+}
+
+/// One SRUM database (see `crate::srum`); `sidecars` are the ESE files
+/// collected beside it.
+fn process_srum(
+    d: &Discovered,
+    sidecars: &[String],
+    ev: &str,
+    cx: &JobCx,
+    sink: &mut WorkerSink,
+) -> io::Result<JobResult> {
+    use crate::srum::Outcome;
+    sink.reset();
+    let sha = discover::sha256_file(&d.abs).ok();
+    let source_id = discover::source_id(&d.rel, sha.as_deref().unwrap_or("unreadable"));
+    let src = SourceRef {
+        source_id: source_id.clone(),
+        relative_path: d.rel.clone(),
+        evidence_instance: ev.to_string(),
+        artifact: crate::srum::ARTIFACT,
+    };
+    let fail = |sink: &mut WorkerSink, code: &'static str, why: String| -> io::Result<JobResult> {
+        let mut ctx = evtx_source::Ctx {
+            src: &src,
+            sink: &mut *sink,
+            stats: FileStats::default(),
+        };
+        ctx.emit_error(
+            Severity::Error,
+            "read",
+            code,
+            why.clone(),
+            Locator::default(),
+        )?;
+        let mut e = plain_entry(
+            d,
+            ev,
+            source_id.clone(),
+            Disposition::Failed,
+            why,
+            sha.clone(),
+            None,
+        );
+        e.errors = 1;
+        Ok(JobResult {
+            entry: e,
+            input_changed: discover::sha256_file(&d.abs).ok() != sha,
+            collector: None,
+        })
+    };
+    if sha.is_none() {
+        let e = discover::sha256_file(&d.abs)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        return fail(sink, "read.failed", format!("cannot read file: {e}"));
+    }
+    let choice = crate::srum::choose_software(&d.rel, &cx.software);
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        crate::srum::process(&d.abs, &src, sidecars, choice, &mut *sink)
+    }));
+    let (stats, outcome) = match res {
+        Ok(r) => r?,
+        Err(p) => {
+            let msg = p
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "unknown panic".into());
+            let mut ctx = evtx_source::Ctx {
+                src: &src,
+                sink: &mut *sink,
+                stats: FileStats::default(),
+            };
+            ctx.emit_error(
+                Severity::Error,
+                "decode",
+                "wlp.decoder_panic",
+                format!("decoder panicked; file abandoned at this point: {msg}"),
+                Locator::default(),
+            )?;
+            (crate::artifacts::Stats::default(), Outcome::Srum)
+        }
+    };
+    let unsupported = |why: String| JobResult {
+        entry: plain_entry(
+            d,
+            ev,
+            source_id.clone(),
+            Disposition::Unsupported,
+            why,
+            sha.clone(),
+            None,
+        ),
+        input_changed: discover::sha256_file(&d.abs).ok() != sha,
+        collector: None,
+    };
+    match outcome {
+        Outcome::Unreadable(e) => return fail(sink, "read.failed", format!("cannot read file: {e}")),
+        Outcome::TooLarge(why) => return fail(sink, "read.too_large", why),
+        Outcome::NotEse(why)
+            if crate::srum::file_has_database_header(&d.abs)
+                && !crate::srum::is_database_name(&d.rel) =>
+        {
+            return Ok(unsupported(format!(
+                "starts with the ESE database header but cannot be opened ({why}), so whether it is a SRUM database is unknown; WLP reads no other ESE database"
+            )))
+        }
+        Outcome::NotEse(why) if crate::srum::file_has_database_header(&d.abs) => {
+            return fail(
+                sink,
+                "srum.unreadable",
+                format!("starts with the ESE database header but cannot be opened: {why}"),
+            )
+        }
+        Outcome::NotEse(why) => {
+            return Ok(unsupported(format!(
+                "named like the SRUM database (SRUDB.dat) but not an ESE database ({why}); not decoded"
+            )))
+        }
+        // A SRUDB.dat whose catalog is damaged may hide its id map table:
+        // that is a failure to read the database, not a different database.
+        Outcome::NotSrum(_, problems)
+            if !problems.is_empty() && crate::srum::is_database_name(&d.rel) =>
+        {
+            let more = problems.len().saturating_sub(5);
+            return fail(
+                sink,
+                "srum.unreadable",
+                format!(
+                    "the SRUM database's catalog could not be read whole and no SruDbIdMapTable was found: {}{}",
+                    problems[..problems.len().min(5)].join("; "),
+                    if more > 0 { format!(" and {more} more problem(s)") } else { String::new() }
+                ),
+            );
+        }
+        Outcome::NotSrum(tables, problems) => {
+            let more = tables.len().saturating_sub(12);
+            let damage = if problems.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " ({} problem(s) reading it, so a table may be missing: {})",
+                    problems.len(),
+                    problems[0]
+                )
+            };
+            return Ok(unsupported(format!(
+                "ESE database without a SruDbIdMapTable table, so not a SRUM database; WLP reads no other ESE database. Tables: {}{}",
+                if tables.is_empty() { "none".to_string() } else { tables[..tables.len().min(12)].join(", ") },
+                if more > 0 { format!(" and {more} more") } else { String::new() }
+            ) + &damage));
+        }
+        Outcome::Srum => {}
+    }
+    let (events, errors, warnings) = (sink.n_events, sink.n_errors, sink.n_warnings);
+    let (disposition, reason) = match (errors > 0, events > 0) {
+        (false, true) => (Disposition::ParsedWithEvents, "decoded".to_string()),
+        (false, false) => (
+            Disposition::ParsedNoEvents,
+            "decoded; the provider tables hold no rows".to_string(),
+        ),
+        (true, true) => (
+            Disposition::Partial,
+            format!("decoded with {errors} error(s); see errors.jsonl"),
+        ),
+        (true, false) => (
+            Disposition::Failed,
+            format!("no row could be read; {errors} error(s)"),
+        ),
+    };
+    let mut e = plain_entry(
+        d,
+        ev,
+        source_id.clone(),
+        disposition,
+        reason,
+        sha.clone(),
+        Some(crate::srum::ARTIFACT),
+    );
+    e.events = events;
+    e.errors = errors;
+    e.warnings = warnings;
+    e.first_event_time = stats.first_time.and_then(format_ticks);
+    e.last_event_time = stats.last_time.and_then(format_ticks);
+    e.details = Some(stats);
+    Ok(JobResult {
+        entry: e,
+        input_changed: discover::sha256_file(&d.abs).ok() != sha,
+        collector: None,
+    })
+}
+
+/// The SRUM databases of the input and the ESE files beside them
+/// (`crate::srum::pair`): each database read once per content (a
+/// byte-identical copy is excluded, naming the file read), each ESE log,
+/// checkpoint or flush map given its own entry.
+fn process_srum_group(
+    i: usize,
+    d: &Discovered,
+    members: &[(usize, &Discovered)],
+    ev: &str,
+    cx: &JobCx,
+    sink: &mut WorkerSink,
+) -> io::Result<Vec<(usize, JobResult)>> {
+    use crate::srum::{is_database_name, parent, sidecar_kind};
+    let mut dbs: Vec<(usize, &Discovered)> = std::iter::once((i, d))
+        .chain(
+            members
+                .iter()
+                .copied()
+                .filter(|(_, m)| is_database_name(&m.rel)),
+        )
+        .collect();
+    dbs.sort_by(|a, b| a.1.rel.cmp(&b.1.rel));
+    let sides: Vec<(usize, &Discovered)> = members
+        .iter()
+        .copied()
+        .filter(|(_, m)| !is_database_name(&m.rel))
+        .collect();
+    let same_dir = |a: &str, b: &str| parent(a).eq_ignore_ascii_case(parent(b));
+    let mut out = Vec::new();
+    let mut read: BTreeMap<String, String> = BTreeMap::new();
+    // the ESE files beside a database or beside any byte-identical copy of it
+    let hashes: Vec<Option<String>> = dbs
+        .iter()
+        .map(|(_, db)| discover::sha256_file(&db.abs).ok())
+        .collect();
+    for (n, (k, db)) in dbs.iter().copied().enumerate() {
+        let sha = hashes[n].clone();
+        if let Some(first) = sha.as_ref().and_then(|h| read.get(h)) {
+            sink.reset();
+            let h = sha.clone().unwrap();
+            let e = plain_entry(
+                db,
+                ev,
+                discover::source_id(&db.rel, &h),
+                Disposition::Excluded,
+                format!("byte-identical copy of {first} (same SHA-256): that file's events stand for both, so it is not read again"),
+                Some(h.clone()),
+                None,
+            );
+            out.push((
+                k,
+                JobResult {
+                    entry: e,
+                    input_changed: discover::sha256_file(&db.abs).ok().as_ref() != Some(&h),
+                    collector: None,
+                },
+            ));
+            continue;
+        }
+        let copies: Vec<&str> = dbs
+            .iter()
+            .zip(&hashes)
+            .filter(|((_, c), h)| c.rel == db.rel || (sha.is_some() && **h == sha))
+            .map(|((_, c), _)| c.rel.as_str())
+            .collect();
+        let near: Vec<String> = sides
+            .iter()
+            .filter(|(_, s)| copies.iter().any(|c| same_dir(&s.rel, c)))
+            .map(|(_, s)| s.rel.clone())
+            .collect();
+        let r = process_srum(db, &near, ev, cx, sink)?;
+        if r.entry.artifact == Some(crate::srum::ARTIFACT) {
+            if let Some(h) = &r.entry.sha256 {
+                read.entry(h.clone()).or_insert_with(|| db.rel.clone());
+            }
+        }
+        out.push((k, r));
+    }
+    for (k, s) in sides {
+        sink.reset();
+        let what = sidecar_kind(&s.rel).unwrap_or("ESE file");
+        let db = dbs
+            .iter()
+            .find(|(_, db)| same_dir(&db.rel, &s.rel))
+            .map_or("the SRUM database", |(_, db)| db.rel.as_str());
+        let sha = discover::sha256_file(&s.abs);
+        let r = match sha {
+            Ok(h) => JobResult {
+                entry: plain_entry(
+                    s,
+                    ev,
+                    discover::source_id(&s.rel, &h),
+                    Disposition::Unsupported,
+                    format!("{what} of {db}; WLP reads the database as collected and does not replay ESE logs, so this file is not read"),
+                    Some(h.clone()),
+                    None,
+                ),
+                input_changed: discover::sha256_file(&s.abs).ok().as_ref() != Some(&h),
+                collector: None,
+            },
+            Err(e) => {
+                let src = SourceRef {
+                    source_id: discover::source_id(&s.rel, "unreadable"),
+                    relative_path: s.rel.clone(),
+                    evidence_instance: ev.to_string(),
+                    artifact: "unknown",
+                };
+                let mut ctx = evtx_source::Ctx {
+                    src: &src,
+                    sink: &mut *sink,
+                    stats: FileStats::default(),
+                };
+                let why = format!("cannot read file: {e}");
+                ctx.emit_error(Severity::Error, "read", "read.failed", why.clone(), Locator::default())?;
+                let mut e = plain_entry(s, ev, src.source_id.clone(), Disposition::Failed, why, None, None);
+                e.errors = 1;
+                JobResult {
+                    entry: e,
+                    input_changed: false,
+                    collector: None,
+                }
+            }
+        };
+        out.push((k, r));
     }
     Ok(out)
 }

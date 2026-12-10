@@ -73,6 +73,12 @@ pub fn render(r: &ReportInput) -> String {
     );
     let _ = writeln!(
         o,
+        "- SRUM database reader (SRUDB.dat, ESE; names from the SOFTWARE hive): {} (`{}`)",
+        crate::srum::DECODER,
+        crate::srum::DECODER_SOURCE
+    );
+    let _ = writeln!(
+        o,
         "- Output verification: {}",
         if r.problems.is_empty() {
             "passed (timeline.jsonl and errors.jsonl were read back from disk and reconciled with every file's counts)"
