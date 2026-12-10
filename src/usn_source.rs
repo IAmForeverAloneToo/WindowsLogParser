@@ -34,17 +34,24 @@ pub const PATH_RESOLVER: &str = mft_source::DECODER;
 
 const TIME_FIELD: &str = "USN record TimeStamp";
 
+fn decoded_lower_name(rel: &str) -> String {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    name.to_ascii_lowercase()
+        .replace("%3a", ":")
+        .replace("%24", "$")
+}
+
 /// Collected names of a USN journal's `$J` stream, compared after decoding
-/// `%3A`/`%24` and ignoring case: `$J` (KAPE's `$Extend\$J`), and
+/// `%3A`/`%24` and ignoring case: `$J` (KAPE's `$Extend\$J`), a bare
+/// `$UsnJrnl` (collectors that read the `$J` stream raw and name the copy
+/// after the file it came from: the journal is just the `$Max` and `$J`
+/// streams, per the libfsntfs NTFS specification, and `$Max` is 32 bytes
+/// of metadata, so records can only have come from `$J`), and
 /// `$UsnJrnl` joined to `$J` or `J` by `:`, `_`, `.` or `-`
 /// (`$UsnJrnl:$J`, Velociraptor's `$UsnJrnl%3A$J`, `$UsnJrnl_$J`).
 pub fn is_usn_journal_name(rel: &str) -> bool {
-    let name = rel.rsplit('/').next().unwrap_or(rel);
-    let n = name
-        .to_ascii_lowercase()
-        .replace("%3a", ":")
-        .replace("%24", "$");
-    if n == "$j" {
+    let n = decoded_lower_name(rel);
+    if n == "$j" || n == "$usnjrnl" {
         return true;
     }
     let Some(rest) = n
@@ -55,6 +62,24 @@ pub fn is_usn_journal_name(rel: &str) -> bool {
     };
     let mut c = rest.chars();
     matches!(c.next(), Some(':' | '_' | '.' | '-')) && matches!(c.as_str(), "$j" | "j")
+}
+
+/// Collected names of the journal's `$Max` control stream (`$Max`,
+/// `$UsnJrnl:$Max`, `$UsnJrnl_$Max`, ...). It holds the journal's ID and
+/// size limits, no records, so it is reported as unsupported by name.
+pub fn is_usn_max_name(rel: &str) -> bool {
+    let n = decoded_lower_name(rel);
+    if n == "$max" {
+        return true;
+    }
+    let Some(rest) = n
+        .strip_prefix("$usnjrnl")
+        .or_else(|| n.strip_prefix("usnjrnl"))
+    else {
+        return false;
+    };
+    let mut c = rest.chars();
+    matches!(c.next(), Some(':' | '_' | '.' | '-')) && matches!(c.as_str(), "$max" | "max")
 }
 
 /// The `$MFT` that WLP pairs with a journal: the one `$MFT` in the nearest
@@ -719,18 +744,33 @@ mod tests {
             "x/$UsnJrnl.$J",
             "x/UsnJrnl_J",
             "x/%24UsnJrnl%3A%24J",
+            "01_FileSystem/$UsnJrnl",
+            "11_OtherVolumes/D/%24usnjrnl",
         ] {
             assert!(is_usn_journal_name(n), "{n}");
         }
         for n in [
             "J",
             "$Jx",
-            "$UsnJrnl",
+            "UsnJrnl",
             "$UsnJrnl:$Max",
+            "01_FileSystem/$UsnJrnl_$Max",
             "a/$J.txt",
             "x/$UsnJrnl_$J.bak",
         ] {
             assert!(!is_usn_journal_name(n), "{n}");
+        }
+        for n in [
+            "$Max",
+            "C/$Extend/$UsnJrnl:$Max",
+            "x/$UsnJrnl%3A$Max",
+            "01_FileSystem/$UsnJrnl_$Max",
+        ] {
+            assert!(is_usn_max_name(n), "{n}");
+            assert!(!is_usn_journal_name(n), "{n}");
+        }
+        for n in ["$UsnJrnl", "$J", "Max", "$UsnJrnl_$Max.txt"] {
+            assert!(!is_usn_max_name(n), "{n}");
         }
     }
 

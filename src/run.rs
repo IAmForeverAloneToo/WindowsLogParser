@@ -728,6 +728,49 @@ fn process_one(
         }
     };
     let source_id = discover::source_id(&d.rel, &sha_before);
+    if discover::has_partial_copy_marker(&d.rel) {
+        // A collector renamed a copy that failed part-way. Its signature may
+        // still be intact, so without this rule a truncated EVTX, hive or
+        // $MFT would be decoded as if whole. It is excluded, and the warning
+        // puts it in errors.jsonl so the lost artifact is not silent.
+        let why = format!(
+            "the collector marked this copy as incomplete (name ends {}); not decoded, so a truncated copy cannot pass for a whole artifact",
+            discover::PARTIAL_COPY_SUFFIX
+        );
+        let src = SourceRef {
+            source_id: source_id.clone(),
+            relative_path: d.rel.clone(),
+            evidence_instance: ev.to_string(),
+            artifact: "unknown",
+        };
+        let mut ctx = evtx_source::Ctx {
+            src: &src,
+            sink,
+            stats: FileStats::default(),
+        };
+        ctx.emit_error(
+            Severity::Warning,
+            "discover",
+            "input.partial_copy_excluded",
+            why.clone(),
+            Locator::default(),
+        )?;
+        let changed = discover::sha256_file(&d.abs)
+            .map(|h| h != sha_before)
+            .unwrap_or(true);
+        let mut entry = base(
+            source_id,
+            Disposition::Excluded,
+            why,
+            Some(sha_before),
+            None,
+        );
+        entry.warnings = 1;
+        return Ok(JobResult {
+            entry,
+            input_changed: changed,
+        });
+    }
     if crate::registry::has_regf_magic(&d.abs) {
         if let Some(mut done) = crate::registry::process(d, &[], ev, sink)? {
             let d = done.remove(0);
@@ -744,6 +787,8 @@ fn process_one(
         Ok("evtx")
     } else if usn_source::is_usn_journal_name(&d.rel) {
         Ok("usn")
+    } else if usn_source::is_usn_max_name(&d.rel) {
+        Err("USN journal $Max stream: the journal's ID and size limits, no change records; not decoded")
     } else if mft_source::has_mft_mirror_name(&d.rel) {
         Err("$MFTMirr holds copies of the first $MFT records; not decoded, so they are not duplicated")
     } else if mft_source::has_mft_magic(&d.abs).unwrap_or(false)
