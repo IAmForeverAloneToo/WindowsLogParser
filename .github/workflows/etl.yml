@@ -159,4 +159,10 @@ jobs:
             ${{ runner.temp }}/out-fresh/report.md
             ${{ runner.temp }}/out-fresh/errors.jsonl
             ${{ runner.temp }}/out-samples/report.md
+            ${{ runner.temp }}/tracerpt-xml/fresh
+            ${{ runner.temp }}/tracerpt-xml/samples/AMSITrace.etl.xml
+            ${{ runner.temp }}/tracerpt-xml/samples/lxcore_kernel.etl.xml
+            ${{ runner.temp }}/tracerpt-xml/samples/powershell.etl.xml
+            ${{ runner.temp }}/tracerpt-xml/samples/SelfDescribingSingleEvent.etl.xml
+            ${{ runner.temp }}/tracerpt-xml/samples/primitive-types.etl.xml
           if-no-files-found: warn

@@ -11,7 +11,10 @@ container, of the clock conversion and of the payloads, by Microsoft's code.
 
 Events are matched on (provider GUID, event id, opcode, version, process id,
 thread id, time): tracerpt delivers them in time order, WLP in file order,
-so they are compared as multisets. tracerpt prints TimeCreated with fewer
+so they are compared as multisets. tracerpt reports every record with a
+kernel header (and the log file header) under SystemTraceControlGuid, with
+0xFFFFFFFF for a missing process or thread id, so WLP's kernel events are
+keyed the same way. tracerpt prints TimeCreated with fewer
 digits than 100 ns on some versions, so WLP's time is cut to the digits
 tracerpt printed before comparing; the number of digits is reported.
 
@@ -35,6 +38,10 @@ import sys
 import xml.etree.ElementTree as ET
 
 NS = "{http://schemas.microsoft.com/win/2004/08/events/event}"
+# SystemTraceControlGuid (evntrace.h), the NT Kernel Logger's provider.
+SYSTEM_TRACE_GUID = "{9E814AAD-3204-11D2-9A82-006008A86939}"
+KERNEL_RECORDS = ("system", "compact_system", "perfinfo")
+NO_ID = 0xFFFFFFFF
 
 
 def local(tag):
@@ -129,7 +136,8 @@ def main():
         name = os.path.basename(path)
         tr = read_tracerpt(os.path.join(xml_dir, name + ".xml"))
         digits = collections.Counter(len((norm_time(e["time"]) or ("", ""))[1]) for e in tr)
-        prec = min(digits) if digits else 7
+        # tracerpt pads to 9 digits (nanoseconds); ETL times are 100 ns ticks.
+        prec = min(min(digits), 7) if digits else 7
         trk = collections.defaultdict(list)
         unparsed_times = 0
         for e in tr:
@@ -154,11 +162,21 @@ def main():
             base, frac = t["value"][:19], t["value"][20:27]
             ts = base + "." + frac[:prec] if prec else base
             header = w["kind"] == "trace_start"
-            guid = "{68FDD900-4A3E-11D1-84F4-0000F80464E3}" if header else (w.get("provider_guid") or "")
+            # tracerpt reports every record with a kernel header (the log file
+            # header among them) under the kernel logger's provider GUID,
+            # SystemTraceControlGuid, where WLP names the event's MOF class;
+            # and a header without process and thread ids as 0xFFFFFFFF.
+            kernel = header or w.get("record_type") in KERNEL_RECORDS
+            guid = SYSTEM_TRACE_GUID if kernel else (w.get("provider_guid") or "")
             eid = 0 if header else (w.get("event_id") if w.get("event_id") is not None else 0)
             op = 0 if header else w.get("opcode", 0)
             ver = None if header else w.get("version")
-            k = key(guid, eid, op, ver, w.get("process_id"), w.get("thread_id"), ts)
+            pid = w.get("process_id")
+            tid = w.get("thread_id")
+            if kernel:
+                pid = NO_ID if pid is None else pid
+                tid = NO_ID if tid is None else tid
+            k = key(guid, eid, op, ver, pid, tid, ts)
             cands = trk.get(k)
             if not cands and header:
                 # The header's version as tracerpt reports it is not in WLP's
