@@ -9,10 +9,12 @@ volume (with or without shadow copies); <image_export-dir> is what
 
 wrote for the same image. image_export writes the live volume at the top of
 <dir> and shadow copy N under vssN/ (counted from 1, oldest first, like WLP);
-it writes "$" as "_" and a data stream as "<file>_<stream>" (see
-_CreateSanitizedDestination in plaso/cli/image_export_tool.py and
-PathHelper.SanitizePathSegments in plaso/engine/path_helper.py), so WLP's
-"$Secure:$SDS" is image_export's "_Secure__SDS".
+it writes each character of PathHelper._DIRTY_CHARACTERS (control characters,
+"/", "!$%&*+:;<>?@|~" and DEL) as "_" and a data stream as "<file>_<stream>"
+(see _CreateSanitizedDestination and _SanitizeExportPathSegments in
+plaso/cli/image_export_tool.py and PathHelper.SanitizePathSegments in
+plaso/engine/path_helper.py, Plaso 20261027), so WLP's "$Secure:$SDS" is
+image_export's "_Secure__SDS" and an event log channel's "%4" is "_4".
 
 Every file both export must have the same SHA-256. Files only one of them
 exports are printed with the reason when it is one of these, and fail the
@@ -32,6 +34,15 @@ import json
 import os
 import re
 import sys
+
+# plaso/engine/path_helper.py PathHelper._DIRTY_CHARACTERS (os.path.sep is "/"
+# on the Linux runner; ":" separates WLP's stream name, which image_export
+# joins with "_" as well)
+DIRTY = frozenset([chr(c) for c in range(0x20)] + list("/!$%&*+:;<>?@|~") + ["\x7f"])
+
+
+def sanitize(path):
+    return "/".join("".join("_" if ch in DIRTY else ch for ch in seg) for seg in path.split("/"))
 
 
 def sha(path):
@@ -57,7 +68,7 @@ def main():
             pre = ""
         else:
             pre = "vss%s/" % re.fullmatch(re.escape(live) + r"-vss(\d+)", top).group(1)
-        wlp[pre + rest.replace("$", "_").replace(":", "_")] = (f["relative_path"], f["sha256"], f["size"])
+        wlp[pre + sanitize(rest)] = (f["relative_path"], f["sha256"], f["size"])
     plaso = {}
     for root, _, names in os.walk(ie):
         for n in names:
