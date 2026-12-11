@@ -565,6 +565,178 @@ def _raw_wall(raw):
         return None
 
 
+# --- ETL (src/etl): an independent re-read of each record ---------------------
+# Layouts: Microsoft's TRACE_LOGFILE_HEADER, EVENT_TRACE_HEADER and EVENT_HEADER
+# pages, the buffer and compact headers as dissect.etl and etl-parser read them;
+# compressed buffers with [MS-XCA] 2.4 (Plain LZ77), written here from the
+# specification's pseudocode, not from WLP's Rust.
+
+def xca_plain_lz77(src, out_len):
+    out = bytearray()
+    i = 0
+    flags = 0
+    nflags = 0
+    half = None
+    while len(out) < out_len:
+        if nflags == 0:
+            if i + 4 > len(src):
+                break
+            flags = struct.unpack_from("<I", src, i)[0]
+            i += 4
+            nflags = 32
+        nflags -= 1
+        if not flags & (1 << nflags):
+            if i >= len(src):
+                break
+            out.append(src[i])
+            i += 1
+            continue
+        if i + 2 > len(src):
+            break
+        md = struct.unpack_from("<H", src, i)[0]
+        i += 2
+        length, offset = md & 7, (md >> 3) + 1
+        if length == 7:
+            if half is None:
+                length = src[i] & 15
+                half = i
+                i += 1
+            else:
+                length = src[half] >> 4
+                half = None
+            if length == 15:
+                length = src[i]
+                i += 1
+                if length == 255:
+                    length = struct.unpack_from("<H", src, i)[0]
+                    i += 2
+                    if length == 0:
+                        length = struct.unpack_from("<I", src, i)[0]
+                        i += 4
+                    length -= 15 + 7
+                length += 15
+            length += 7
+        length += 3
+        if offset > len(out):
+            raise ValueError("match before the start of the output")
+        for _ in range(length):
+            out.append(out[-offset])
+    return bytes(out[:out_len])
+
+
+ETL_HEADER_TYPES = {1: "system", 2: "system", 3: "compact_system", 4: "compact_system", 0x10: "perfinfo",
+                    0x11: "perfinfo", 0x12: "event_header", 0x13: "event_header", 0x0A: "classic",
+                    0x14: "classic", 0x0B: "instance", 0x15: "instance"}
+
+
+def etl_guid(b):
+    a, b2, c = struct.unpack_from("<IHH", b, 0)
+    d = b[8:16]
+    return "{%08X-%04X-%04X-%s-%s}" % (a, b2, c, d[:2].hex().upper(), d[2:].hex().upper())
+
+
+def etl_file_info(h):
+    """The clock of an ETL file from its first record (TRACE_LOGFILE_HEADER)."""
+    h.seek(0)
+    b = h.read(0x48 + 0x400)
+    rec = b[0x48:]
+    ptr = 8 if rec[2] == 2 else 4
+    raw = struct.unpack_from("<Q", rec, 16)[0]
+    p = rec[0x20:]
+    after_tz = 0x38 + 2 * ptr + 0xB0
+    start = struct.unpack_from("<Q", p, after_tz + 0x10)[0]
+    freq = struct.unpack_from("<Q", p, after_tz + 8)[0]
+    clock = struct.unpack_from("<I", p, after_tz + 0x18)[0]
+    mhz = struct.unpack_from("<I", p, 0x34)[0]
+    end = struct.unpack_from("<Q", p, 0x10)[0]
+    f = {1: freq, 2: 10**7, 3: mhz * 10**6}.get(clock)
+    return {"raw": raw, "start": start, "end": end, "freq": f, "pid": struct.unpack_from("<I", rec, 12)[0]}
+
+
+def check_etl_event(h, o, f, cache):
+    probs = []
+    loc, b, t = o["locator"], o["etl"], o["time"]
+    info = cache.get(("info", f["relative_path"]))
+    if info is None:
+        info = cache[("info", f["relative_path"])] = etl_file_info(h)
+    h.seek(loc["buffer_offset"])
+    bh = h.read(0x48)
+    if len(bh) < 0x48:
+        return ["no buffer header at %d" % loc["buffer_offset"]]
+    size, filled, bflags = struct.unpack_from("<I", bh, 0)[0], struct.unpack_from("<I", bh, 0x30)[0], struct.unpack_from("<H", bh, 0x34)[0]
+    compressed = bool(bflags & 0x40)
+    if compressed != bool(loc.get("compressed")):
+        probs.append("buffer compression flag differs from the locator")
+    if not 0x48 <= loc["record_offset"] < max(filled, 0x49):
+        probs.append("record offset %d is outside the buffer's %d bytes" % (loc["record_offset"], filled))
+        return probs
+    if compressed:
+        key = ("buf", f["relative_path"], loc["buffer_offset"])
+        data = cache.get(key)
+        if data is None:
+            cache.clear_buffers()
+            data = cache[key] = xca_plain_lz77(h.read(size - 0x48), filled - 0x48)
+        rec = data[loc["record_offset"] - 0x48:]
+        if "file_offset" in loc:
+            probs.append("a record in a compressed buffer has a file offset")
+    else:
+        if loc.get("file_offset") != loc["buffer_offset"] + loc["record_offset"]:
+            probs.append("file offset is not the buffer offset plus the record offset")
+        h.seek(loc["buffer_offset"] + loc["record_offset"])
+        rec = h.read(0x50)
+    if len(rec) < 8:
+        return probs + ["record runs past the buffer"]
+    marker = struct.unpack_from("<I", rec, 0)[0]
+    if marker >> 24 == 0xC0:
+        rt = ETL_HEADER_TYPES.get((marker >> 16) & 0xFF)
+        if rt is None:
+            return probs + ["no record header at the locator (marker 0x%08X)" % marker]
+        if rt == "perfinfo":
+            raw, pid, tid = struct.unpack_from("<Q", rec, 8)[0], None, None
+        else:
+            tid, pid, raw = struct.unpack_from("<IIQ", rec, 8)
+        if rt in ("event_header", "classic", "instance") and b.get("provider_guid") != etl_guid(rec[0x18:0x28]):
+            probs.append("provider GUID differs from the record")
+        if rt == "event_header":
+            eid, ver, ch, lvl, op, task = struct.unpack_from("<HBBBBH", rec, 0x28)
+            for k, v in (("event_id", eid), ("version", ver), ("channel", ch), ("level", lvl), ("opcode", op), ("task", task)):
+                if b.get(k) != v:
+                    probs.append("%s %r, record says %d" % (k, b.get(k), v))
+        elif rt in ("system", "compact_system", "perfinfo"):
+            hook = struct.unpack_from("<H", rec, 6)[0]
+            if b["kind"] not in ("trace_start", "trace_end") and (b.get("opcode") != hook & 0xFF or b.get("version") != marker & 0xFFFF):
+                probs.append("hook id or version differs from the record")
+    elif marker >> 28 == 9:
+        return probs  # WPP message: its optional fields are not re-read here
+    else:
+        return probs + ["no record header at the locator (marker 0x%08X)" % marker]
+    if b.get("record_type") != rt:
+        probs.append("record type %r, header says %r" % (b.get("record_type"), rt))
+    if b.get("raw_timestamp") != raw:
+        probs.append("raw timestamp %r, record says %d" % (b.get("raw_timestamp"), raw))
+    if pid is not None and b.get("process_id") != pid or tid is not None and b.get("thread_id") != tid:
+        probs.append("process or thread id differs from the record")
+    if b["kind"] == "trace_start":
+        want = info["start"]
+    elif b["kind"] == "trace_end":
+        want = info["end"]
+    elif info["freq"]:
+        want = info["start"] + ((raw - info["raw"]) * 10**7) // info["freq"]
+    else:
+        want = None
+    if t["status"] == "valid" and t["filetime"] != want:
+        probs.append("time %s, the clock gives %s" % (t["filetime"], want))
+    if t["status"] != "valid" and want:
+        probs.append("time %s but the clock gives %s" % (t["status"], want))
+    return probs
+
+
+class EtlCache(dict):
+    def clear_buffers(self):
+        for k in [k for k in self if k[0] == "buf"]:
+            del self[k]
+
+
 def check_log_event(h, o, f):
     a = o["source"]["artifact"]
     loc, t = o["locator"], o["time"]
@@ -840,6 +1012,8 @@ def main(out, inp):
     shell_counts = collections.Counter()
     log_counts = collections.Counter()
     srum_counts = collections.Counter()
+    etl_counts = collections.Counter()
+    etl_cache = EtlCache()
     browser_counts = collections.Counter()
     import tempfile
     browser_tmp = tempfile.mkdtemp(prefix="wlp-verify-sqlite-")
@@ -888,6 +1062,9 @@ def main(out, inp):
             elif s.get("artifact") == "srum":
                 problems.extend("event line %d: %s" % (n, p) for p in check_srum_event(h, o, f))
                 srum_counts[o["srum"]["kind"]] += 1
+            elif s.get("artifact") == "etl":
+                problems.extend("event line %d: %s" % (n, p) for p in check_etl_event(h, o, f, etl_cache))
+                etl_counts[o["etl"]["kind"]] += 1
             else:
                 h.seek(loc["file_offset"])
                 hdr = h.read(24)
@@ -907,7 +1084,7 @@ def main(out, inp):
                     if ft != o["written_time"].get("filetime") and o["written_time"]["status"] == "valid":
                         problems.append("event line %d: header FILETIME %d, event says %s" % (n, ft, o["written_time"].get("filetime")))
             for tk in ("time", "written_time"):
-                if tk not in o and s.get("artifact") in ("mft", "usn", "registry_hive", "srum") + SHELL_ARTIFACTS + LOG_ARTIFACTS + BROWSER_ARTIFACTS:
+                if tk not in o and s.get("artifact") in ("mft", "usn", "registry_hive", "srum", "etl") + SHELL_ARTIFACTS + LOG_ARTIFACTS + BROWSER_ARTIFACTS:
                     continue
                 t = o[tk]
                 if t["status"] == "valid":
@@ -920,7 +1097,7 @@ def main(out, inp):
                     problems.append("event line %d: bad time status" % n)
             key = (0, o["time"]["filetime"]) if o["time"]["status"] == "valid" else (1, 0)
             # the new artifacts break ties by the event's index in its file
-            tie = loc["item"] if s.get("artifact") in SHELL_ARTIFACTS + LOG_ARTIFACTS + BROWSER_ARTIFACTS + ("srum",) else loc["file_offset"]
+            tie = loc["item"] if s.get("artifact") in SHELL_ARTIFACTS + LOG_ARTIFACTS + BROWSER_ARTIFACTS + ("srum", "etl") else loc["file_offset"]
             key = key + (s["relative_path"].encode("utf-8"), tie)
             if prev is not None and key < prev:
                 problems.append("event line %d: out of order" % n)
@@ -983,6 +1160,7 @@ def main(out, inp):
         "artifact_events": dict(sorted(shell_counts.items())),
         "log_events_read_back": dict(sorted(log_counts.items())),
         "srum_events_read_back": dict(sorted(srum_counts.items())),
+        "etl_events_read_back": dict(sorted(etl_counts.items())),
         "browser_events_read_back": dict(sorted(browser_counts.items())),
         "problems": problems[:50],
         "problem_count": len(problems),

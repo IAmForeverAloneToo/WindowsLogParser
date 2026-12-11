@@ -105,6 +105,11 @@ def expected_macb(o):
         # Connection Time" (.A..); WLP's "Start Time" is .A.., "End Time" and
         # EventTimestamp no letter (docs/srum.md)
         return ".A.." if o["srum"]["event"] in ("ConnectStartTime", "StartTime") else "...."
+    if a == "etl":
+        # WLP's own rows (Plaso has no ETL parser, docs/etl.md): the trace's
+        # "Start Time" is .A.., "End Time" and a record's "Recorded Time"
+        # carry no letter, under the mediator rules above
+        return ".A.." if o["etl"]["kind"] == "trace_start" else "...."
     if a in BROWSER_KIND_MACB_ARTIFACTS:
         # by the time description Plaso's browser plugins give each time
         # (docs/browser.md), under the mediator rules above; "Last Visited
@@ -190,7 +195,9 @@ def digest_lines(path):
 
 
 def locator_text(loc):
-    return " ".join("%s=%s" % (k, v) for k, v in loc.items() if v is not None)
+    # JSON true/false as WLP writes them
+    return " ".join("%s=%s" % (k, str(v).lower() if isinstance(v, bool) else v)
+                    for k, v in loc.items() if v is not None)
 
 
 def check(out, require):

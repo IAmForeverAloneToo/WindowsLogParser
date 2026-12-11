@@ -79,6 +79,12 @@ pub fn render(r: &ReportInput) -> String {
     );
     let _ = writeln!(
         o,
+        "- ETL trace log reader (buffers, record headers, TraceLogging, kernel Process and Image events): {} (`{}`)",
+        crate::etl::DECODER,
+        crate::etl::DECODER_SOURCE
+    );
+    let _ = writeln!(
+        o,
         "- Output verification: {}",
         if r.problems.is_empty() {
             "passed (timeline.jsonl and errors.jsonl were read back from disk and reconciled with every file's counts)"

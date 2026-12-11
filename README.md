@@ -21,7 +21,11 @@ alone and, when the `-wal` or a hot `-journal` was collected beside it, also as 
 see it, with every event saying which ([docs/browser.md](docs/browser.md)), and the System Resource
 Usage Monitor database (`SRUDB.dat`): per-application network, CPU, disk, energy and push
 notification records and network connections, with application names and users from the database's
-own id map and user names from the collected SOFTWARE hive ([docs/srum.md](docs/srum.md)).
+own id map and user names from the collected SOFTWARE hive ([docs/srum.md](docs/srum.md)), and
+ETW trace logs (`*.etl`): one event per record at its own time, with self-describing (TraceLogging)
+events and the kernel's process and image-load events decoded field by field, and every other
+provider's events kept with their header and the reason their payload is not decoded
+([docs/etl.md](docs/etl.md)).
 It records the time zone that the collected SYSTEM hive was set to, and uses it for one thing
 only: converting the times that SetupAPI, the firewall log and transcripts write in local time,
 which keep the time as written beside the UTC value. The analysis host's zone is never used.
@@ -234,6 +238,8 @@ scripts/fetch-samples.sh .samples-browser tests/fixtures/browser-samples.lock
 WLP_BROWSER_SAMPLES=.samples-browser cargo test --test browser_samples -- --include-ignored
 scripts/fetch-samples.sh .samples-srum tests/fixtures/srum-samples.lock   # needs 7z
 WLP_SRUM_SAMPLES=.samples-srum cargo test --test srum_samples -- --include-ignored
+scripts/fetch-samples.sh .samples-etl tests/fixtures/etl-samples.lock
+WLP_ETL_SAMPLES=.samples-etl cargo test --test etl_samples -- --include-ignored
 ```
 
 Write and finalization failures are tested by running out of disk space for real: the output goes
@@ -259,6 +265,7 @@ WLP_SMALL_VOLUME=/mnt/wlp-small WLP_PIVOT_SAMPLES=.samples-pivots cargo test --t
 - [docs/text-logs.md](docs/text-logs.md): PCA, SetupAPI, the Windows Firewall log, PowerShell transcripts and Defender detection history: why WLP reads them itself, local time conversion, and their verification against Plaso and a second reference.
 - [docs/browser.md](docs/browser.md): Chromium-family and Firefox databases: what is read, time encodings, write-ahead logs and hot journals, and their verification against Plaso and Hindsight.
 - [docs/srum.md](docs/srum.md): the SRUM database: why the ESE reader is `sootmark-ese`, what is read, times, names from the SOFTWARE hive, ESE logs, and the verification against Plaso, dissect.esedb and SrumECmd.
+- [docs/etl.md](docs/etl.md): ETL trace logs: why WLP has its own reader, the source of every structure, times, what is decoded and what is not and why, damage, and the verification against dissect.etl, etl-parser and Windows' tracerpt.
 - [docs/zip-input.md](docs/zip-input.md): reading a collection's ZIP in place, and the collector's metadata and log.
 - [docs/samples.md](docs/samples.md): sample provenance, hashes and redistribution terms.
 - [docs/verification.md](docs/verification.md): what was checked, how, the results, and what is not verified.

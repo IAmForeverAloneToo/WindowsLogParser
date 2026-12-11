@@ -292,6 +292,7 @@ fn tool_meta() -> Value {
             "defender_detection": {"decoder": crate::artifacts::DECODERS[4].0, "source": crate::artifacts::DECODERS[4].1},
             "zip": {"decoder": crate::zip_input::DECODER, "source": crate::zip_input::DECODER_SOURCE},
             "srum": {"decoder": crate::srum::DECODER, "source": crate::srum::DECODER_SOURCE},
+            "etl": {"decoder": crate::etl::DECODER, "source": crate::etl::DECODER_SOURCE},
             "browser_sqlite": {
                 "decoder": crate::browser::DECODER,
                 "source": crate::browser::DECODER_SOURCE,
@@ -929,7 +930,7 @@ fn run_inner(
             crate::artifacts::PREFETCH, crate::artifacts::LNK, crate::artifacts::JUMP_LIST, crate::artifacts::RECYCLE_BIN,
             crate::artifacts::PCA, crate::artifacts::SETUPAPI, crate::artifacts::FIREWALL_LOG,
             crate::artifacts::POWERSHELL_TRANSCRIPT, crate::artifacts::DEFENDER_DETECTION,
-            crate::srum::ARTIFACT,
+            crate::srum::ARTIFACT, crate::etl::ARTIFACT,
         ],
         "collections": collections,
         "time_zone": &time_zone,
@@ -1352,6 +1353,11 @@ fn process_one(
         r.input_changed |= r.entry.sha256.as_deref() != Some(&sha_before);
         return Ok(r);
     }
+    if crate::etl::has_etl_header(&d.abs) || crate::etl::has_etl_name(&d.rel) {
+        let mut r = process_etl(d, ev, sink)?;
+        r.input_changed |= r.entry.sha256.as_deref() != Some(&sha_before);
+        return Ok(r);
+    }
     let is_evtx =
         discover::has_evtx_magic(&d.abs).unwrap_or(false) || discover::has_evtx_extension(&d.rel);
     let mut shell_kind = None;
@@ -1388,7 +1394,7 @@ fn process_one(
                 Ok(k.artifact())
             }
             Ok(crate::artifacts::Detection::Unsupported(why)) => Err(why),
-            _ => Err("not a recognised artifact (no EVTX, $MFT, registry, Prefetch, LNK, jump list, Recycle Bin, SetupAPI, Windows Firewall log, PowerShell transcript or Defender DetectionHistory signature, not named like a PCA database, and not named like a USN journal); this release decodes EVTX, $MFT, USN journals, registry hives with their transaction logs, Prefetch, LNK, jump lists, Recycle Bin index files, PCA databases, SetupAPI logs, Windows Firewall logs, PowerShell transcripts, Defender DetectionHistory files, Chromium and Firefox browser databases (SQLite, recognised by their tables) and SRUM databases (ESE, recognised by SruDbIdMapTable)"),
+            _ => Err("not a recognised artifact (no EVTX, $MFT, registry, Prefetch, LNK, jump list, Recycle Bin, SetupAPI, Windows Firewall log, PowerShell transcript or Defender DetectionHistory signature, not named like a PCA database, and not named like a USN journal); this release decodes EVTX, $MFT, USN journals, registry hives with their transaction logs, Prefetch, LNK, jump lists, Recycle Bin index files, PCA databases, SetupAPI logs, Windows Firewall logs, PowerShell transcripts, Defender DetectionHistory files, Chromium and Firefox browser databases (SQLite, recognised by their tables), SRUM databases (ESE, recognised by SruDbIdMapTable) and ETL trace logs"),
         }
     };
     let artifact = match artifact {
@@ -1809,6 +1815,15 @@ fn reconcile(
                     && loc["table"].as_str().is_some()
                     && loc["row"].as_u64().is_some()
                     && loc["page"].as_u64().is_some()
+            }
+            // ETL: the buffer and the record's offset in it (and its file
+            // offset when the buffer is not compressed)
+            crate::etl::ARTIFACT => {
+                off = loc["item"].as_u64();
+                off.is_some()
+                    && loc["buffer"].as_u64().is_some()
+                    && loc["buffer_offset"].as_u64().is_some()
+                    && loc["record_offset"].as_u64().is_some()
             }
             // browser databases: the table and rowid, and which view
             a if crate::browser::ARTIFACTS.contains(&a) => {
@@ -2377,6 +2392,152 @@ fn process_sqlite(
         ));
     }
     Ok(out)
+}
+
+/// One ETL trace log (see `crate::etl`).
+fn process_etl(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<JobResult> {
+    use crate::etl::Outcome;
+    sink.reset();
+    let sha = discover::sha256_file(&d.abs).ok();
+    let source_id = discover::source_id(&d.rel, sha.as_deref().unwrap_or("unreadable"));
+    let src = SourceRef {
+        source_id: source_id.clone(),
+        relative_path: d.rel.clone(),
+        evidence_instance: ev.to_string(),
+        artifact: crate::etl::ARTIFACT,
+    };
+    let fail = |sink: &mut WorkerSink, code: &'static str, why: String| -> io::Result<JobResult> {
+        let mut ctx = evtx_source::Ctx {
+            src: &src,
+            sink: &mut *sink,
+            stats: FileStats::default(),
+        };
+        ctx.emit_error(
+            Severity::Error,
+            "read",
+            code,
+            why.clone(),
+            Locator::default(),
+        )?;
+        let mut e = plain_entry(
+            d,
+            ev,
+            source_id.clone(),
+            Disposition::Failed,
+            why,
+            sha.clone(),
+            None,
+        );
+        e.errors = 1;
+        Ok(JobResult {
+            entry: e,
+            input_changed: discover::sha256_file(&d.abs).ok() != sha,
+            collector: None,
+        })
+    };
+    if sha.is_none() {
+        let e = discover::sha256_file(&d.abs)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        return fail(sink, "read.failed", format!("cannot read file: {e}"));
+    }
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        crate::etl::process(&d.abs, &src, &mut *sink)
+    }));
+    let (stats, outcome) = match res {
+        Ok(r) => r?,
+        Err(p) => {
+            let msg = p
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "unknown panic".into());
+            let mut ctx = evtx_source::Ctx {
+                src: &src,
+                sink: &mut *sink,
+                stats: FileStats::default(),
+            };
+            ctx.emit_error(
+                Severity::Error,
+                "decode",
+                "wlp.decoder_panic",
+                format!("decoder panicked; file abandoned at this point: {msg}"),
+                Locator::default(),
+            )?;
+            (crate::artifacts::Stats::default(), Outcome::Etl)
+        }
+    };
+    match outcome {
+        Outcome::Unreadable(e) => {
+            return fail(sink, "read.failed", format!("cannot read file: {e}"))
+        }
+        Outcome::NotEtl(why) => {
+            return fail(
+                sink,
+                "etl.not_etl",
+                format!("named like an ETL trace log (*.etl) but {why}"),
+            )
+        }
+        Outcome::Empty(why) => {
+            let mut e = plain_entry(
+                d,
+                ev,
+                source_id.clone(),
+                Disposition::ParsedNoEvents,
+                why,
+                sha.clone(),
+                Some(crate::etl::ARTIFACT),
+            );
+            e.details = Some(stats);
+            return Ok(JobResult {
+                entry: e,
+                input_changed: discover::sha256_file(&d.abs).ok() != sha,
+                collector: None,
+            });
+        }
+        Outcome::Etl => {}
+    }
+    let (events, errors, warnings) = (sink.n_events, sink.n_errors, sink.n_warnings);
+    let (disposition, reason) = match (errors > 0, events > 0) {
+        (false, true) if warnings > 0 => (
+            Disposition::ParsedWithEvents,
+            "decoded; some providers' payloads are kept as hex because their manifest, MOF class or TMF is not in the file (see the manifest's etl.providers and errors.jsonl)".to_string(),
+        ),
+        (false, true) => (Disposition::ParsedWithEvents, "decoded".to_string()),
+        (false, false) => (
+            Disposition::ParsedNoEvents,
+            "decoded; the file holds no records".to_string(),
+        ),
+        (true, true) => (
+            Disposition::Partial,
+            format!("decoded with {errors} error(s); see errors.jsonl"),
+        ),
+        (true, false) => (
+            Disposition::Failed,
+            format!("no record could be read; {errors} error(s)"),
+        ),
+    };
+    let mut e = plain_entry(
+        d,
+        ev,
+        source_id.clone(),
+        disposition,
+        reason,
+        sha.clone(),
+        Some(crate::etl::ARTIFACT),
+    );
+    e.events = events;
+    e.errors = errors;
+    e.warnings = warnings;
+    e.first_event_time = stats.first_time.and_then(format_ticks);
+    e.last_event_time = stats.last_time.and_then(format_ticks);
+    e.details = Some(stats);
+    Ok(JobResult {
+        entry: e,
+        input_changed: discover::sha256_file(&d.abs).ok() != sha,
+        collector: None,
+    })
 }
 
 /// One SRUM database (see `crate::srum`); `sidecars` are the ESE files

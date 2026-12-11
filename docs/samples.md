@@ -6,7 +6,7 @@ No sample log, `$MFT`, USN journal or hive is committed to this repository.
 (registry value parsers), `tests/fixtures/shell-samples.lock` (Prefetch, LNK, jump lists, Recycle
 Bin), `tests/fixtures/logs-samples.lock` (PCA, SetupAPI, firewall log, transcripts, Defender) and
 `tests/fixtures/browser-samples.lock` with `tests/fixtures/browser-schema.lock` (browser databases)
-and `tests/fixtures/srum-samples.lock` (SRUM databases),
+`tests/fixtures/srum-samples.lock` (SRUM databases) and `tests/fixtures/etl-samples.lock` (ETL trace logs),
 each described in its own section below, pin every sample to an
 upstream commit, path, size and SHA-256, and `scripts/fetch-samples.sh` downloads them
 from that commit and refuses any file whose hash differs. Tests and CI use the fetched copies.
@@ -362,3 +362,25 @@ where WLP's SOFTWARE pairing rules look ([srum.md](srum.md#applications-and-user
 The header versions are what each database's own header records. As with the other sets, a code
 licence does not state terms for the sample files, so none is committed. What WLP reads from them
 and how the output is checked is in [srum.md](srum.md).
+
+## ETL samples
+
+`tests/fixtures/etl-samples.lock` pins 8 ETL files, fetched with `bash scripts/fetch-samples.sh
+.samples-etl tests/fixtures/etl-samples.lock`. `primitive-types.etl` is a member of a ZIP upstream:
+the lock pins the archive's SHA-256 and the member's. The counts are what WLP reads; dissect.etl
+reads the same number of records from every file ([etl.md](etl.md#verification)).
+
+| Local path | Upstream repository and commit, path | Code licence | What it covers |
+|---|---|---|---|
+| `etl-parser/AMSITrace.etl` | [airbus-cert/etl-parser](https://github.com/airbus-cert/etl-parser) `3474370f75fa75f90d642db7104e1cc70f85164b`, `tests/example/` | Apache-2.0 | Windows 10.0.18362, logger `AMSITraceSession`: 19 TraceLogging events of the AmsiTrace provider (each scan's engine and script text); the header records 3 events lost |
+| `etl-parser/BootPerfDiagLogger.etl` | the same | Apache-2.0 | 18362, the WDI boot trace (`PerfDiag Logger`, 22 MB, 143,821 records): kernel Process and Image events (24,106 decoded) and Thread, DiskIo, FileIo and Cc events (kept as hex) |
+| `etl-parser/ShutdownPerfDiagLogger.etl` | the same | Apache-2.0 | 18362, the WDI shutdown trace: Process events including version 5 Defunct with its exit time, Image events |
+| `etl-parser/NetTrace.etl` | the same | Apache-2.0 | 18362, a relogged `netsh trace` capture (55 MB): 43,290 Microsoft-Windows-NDIS-PacketCapture records and classic events, none decodable without their manifests |
+| `etl-parser/lxcore_kernel.etl` | the same | Apache-2.0 | 10.0.19041, WSL's `lxcore_kernel` logger: TraceLogging from Microsoft.Windows.Subsystem.LxCore |
+| `perfview/SelfDescribingSingleEvent.etl` | [microsoft/perfview](https://github.com/microsoft/perfview) `60db56b23ebf8995fcd202012c5ff070f1fb52ef`, `src/TraceEvent/TraceEvent.Tests/inputs/Regression/` | MIT | 10.0.22000, relogged: 2 of its 3 buffers compressed (MS-XCA Plain LZ77); one TraceLogging event with nested struct fields |
+| `perfview/primitive-types.etl` | the same, member of `src/TraceEvent/TraceEvent.Tests/inputs/primitive-types.etl.zip` | MIT | 10.0.19043: 5 TraceLogging events with an ANSI string, a boolean, a char, 16, 32 and 64-bit integers, a GUID, a FILETIME and a SYSTEMTIME each (the generator declares `int64_type` as UInt64, and WLP shows it as the file declares it) |
+| `krabsetw/powershell.etl` | [microsoft/krabsetw](https://github.com/microsoft/krabsetw) `d71d74e12ae7df09f6353e664bade9328fe09031`, `examples/NativeExamples/` | MIT | 10.0.22623, logger `usermode_trace`: 112 Microsoft-Windows-PowerShell (manifest) events, kept as hex |
+
+As with the other sets, a code licence does not state terms for the sample files, so none is
+committed. The Windows CI job also records three fresh traces on the runner
+([etl.md](etl.md#verification)); they are kept as a workflow artifact, not committed.

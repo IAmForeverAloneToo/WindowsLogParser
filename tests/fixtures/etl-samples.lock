@@ -1,0 +1,13 @@
+# Pinned public ETL (Event Trace Log) files. Not redistributed in this repository (see docs/samples.md):
+# scripts/fetch-samples.sh .samples-etl tests/fixtures/etl-samples.lock downloads them from the pinned
+# upstream commits and checks every SHA-256. Licences: airbus-cert/etl-parser Apache-2.0 (tests/example);
+# microsoft/perfview MIT (TraceEvent test inputs); microsoft/krabsetw MIT (examples).
+# columns: local repo commit path bytes sha256 [zip:<member>|<sha256 of the member>]
+etl-parser/AMSITrace.etl	airbus-cert/etl-parser	3474370f75fa75f90d642db7104e1cc70f85164b	tests/example/AMSITrace.etl	393216	ad3287ce38d0704f479626b52b84ebe413d486ad9a6777d3a3ec7efb52f5f7e1
+etl-parser/BootPerfDiagLogger.etl	airbus-cert/etl-parser	3474370f75fa75f90d642db7104e1cc70f85164b	tests/example/BootPerfDiagLogger.etl	22020096	983b53aecb4c29584967b7c1111f98f79eff991bee88cadd16b2a67bca7fadb8
+etl-parser/NetTrace.etl	airbus-cert/etl-parser	3474370f75fa75f90d642db7104e1cc70f85164b	tests/example/NetTrace.etl	55050240	18f927fbedd7c655e0ac946eab6ee590a31db6ba6e3f950ef31594694a7c2eda
+etl-parser/ShutdownPerfDiagLogger.etl	airbus-cert/etl-parser	3474370f75fa75f90d642db7104e1cc70f85164b	tests/example/ShutdownPerfDiagLogger.etl	3211264	91d5e8c962066abacd9b9433754c83c1dbda9f5dfac1a58b309a26f066cd54c5
+etl-parser/lxcore_kernel.etl	airbus-cert/etl-parser	3474370f75fa75f90d642db7104e1cc70f85164b	tests/example/lxcore_kernel.etl	24576	2ad61c29e8e22451a5861e940644f3b9931c7af758f11891cea06eefd8aa99ac
+perfview/SelfDescribingSingleEvent.etl	microsoft/perfview	60db56b23ebf8995fcd202012c5ff070f1fb52ef	src/TraceEvent/TraceEvent.Tests/inputs/Regression/SelfDescribingSingleEvent.etl	7403	4c312c63c7d366e12b908c49769943886c017497183733bc2c93b8d80e932c7c
+perfview/primitive-types.etl	microsoft/perfview	60db56b23ebf8995fcd202012c5ff070f1fb52ef	src/TraceEvent/TraceEvent.Tests/inputs/primitive-types.etl.zip	1016	7e1f6e04e23ba0fefa555cffa4142777b9f8c160c3ccd62cd8287b99c87838b7	zip:primitive-types.etl|66df3cefc602cf91718faecb290a6dd38e7a6e494fac37f4a9176f8e581af50b
+krabsetw/powershell.etl	microsoft/krabsetw	d71d74e12ae7df09f6353e664bade9328fe09031	examples/NativeExamples/powershell.etl	212992	da682ce23ce8afe3d81e5a773d2f77ddfd3525e23a3a09178be02f4b29c48051

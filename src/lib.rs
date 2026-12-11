@@ -6,6 +6,7 @@ pub mod artifacts;
 pub mod browser;
 pub mod collector;
 pub mod discover;
+pub mod etl;
 pub mod evtx_source;
 pub mod export;
 pub mod guard;

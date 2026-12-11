@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Compare WLP's ETL events with Windows' own reader, tracerpt.
+
+Usage (on Windows): compare_tracerpt.py WLP_OUT_DIR XML_DIR ETL_FILE...
+
+For each ETL file, XML_DIR/<file name>.xml must be what
+`tracerpt <file> -of XML -o <xml> -y` wrote. tracerpt reads the file
+through the Windows event tracing consumer API (OpenTrace/ProcessTrace) and
+renders each event with TDH, so it is an independent reading of the
+container, of the clock conversion and of the payloads, by Microsoft's code.
+
+Events are matched on (provider GUID, event id, opcode, version, process id,
+thread id, time): tracerpt delivers them in time order, WLP in file order,
+so they are compared as multisets. tracerpt prints TimeCreated with fewer
+digits than 100 ns on some versions, so WLP's time is cut to the digits
+tracerpt printed before comparing; the number of digits is reported.
+
+For events WLP decodes (TraceLogging, kernel Process and Image), every field
+both readers name is compared after normalising numbers (decimal and 0x
+hex compare as integers) and booleans; a field tracerpt renders in a form
+WLP does not write (for example an account name in place of a SID) is
+counted as not comparable and listed, never as equal.
+
+The log file header record is compared through WLP's trace_start event.
+Exit status 1 when an event or a value differs, or a file has no events in
+common.
+"""
+
+import collections
+import datetime
+import json
+import os
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+NS = "{http://schemas.microsoft.com/win/2004/08/events/event}"
+
+
+def local(tag):
+    return tag.rsplit("}", 1)[-1]
+
+
+def norm_time(s):
+    """ISO time from tracerpt -> (UTC 'YYYY-MM-DDTHH:MM:SS', fraction digits)."""
+    m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)?$", s or "")
+    if not m:
+        return None
+    base, frac, tz = m.group(1), m.group(2) or "", m.group(3) or "Z"
+    d = datetime.datetime.strptime(base, "%Y-%m-%dT%H:%M:%S")
+    if tz != "Z":
+        sign = 1 if tz[0] == "+" else -1
+        d -= sign * datetime.timedelta(hours=int(tz[1:3]), minutes=int(tz[4:6]))
+    return d.strftime("%Y-%m-%dT%H:%M:%S"), frac
+
+
+def num(v):
+    if v is None:
+        return None
+    v = v.strip()
+    try:
+        return int(v, 16) if v.lower().startswith("0x") else int(v)
+    except ValueError:
+        return None
+
+
+def norm_value(v):
+    if v is None:
+        return None
+    n = num(v)
+    if n is not None:
+        return n
+    low = v.strip().lower()
+    if low in ("true", "false"):
+        return low == "true"
+    return v.rstrip("\x00")
+
+
+def read_tracerpt(path):
+    events = []
+    for _, el in ET.iterparse(path, events=("end",)):
+        if local(el.tag) != "Event":
+            continue
+        sysel = el.find(NS + "System")
+        if sysel is None:
+            el.clear()
+            continue
+        g = lambda name: sysel.find(NS + name)
+        prov = g("Provider")
+        tc = g("TimeCreated")
+        ex = g("Execution")
+        data = {}
+        ed = el.find(NS + "EventData")
+        if ed is not None:
+            for d in ed:
+                if d.get("Name") is not None:
+                    data[d.get("Name")] = d.text or ""
+        ev = {
+            "guid": (prov.get("Guid") or "").upper() if prov is not None else "",
+            "provider": prov.get("Name") if prov is not None else None,
+            "event_id": num(g("EventID").text if g("EventID") is not None else None),
+            "version": num(g("Version").text if g("Version") is not None else None),
+            "opcode": num(g("Opcode").text if g("Opcode") is not None else None),
+            "pid": num(ex.get("ProcessID")) if ex is not None else None,
+            "tid": num(ex.get("ThreadID")) if ex is not None else None,
+            "time": tc.get("SystemTime") if tc is not None else None,
+            "data": data,
+        }
+        events.append(ev)
+        el.clear()
+    return events
+
+
+def key(guid, event_id, opcode, version, pid, tid, time):
+    return (guid, event_id, opcode, version, pid, tid, time)
+
+
+def main():
+    out, xml_dir, files = sys.argv[1], sys.argv[2], sys.argv[3:]
+    wlp = collections.defaultdict(list)
+    with open(os.path.join(out, "timeline.jsonl"), encoding="utf-8") as f:
+        for line in f:
+            v = json.loads(line)
+            if v["source"]["artifact"] != "etl" or v["etl"]["kind"] == "trace_end":
+                continue
+            wlp[os.path.basename(v["source"]["relative_path"])].append(v)
+    bad = 0
+    for path in files:
+        name = os.path.basename(path)
+        tr = read_tracerpt(os.path.join(xml_dir, name + ".xml"))
+        digits = collections.Counter(len((norm_time(e["time"]) or ("", ""))[1]) for e in tr)
+        prec = min(digits) if digits else 7
+        trk = collections.defaultdict(list)
+        unparsed_times = 0
+        for e in tr:
+            t = norm_time(e["time"])
+            if t is None:
+                unparsed_times += 1
+                continue
+            ts = t[0] + "." + t[1][:prec] if prec else t[0]
+            trk[key(e["guid"], e["event_id"], e["opcode"], e["version"], e["pid"], e["tid"], ts)].append(e)
+        matched = 0
+        only_wlp = []
+        compared = 0
+        equal = 0
+        not_comparable = collections.Counter()
+        diffs = []
+        for v in wlp[name]:
+            w = v["etl"]
+            t = v["time"]
+            if t["status"] != "valid":
+                only_wlp.append(f"item {v['locator']['item']}: time {t['status']}")
+                continue
+            base, frac = t["value"][:19], t["value"][20:27]
+            ts = base + "." + frac[:prec] if prec else base
+            header = w["kind"] == "trace_start"
+            guid = "{68FDD900-4A3E-11D1-84F4-0000F80464E3}" if header else (w.get("provider_guid") or "")
+            eid = 0 if header else (w.get("event_id") if w.get("event_id") is not None else 0)
+            op = 0 if header else w.get("opcode", 0)
+            ver = None if header else w.get("version")
+            k = key(guid, eid, op, ver, w.get("process_id"), w.get("thread_id"), ts)
+            cands = trk.get(k)
+            if not cands and header:
+                # The header's version as tracerpt reports it is not in WLP's
+                # trace_start body: match on everything else.
+                for kk, c in trk.items():
+                    if c and kk[0] == k[0] and kk[1:3] == k[1:3] and kk[4:] == k[4:]:
+                        cands = c
+                        break
+            if not cands:
+                only_wlp.append(f"item {v['locator']['item']} {w.get('provider', guid)} event {eid} opcode {op} v{ver} pid {w.get('process_id')} tid {w.get('thread_id')} at {t['value']}")
+                continue
+            e = cands.pop(0)
+            matched += 1
+            for fld in w.get("fields", []):
+                if fld["name"] not in e["data"]:
+                    not_comparable[f"field only in WLP: {fld['name']}"] += 1
+                    continue
+                theirs = e["data"][fld["name"]]
+                compared += 1
+                a, b = norm_value(fld["value"]), norm_value(theirs)
+                if fld["in_type"] == "SID" and not str(theirs).startswith("S-1-"):
+                    not_comparable[f"{fld['name']}: tracerpt renders {theirs!r} (not a SID string)"] += 1
+                    continue
+                if fld["in_type"] in ("FILETIME", "SYSTEMTIME") and isinstance(b, str):
+                    # Compare the instant; tracerpt prints its own format.
+                    na, nb = norm_time(str(a)), norm_time(b)
+                    if na and nb and na[0] == nb[0] and (na[1] + "0000000")[:len(nb[1])] == nb[1][:7]:
+                        equal += 1
+                        continue
+                if a == b:
+                    equal += 1
+                else:
+                    diffs.append(f"item {v['locator']['item']} ({w.get('event_name')}) {fld['name']}: WLP {fld['value']!r}, tracerpt {theirs!r}")
+        only_tr = [e for c in trk.values() for e in c]
+        ok = not diffs and not only_wlp and not only_tr and matched > 0
+        print(f"{name}: tracerpt {len(tr)} events, WLP {len(wlp[name])}; matched {matched} "
+              f"(time compared to {prec} fraction digits); {compared} field values compared, {equal} equal: "
+              + ("OK" if ok else "DIFFERS"))
+        if unparsed_times:
+            print(f"    {unparsed_times} tracerpt events with an unreadable TimeCreated")
+        for k2, n in sorted(not_comparable.items()):
+            print(f"    not comparable: {k2} ({n})")
+        for label, items in (("only in WLP", only_wlp), ("only in tracerpt", [
+                f"{e['provider']} {e['guid']} event {e['event_id']} opcode {e['opcode']} v{e['version']} pid {e['pid']} tid {e['tid']} at {e['time']}"
+                for e in only_tr]), ("differs", diffs)):
+            for s in items[:15]:
+                print(f"    {label}: {s}")
+            if len(items) > 15:
+                print(f"    {label}: ... {len(items) - 15} more")
+        bad += not ok
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -411,6 +411,18 @@ with Plaso (all 27,433 Plaso events, every value), each difference in a counted 
 CI only: the native Windows runs and the comparison with SrumECmd (all 41,239 of its rows, every
 compared value equal), which needs Windows' ESE.
 
+## ETL
+
+The checks and their results on the 8 pinned ETL files are in [etl.md](etl.md#verification). Run
+locally on Linux and in the `etl` workflow: the unit and synthetic damage tests (`tests/etl.rs`),
+the sample test (`tests/etl_samples.rs`, exact counts, times and values per file), the independent
+output check (`tools/verify_output.py`, all 204,410 ETL events re-read from their buffers), the
+l2tcsv and bodyfile export check with mactime, the comparison with dissect.etl (all 204,402
+records: raw time, exact FILETIME, ids, provider, header fields) and with etl-parser (every decoded
+TraceLogging, Process and Image value both read: 306,895 values). Run in CI only: the native
+Windows run and the comparison with Windows' own `tracerpt`, on the pinned samples and on three
+traces recorded on the runner with logman.
+
 ## ZIP input and collector metadata
 
 A collection read from its ZIP must give the outputs of the directory it extracts to. How that is
