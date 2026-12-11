@@ -13,7 +13,9 @@ to compare runs on different operating systems, binaries and settings.
 --input-may-differ also removes the manifest's "input" object, which
 describes the input itself (a directory, or a ZIP archive with its hash and
 member counts): use it to compare a run on a ZIP with a run on the directory
-the ZIP extracts to.
+the ZIP extracts to. It also leaves out report.md's "Disk image" section,
+which only a run on a disk image writes, so a run on an image can be compared
+with a run on the files copied out of it (tools/disk-image/reference_tree.py).
 Exit status 1 on any difference.
 """
 import hashlib
@@ -28,6 +30,16 @@ def digest(path):
         for block in iter(lambda: f.read(1 << 20), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def report_digest(path):
+    """SHA-256 of report.md without its "## Disk image" section."""
+    text = open(path, "rb").read()
+    start = text.find(b"\n## Disk image\n")
+    if start >= 0:
+        end = text.find(b"\n## ", start + 1)
+        text = text[: start + 1] + (text[end + 1 :] if end >= 0 else b"")
+    return hashlib.sha256(text).hexdigest()
 
 
 def main():
@@ -51,7 +63,10 @@ def main():
             print("%-30s MISSING in %s" % (name, a if not os.path.isfile(pa) else b))
             bad.append(name)
             continue
-        da, db = digest(pa), digest(pb)
+        if name == "report.md" and input_may_differ:
+            da, db = report_digest(pa), report_digest(pb)
+        else:
+            da, db = digest(pa), digest(pb)
         print("%-30s %s %s" % (name, da[:16], "same" if da == db else "DIFFERENT " + db[:16]))
         if da != db:
             bad.append(name)
@@ -60,6 +75,8 @@ def main():
     if input_may_differ:
         ma.pop("input", None)
         mb.pop("input", None)
+        for m in (ma, mb):  # report.md was compared above without its Disk image section
+            (m.get("outputs") or {}).pop("report.md", None)
     same = ma == mb
     print("%-30s %s" % ("manifest.json", "same (run metadata excluded)" if same else "DIFFERENT"))
     if not same:

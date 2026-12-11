@@ -35,6 +35,18 @@ rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled
 # ESE (JET Blue) database reader for SRUM's SRUDB.dat (see docs/srum.md). Exact
 # version; the library name is `ese`. No dependencies of its own.
 ese = { package = "sootmark-ese", version = "=0.1.1" }
+# Disk images read in place (see docs/disk-images.md and eval/disk-image):
+# E01 (EWF), raw and split raw with GPT/MBR partitions, NTFS, FAT and exFAT
+# volumes, and Volume Shadow Copies. Exact versions; the library names are
+# `sootmark_ewf`, `sootmark_vhdx`, `sootmark_disk` and `vss`.
+sootmark-ewf = "=0.1.3"
+sootmark-vhdx = "=0.1.4"
+sootmark-disk = "=0.5.0"
+vss = { package = "sootmark-vss", version = "=0.1.0" }
+# Legacy VHD (fixed, dynamic) and VMDK (every createType, delta chains);
+# library names `vhd` and `vmdk`.
+vhd-core = { version = "=0.1.4", default-features = false }
+vmdk-core = { version = "=0.8.4", default-features = false }
 # Outlook PST and OST reader (see docs/pst.md): Microsoft's outlook-pst 1.2.0
 # with fixes for real-world files and the Outlook 2013 OST layout, published
 # as outlook-pst-ost. Built from vendor/outlook-pst-ost: the published 1.3.0
@@ -56,6 +68,11 @@ yaml-rust2 = { version = "=0.13.2", default-features = false }
 # Regular expressions for Sigma's `re` modifier and wildcard patterns (already
 # in the dependency tree through other crates).
 regex = "1"
+
+# Spool files of sparse streams (a disk image's $UsnJrnl:$J) are written as
+# sparse files on Windows too (FSCTL_SET_SPARSE). Already in the tree via zip.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_IO", "Win32_System_Ioctl"] }
 
 # Test-only second references for the text logs and Defender DetectionHistory
 # (tests/logs_samples.rs); WLP's own readers are in src/artifacts. Exact

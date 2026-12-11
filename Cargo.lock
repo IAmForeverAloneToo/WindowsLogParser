@@ -671,6 +671,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
+dependencies = [
+ "cfg-if",
+ "digest",
+]
+
+[[package]]
 name = "md5"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1182,6 +1192,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
+name = "safe-read"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "736a7e46a222ed0f1f8724f0aa0d6a2e86d676cda2b35bcdd4d4e31f7b508f65"
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1365,10 +1381,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "sootmark-disk"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e94e84958ed3e0eb8866a2f82dcb5f62706a65d162fd40101e7ecbedd46807d8"
+dependencies = [
+ "sootmark-common",
+]
+
+[[package]]
 name = "sootmark-ese"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a4d9c42c816e3f6f07c5c4794cc1bd4661977e9b2443a894b3ae3adbbbe45bdf"
+
+[[package]]
+name = "sootmark-ewf"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4b37c68eabcc1117bb7004d62151af1166a21d249cbe1655ffdec97a9d0342f6"
+dependencies = [
+ "sootmark-common",
+]
 
 [[package]]
 name = "sootmark-prefetch"
@@ -1403,6 +1437,24 @@ name = "sootmark-usn"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a7719dd8f46cccfcf13d860cc697fe80759d62b6507afb8ef1b35425bb430804"
+dependencies = [
+ "sootmark-common",
+]
+
+[[package]]
+name = "sootmark-vhdx"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1201a80769932e8ca4c440634e556cfa620526030288e56c6447acf3b83a7bb"
+dependencies = [
+ "sootmark-common",
+]
+
+[[package]]
+name = "sootmark-vss"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b1ee15ec77023da63459124c4790de5dda43eefe4def8d9a68e800f4168e0a1"
 dependencies = [
  "sootmark-common",
 ]
@@ -1600,6 +1652,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "vhd-core"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a8736b584a2eea3020f41cad11f54f3e3966f5bc6285d8f1a1e5615474f31805"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "vmdk-core"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8677c2cd1ebb83ebc1df314a6e0e60450e23a83b61d0f7c11e067706848625cb"
+dependencies = [
+ "flate2",
+ "md-5",
+ "safe-read",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1772,12 +1846,19 @@ dependencies = [
  "serde_json",
  "sha2",
  "sootmark-defender",
+ "sootmark-disk",
  "sootmark-ese",
+ "sootmark-ewf",
  "sootmark-prefetch",
  "sootmark-recyclebin",
  "sootmark-shell",
  "sootmark-usn",
+ "sootmark-vhdx",
+ "sootmark-vss",
  "sootmark-winlogs",
+ "vhd-core",
+ "vmdk-core",
+ "windows-sys",
  "yaml-rust2",
  "zip",
 ]

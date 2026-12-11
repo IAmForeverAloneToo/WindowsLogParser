@@ -1,0 +1,279 @@
+# Disk images as input (src/image, docs/disk-images.md), checked against
+# references that share no code with WLP's readers:
+#   - the same files copied out of the image with The Sleuth Kit: WLP's
+#     output on the image must be byte-identical to its output on them, in
+#     all nine container forms of one disk (tools/disk-image/make-disk.sh)
+#   - every allocated file and stream against TSK, and every shadow copy
+#     against libvshadow then TSK (tools/disk-image/tsk_check.py)
+#   - Plaso's image_export (tools/disk-image/image_export_check.py)
+#   - Windows itself: a VHDX made by diskpart with a real shadow copy, the
+#     files hashed by Get-FileHash before and after, the USN journal read by
+#     fsutil (tools/disk-image/windows-vhdx.ps1, windows_check.py)
+# Kept out of ci.yml so the other input threads' CI changes do not collide.
+name: disk-image
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  linux:
+    name: Images made on Linux and dfVFS's images, against TSK, libvshadow and Plaso
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      # actions/checkout initialises a SHA-1 repository and cannot fetch from this
+      # SHA-256 repository, so check out with plain git instead.
+      - name: Check out (SHA-256 object format)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git log -1 --format='checked out %H %s'
+
+      - name: Install the pinned Rust toolchain and the image tools (test references only)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          sudo apt-get update -q
+          sudo apt-get install -y -q ntfs-3g fuse3 dosfstools mtools fdisk qemu-utils ewf-tools sleuthkit attr 7zip
+          for t in mkntfs ntfs-3g mkfs.vfat mcopy sfdisk qemu-img ewfacquire ewfexport fls icat mmls; do command -v $t; done
+
+      - name: Build
+        run: cargo build --locked --release
+
+      - name: Image tests built in the test (FAT in MBR as raw, VHD and VMDK; refusals)
+        run: cargo test --locked --release --test image
+
+      - name: Fetch pinned public samples (verified by SHA-256)
+        run: |
+          bash scripts/fetch-samples.sh .samples-image tests/fixtures/image-samples.lock
+          bash scripts/fetch-samples.sh .samples-image-tree tests/fixtures/image-tree.lock
+
+      - name: dfVFS image tests (shadow copies as dfVFS made them, container formats, refusals)
+        run: WLP_IMAGE_SAMPLES="$PWD/.samples-image" cargo test --locked --release --test image_samples -- --include-ignored
+
+      - name: A Windows-layout disk in nine container forms equals the same files copied out with TSK
+        run: |
+          D="$RUNNER_TEMP/disk"
+          # ntfs-3g mounts through FUSE, which needs root on the runner
+          sudo bash tools/disk-image/make-disk.sh .samples-image-tree "$D"
+          sudo chown -R "$(id -u):$(id -g)" "$D"
+          { grep -v '^#' tests/fixtures/image-tree.lock | cut -f1 | sed 's|^|p2/|'; echo 'p2/$MFT'; echo 'p1/Collected/System.evtx'; } > "$RUNNER_TEMP/want.txt"
+          python3 -I tools/disk-image/reference_tree.py "$D/disk.raw" "$RUNNER_TEMP/ref/disk" "$RUNNER_TEMP/want.txt"
+          set +e
+          ./target/release/wlp timeline "$RUNNER_TEMP/ref/disk" --out "$RUNNER_TEMP/out-ref"
+          rc=$?; set -e
+          test $rc -eq 3   # one sample EVTX has unreadable records, as in the folder tests
+          fail=0
+          for f in disk.E01 disk.001 disk.raw fixed.vhd dyn.vhd dyn.vhdx sparse.vmdk stream.vmdk split.vmdk; do
+            set +e
+            ./target/release/wlp timeline "$D/$f" --out "$RUNNER_TEMP/out-$f" --evidence-instance disk >/dev/null
+            rc=$?; set -e
+            echo "== $f: exit status $rc"
+            [ $rc -eq 3 ] || fail=1
+            python3 -I tools/compare_runs.py --input-may-differ "$RUNNER_TEMP/out-ref" "$RUNNER_TEMP/out-$f" || fail=1
+          done
+          sed -n '/^## Disk image/,/^## Registry/p' "$RUNNER_TEMP/out-disk.E01/report.md"
+          exit $fail
+
+      - name: One damaged E01 chunk fails the file it is in, and only that file
+        run: |
+          # the first of these offsets in the second segment that lands in a file's data
+          C="$RUNNER_TEMP/corrupt"
+          for off in 8000000 4000000 12000000 2000000; do
+            rm -rf "$C"; mkdir -p "$C"; cp "$RUNNER_TEMP"/disk/disk.E0* "$C/"
+            python3 -I -c 'import sys; o=int(sys.argv[2]); f=open(sys.argv[1],"r+b"); f.seek(o); b=f.read(1); f.seek(o); f.write(bytes([b[0]^0xff]))' "$C/disk.E02" $off
+            set +e; ./target/release/wlp timeline "$C/disk.E01" --out "$C/out" --evidence-instance disk; rc=$?; set -e
+            test $rc -eq 3
+            if grep -q '"image.file_unreadable"' "$C/out/errors.jsonl"; then echo "byte $off of disk.E02 flipped"; break; fi
+          done
+          python3 -I - "$RUNNER_TEMP/out-disk.E01" "$C/out" <<'EOF'
+          import json, sys
+          good = {f["relative_path"]: f for f in json.load(open(sys.argv[1] + "/manifest.json"))["files"]}
+          bad = {f["relative_path"]: f for f in json.load(open(sys.argv[2] + "/manifest.json"))["files"]}
+          errs = [json.loads(l) for l in open(sys.argv[2] + "/errors.jsonl")]
+          unread = [e["source"]["relative_path"] for e in errs if e["code"] == "image.file_unreadable"]
+          print("image.file_unreadable:", unread)
+          assert len(unread) == 1, unread
+          assert bad[unread[0]]["disposition"] == "failed"
+          assert set(good) == set(bad)
+          for p, f in good.items():
+              if p != unread[0]:
+                  assert bad[p]["sha256"] == f["sha256"], p
+          print("every other file read with the intact image's SHA-256:", len(good) - 1)
+          EOF
+
+      - name: Every file of the Windows-layout disk against TSK (--image-files all)
+        run: |
+          ./target/release/wlp timeline "$RUNNER_TEMP/disk/disk.raw" --out "$RUNNER_TEMP/out-all" --image-files all || test $? -eq 3
+          python3 -I tools/disk-image/tsk_check.py "$RUNNER_TEMP/out-all" "$RUNNER_TEMP/disk/disk.raw"
+
+      - name: An NTFS volume with compressed, sparse, fragmented and resident files, streams and a hard link, against TSK
+        run: |
+          sudo bash eval/disk-image/make-volume.sh "$RUNNER_TEMP/vol"
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/vol"
+          ./target/release/wlp timeline "$RUNNER_TEMP/vol/disk.raw" --out "$RUNNER_TEMP/out-vol" --image-files all
+          python3 -I tools/disk-image/tsk_check.py "$RUNNER_TEMP/out-vol" "$RUNNER_TEMP/vol/disk.raw"
+
+      - uses: actions/setup-python@v5
+        id: py313
+        with:
+          python-version: "3.13"
+
+      - name: Install Plaso 20261027 and its pinned dependencies, libvshadow-python among them (test reference only)
+        run: |
+          "${{ steps.py313.outputs.python-path }}" -m venv "$RUNNER_TEMP/plaso-venv"
+          "$RUNNER_TEMP/plaso-venv/bin/python" -m pip install -q -r tools/export-eval/requirements-plaso.txt
+          "$RUNNER_TEMP/plaso-venv/bin/image_export" --version || true
+          "$RUNNER_TEMP/plaso-venv/bin/python" -I -c 'import pyvshadow; print("pyvshadow", pyvshadow.get_version())'
+
+      - name: dfVFS's shadow-copy volume, every file of the live volume and both snapshots, against libvshadow + TSK and Plaso's image_export
+        run: |
+          V=.samples-image/dfvfs/vss.raw
+          ./target/release/wlp timeline "$V" --out "$RUNNER_TEMP/out-vss" --image-files all
+          "$RUNNER_TEMP/plaso-venv/bin/python" -I tools/disk-image/tsk_check.py "$RUNNER_TEMP/out-vss" "$V"
+          "$RUNNER_TEMP/plaso-venv/bin/image_export" --partitions all --vss_stores all --include_duplicates --unattended -w "$RUNNER_TEMP/ie-vss" "$V" > "$RUNNER_TEMP/ie-vss.log"
+          python3 -I tools/disk-image/image_export_check.py "$RUNNER_TEMP/out-vss" "$RUNNER_TEMP/ie-vss"
+
+      - name: The NTFS volume above and dfVFS's NTFS VHD and VHDX images against Plaso's image_export and TSK
+        run: |
+          "$RUNNER_TEMP/plaso-venv/bin/image_export" --partitions all --vss_stores all --include_duplicates --unattended -w "$RUNNER_TEMP/ie-vol" "$RUNNER_TEMP/vol/disk.raw" > "$RUNNER_TEMP/ie-vol.log"
+          python3 -I tools/disk-image/image_export_check.py "$RUNNER_TEMP/out-vol" "$RUNNER_TEMP/ie-vol"
+          for f in ntfs-fixed.vhd ntfs-dynamic.vhd ntfs-parent.vhd ntfs-fixed.vhdx ntfs-dynamic.vhdx ntfs-parent.vhdx; do
+            echo "== $f"
+            ./target/release/wlp timeline ".samples-image/dfvfs/$f" --out "$RUNNER_TEMP/out-$f" --image-files all
+            qemu-img convert -O raw ".samples-image/dfvfs/$f" "$RUNNER_TEMP/$f.raw"
+            python3 -I tools/disk-image/tsk_check.py "$RUNNER_TEMP/out-$f" "$RUNNER_TEMP/$f.raw"
+            "$RUNNER_TEMP/plaso-venv/bin/image_export" --partitions all --vss_stores all --include_duplicates --unattended -w "$RUNNER_TEMP/ie-$f" ".samples-image/dfvfs/$f" > "$RUNNER_TEMP/ie-$f.log"
+            python3 -I tools/disk-image/image_export_check.py "$RUNNER_TEMP/out-$f" "$RUNNER_TEMP/ie-$f"
+          done
+
+  windows:
+    name: A VHDX and shadow copy made by Windows, against Windows' own hashes and USN journal
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out (SHA-256 object format)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git config --global core.autocrlf false
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git log -1 --format='checked out %H %s'
+
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc -vV
+
+      - name: Build
+        run: cargo build --locked --release
+
+      - name: Image tests built in the test (native Windows)
+        run: cargo test --locked --release --test image
+
+      - name: Fetch the pinned samples laid out as a Windows volume (verified by SHA-256)
+        run: |
+          command -v 7z >/dev/null || export PATH="$PATH:/c/Program Files/7-Zip"
+          bash scripts/fetch-samples.sh .samples-image-tree tests/fixtures/image-tree.lock
+
+      - name: Make the VHDX with diskpart, take a shadow copy, change the volume, detach (wlp.exe must refuse the live shadow copy)
+        shell: pwsh
+        run: |
+          & tools\disk-image\windows-vhdx.ps1 -Tree "$PWD\.samples-image-tree" -Work "$env:RUNNER_TEMP\win" -Wlp "$PWD\target\release\wlp.exe"
+
+      - name: wlp.exe on the VHDX, checked against Get-FileHash, Win32_ShadowCopy and fsutil
+        run: |
+          W="$(cygpath -w "$RUNNER_TEMP/win")"
+          ./target/release/wlp.exe timeline "$W\\win.vhdx" --out "$W\\out" --evidence-instance win || test $? -eq 3
+          python -I tools/disk-image/windows_check.py "$W\\out" "$W"
+          sed -n '/^## Disk image/,/^## Registry/p' "$RUNNER_TEMP/win/out/report.md"
+          ./target/release/wlp.exe timeline "$W\\win.vhdx" --out "$W\\out-all" --evidence-instance win --image-files all || test $? -eq 3
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-vhdx
+          path: |
+            ${{ runner.temp }}/win/win.vhdx
+            ${{ runner.temp }}/win/*.json
+            ${{ runner.temp }}/win/usn.csv
+            ${{ runner.temp }}/win/out
+            ${{ runner.temp }}/win/out-all
+
+  windows-image-on-linux:
+    name: The Windows-made VHDX on Linux, against the Windows run, libvshadow + TSK and Plaso
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out (SHA-256 object format)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Install the pinned Rust toolchain and the image tools
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          sudo apt-get update -q && sudo apt-get install -y -q qemu-utils sleuthkit
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-vhdx
+          path: win
+
+      - name: Build
+        run: cargo build --locked --release
+
+      - name: The Linux build reads the VHDX exactly as the Windows build did
+        run: |
+          ./target/release/wlp timeline win/win.vhdx --out "$RUNNER_TEMP/out" --evidence-instance win || test $? -eq 3
+          python3 -I tools/compare_runs.py --input-may-differ win/out "$RUNNER_TEMP/out"
+          python3 -I tools/disk-image/windows_check.py "$RUNNER_TEMP/out" win
+
+      - uses: actions/setup-python@v5
+        id: py313
+        with:
+          python-version: "3.13"
+
+      - name: Install Plaso 20261027 and its pinned dependencies (test reference only)
+        run: |
+          "${{ steps.py313.outputs.python-path }}" -m venv "$RUNNER_TEMP/plaso-venv"
+          "$RUNNER_TEMP/plaso-venv/bin/python" -m pip install -q -r tools/export-eval/requirements-plaso.txt
+
+      - name: Every file of the live volume and the shadow copy against libvshadow + TSK and Plaso's image_export
+        run: |
+          ./target/release/wlp timeline win/win.vhdx --out "$RUNNER_TEMP/out-all" --evidence-instance win --image-files all || test $? -eq 3
+          python3 -I tools/compare_runs.py --input-may-differ win/out-all "$RUNNER_TEMP/out-all"
+          qemu-img convert -O raw win/win.vhdx "$RUNNER_TEMP/win.raw"
+          "$RUNNER_TEMP/plaso-venv/bin/python" -I tools/disk-image/tsk_check.py "$RUNNER_TEMP/out-all" "$RUNNER_TEMP/win.raw"
+          "$RUNNER_TEMP/plaso-venv/bin/image_export" --partitions all --vss_stores all --include_duplicates --unattended -w "$RUNNER_TEMP/ie" win/win.vhdx > "$RUNNER_TEMP/ie.log"
+          python3 -I tools/disk-image/image_export_check.py "$RUNNER_TEMP/out-all" "$RUNNER_TEMP/ie"
