@@ -422,6 +422,16 @@ records: raw time, exact FILETIME, ids, provider, header fields) and with etl-pa
 TraceLogging, Process and Image value both read: 531,667 values). Run in CI only: the native
 Windows run and the comparison with Windows' own `tracerpt`, on the pinned samples and on three
 traces recorded on the runner with logman (all 218,916 events matched; every compared value equal).
+## Outlook PST and OST
+
+The checks and their results on the 10 pinned stores are in [pst.md](pst.md#verification). Run
+locally on Linux: `tests/pst.rs` (header refusals with no sample), the sample and damage tests
+(`tests/pst_samples.rs`), the independent output check (`tools/verify_output.py`, all 10,758
+events), the l2tcsv export check, the comparison with libpff (every message, 42,938 values, no
+difference) and with libpst's `lspst` (the subjects of every message of the four stores it can
+list), and 202 damaged and edge-case copies (`tools/pst-eval/mutate.py`), 72 of them with valid
+CRCs over the damage, with no panic in a release or a debug build. Run in CI only: the native
+Windows runs (MSVC and MinGW builds, equal to Linux output).
 
 ## ZIP input and collector metadata
 

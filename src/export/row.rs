@@ -29,6 +29,9 @@ pub const DESC_LAST_VISITED: &str = "Last Visited Time";
 pub const DESC_EXPIRATION: &str = "Expiration Time";
 pub const DESC_LAST_USED: &str = "Last Used Time";
 pub const DESC_LAST_UPDATED: &str = "Last Update Time";
+pub const DESC_SENT: &str = "Sent Time";
+pub const DESC_SCHEDULED_START: &str = "Scheduled to start";
+pub const DESC_SCHEDULED_END: &str = "Scheduled to end";
 
 /// The event's time as recorded in `timeline.jsonl`.
 #[derive(Debug, Clone)]
@@ -310,6 +313,7 @@ pub fn from_event(v: &Value) -> Result<Row, String> {
         "defender_detection" => defender_detection(v, &mut row),
         "srum" => srum(v, &mut row),
         "etl" => etl(v, &mut row),
+        crate::pst::ARTIFACT => outlook_pst(v, &mut row),
         a if crate::browser::ARTIFACTS.contains(&a) => webhist(v, a, &mut row),
         _ => generic(v, &mut row),
     }
@@ -1178,6 +1182,68 @@ fn etl(v: &Value, row: &mut Row) {
         // The fields are in `desc`; an undecoded payload stays in the
         // timeline only.
         flatten("", o, &["fields", "payload_hex"], &mut row.extra);
+    }
+}
+
+/// Outlook PST/OST messages. Plaso has no PST or OST parser, so there is no
+/// Plaso data type to follow; the time descriptions are Plaso's own words
+/// where one fits (plaso/lib/definitions.py: "Sent Time" for the client's
+/// submit time, "Creation Time", "Content Modification Time", "Scheduled to
+/// start" and "Scheduled to end" for an appointment) and the property name
+/// for the delivery time, which has none. Source "Outlook PST/OST", short
+/// source EMAIL (WLP's choice; Plaso has none for mail stores).
+fn outlook_pst(v: &Value, row: &mut Row) {
+    let p = &v["outlook_pst"];
+    row.source_short = "EMAIL";
+    row.source_long = "Outlook PST/OST".into();
+    row.descriptions = vec![match p["kind"].as_str() {
+        Some("submitted") => DESC_SENT.into(),
+        Some("created") => DESC_CREATION.into(),
+        Some("modified") => DESC_MODIFICATION.into(),
+        Some("appointment_start") => DESC_SCHEDULED_START.into(),
+        Some("appointment_end") => DESC_SCHEDULED_END.into(),
+        _ => row.time.field.clone(),
+    }];
+    let class = p["message_class"].as_str().unwrap_or("");
+    let subject = text_of(&p["subject"]).unwrap_or_default();
+    row.short = format!("{class} {subject}").trim().to_string();
+    let mut desc = format!("Outlook item ({class})");
+    for (label, key) in [
+        ("Folder", "folder"),
+        ("Subject", "subject"),
+        ("From", "sender_name"),
+        ("From address", "sender_email_address"),
+        ("On behalf of", "sent_representing_name"),
+        ("To", "display_to"),
+        ("Cc", "display_cc"),
+        ("Bcc", "display_bcc"),
+        ("Location", "location"),
+        ("Message-ID", "internet_message_id"),
+    ] {
+        if let Some(t) = text_of(&p[key]) {
+            desc.push_str(&format!(" {label}: {t}"));
+        }
+    }
+    if let Some(n) = p["attachment_count"].as_u64().filter(|n| *n > 0) {
+        let names: Vec<String> = p["attachments"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| {
+                        text_of(&x["long_filename"]).or_else(|| text_of(&x["filename"]))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        desc.push_str(&format!(" Attachments: {n}"));
+        if !names.is_empty() {
+            desc.push_str(&format!(" ({})", names.join(", ")));
+        }
+    }
+    row.desc = desc;
+    row.label = format!("Outlook {class}").trim().to_string();
+    if let Some(o) = p.as_object() {
+        flatten("", o, &[], &mut row.extra);
     }
 }
 

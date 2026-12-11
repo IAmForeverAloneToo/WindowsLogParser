@@ -6,7 +6,8 @@ No sample log, `$MFT`, USN journal or hive is committed to this repository.
 (registry value parsers), `tests/fixtures/shell-samples.lock` (Prefetch, LNK, jump lists, Recycle
 Bin), `tests/fixtures/logs-samples.lock` (PCA, SetupAPI, firewall log, transcripts, Defender) and
 `tests/fixtures/browser-samples.lock` with `tests/fixtures/browser-schema.lock` (browser databases)
-`tests/fixtures/srum-samples.lock` (SRUM databases) and `tests/fixtures/etl-samples.lock` (ETL trace logs),
+and `tests/fixtures/srum-samples.lock` (SRUM databases), `tests/fixtures/pst-samples.lock`
+(Outlook PST and OST files) and `tests/fixtures/etl-samples.lock` (ETL trace logs),
 each described in its own section below, pin every sample to an
 upstream commit, path, size and SHA-256, and `scripts/fetch-samples.sh` downloads them
 from that commit and refuses any file whose hash differs. Tests and CI use the fetched copies.
@@ -384,3 +385,24 @@ reads the same number of records from every file ([etl.md](etl.md#verification))
 As with the other sets, a code licence does not state terms for the sample files, so none is
 committed. The Windows CI job also records three fresh traces on the runner
 ([etl.md](etl.md#verification)); they are kept as a workflow artifact, not committed.
+## Outlook PST and OST samples
+
+`tests/fixtures/pst-samples.lock` pins 10 stores, fetched with `bash scripts/fetch-samples.sh
+.samples-pst tests/fixtures/pst-samples.lock`. Two other public stores that were found were left
+out on content grounds: go-pst's
+`data/support.pst`, added upstream in a commit titled "Add Hacking Team datasets" (leaked mail),
+and pst-extractor's other OST, a personal-looking mailbox with no stated origin.
+
+| Local path | Upstream repository and commit, path | Code licence | What it covers |
+|---|---|---|---|
+| `go-32-bit.pst` | [mooijtech/go-pst](https://github.com/mooijtech/go-pst) `74d91fa0faec3830b4e2a6caa70df767d9656aed`, `data/32-bit.pst` | Apache-2.0 | the only ANSI store (wVer 14): one appointment; upstream does not say where it comes from |
+| `go-enron.pst` | the same, `data/enron.pst` | Apache-2.0 | Unicode, 2,178 messages of EDRM Enron mail, 168 attachments; the largest sample (28 MiB) |
+| `jl-dist-list.pst`, `jl-passworded.pst`, `jl-example-2013.ost` | [rjohnsondev/java-libpst](https://github.com/rjohnsondev/java-libpst) `f158a64acf2a0e46ac3bd699bc7a5a8da6c40d26`, `src/test/resources/` (`dist-list.pst`, `passworded.pst`, `example-2013.ost`) | Apache-2.0 / LGPL-3.0 | a distribution list, a contact, an appointment and free/busy data; a password-protected store; an OST with 4 KiB pages (wVer 36). java-libpst's own tests state facts about all three ([pst.md](pst.md#verification)) |
+| `pe-enron.pst`, `pe-test.ost`, `pe-testpdf.ost` | [epfromer/pst-extractor](https://github.com/epfromer/pst-extractor) `7d08ef9bc7112c23275fa948306c76bba6e24fba`, `src/__tests__/testdata/enron.pst`, `src/__tests__/testdata/pstextractortest@outlook.com.ost`, `example/testdata/pstextractortestpdf@outlook.com.ost` | MIT | 71 Enron messages; two OSTs (wVer 36) of the project's own test mailboxes: 329 appointments, meeting requests and responses, PDF, image and calendar attachments |
+| `ms-Empty.pst` | [microsoft/outlook-pst-rs](https://github.com/microsoft/outlook-pst-rs) `c27b280ae59b142f6c50b1c42ed9e79d84132732`, `crates/pst/examples/Empty.pst` | MIT | an empty store: folders, no messages |
+| `tika-testPST.pst` | [apache/tika](https://github.com/apache/tika) `6d8b859d7e2e4484ed50f2521d96710eca4e8350`, `tika-parsers/.../src/test/resources/test-documents/testPST.pst` | Apache-2.0 | 7 messages, French folder names, replies with subject prefixes, an attachment |
+
+No public store encrypted with Windows Information Protection (`bCryptMethod` 0x10) or with
+`wVer` 37 was found; `tools/pst-eval/mutate.py` makes those cases, and damaged copies, from the
+samples above. As with the other sets, a code licence does not state terms for the sample files,
+so none is committed.

@@ -79,6 +79,12 @@ pub fn render(r: &ReportInput) -> String {
     );
     let _ = writeln!(
         o,
+        "- Outlook PST and OST reader (messages, appointments, attachments and recipients; never bodies or attachment data): {} (`{}`)",
+        crate::pst::DECODER,
+        crate::pst::DECODER_SOURCE
+    );
+    let _ = writeln!(
+        o,
         "- ETL trace log reader (buffers, record headers, TraceLogging, kernel Process and Image events): {} (`{}`)",
         crate::etl::DECODER,
         crate::etl::DECODER_SOURCE

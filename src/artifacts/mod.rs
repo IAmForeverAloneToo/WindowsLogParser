@@ -294,6 +294,10 @@ pub struct Stats {
     /// with what was decoded (`crate::etl`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub etl: Option<serde_json::Value>,
+    /// Outlook PST and OST files: the header, the store and what was read
+    /// (`crate::pst`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pst: Option<serde_json::Value>,
     #[serde(skip)]
     pub first_time: Option<i64>,
     #[serde(skip)]

@@ -21,11 +21,15 @@ alone and, when the `-wal` or a hot `-journal` was collected beside it, also as 
 see it, with every event saying which ([docs/browser.md](docs/browser.md)), and the System Resource
 Usage Monitor database (`SRUDB.dat`): per-application network, CPU, disk, energy and push
 notification records and network connections, with application names and users from the database's
-own id map and user names from the collected SOFTWARE hive ([docs/srum.md](docs/srum.md)), and
+own id map and user names from the collected SOFTWARE hive ([docs/srum.md](docs/srum.md)),
 ETW trace logs (`*.etl`): one event per record at its own time, with self-describing (TraceLogging)
 events and the kernel's process and image-load events decoded field by field, and every other
 provider's events kept with their header and the reason their payload is not decoded
-([docs/etl.md](docs/etl.md)).
+([docs/etl.md](docs/etl.md)), and
+Outlook PST and OST files (ANSI and Unicode PSTs, OSTs with 4 KiB pages): every mail message,
+appointment, contact and other item with its folder, sender, recipients, attachment names and its
+submit, delivery, creation, modification and appointment times, never bodies or attachment data
+([docs/pst.md](docs/pst.md)).
 It records the time zone that the collected SYSTEM hive was set to, and uses it for one thing
 only: converting the times that SetupAPI, the firewall log and transcripts write in local time,
 which keep the time as written beside the UTC value. The analysis host's zone is never used.
@@ -240,6 +244,9 @@ scripts/fetch-samples.sh .samples-srum tests/fixtures/srum-samples.lock   # need
 WLP_SRUM_SAMPLES=.samples-srum cargo test --test srum_samples -- --include-ignored
 scripts/fetch-samples.sh .samples-etl tests/fixtures/etl-samples.lock
 WLP_ETL_SAMPLES=.samples-etl cargo test --test etl_samples -- --include-ignored
+scripts/fetch-samples.sh .samples-pst tests/fixtures/pst-samples.lock
+python3 -I tools/pst-eval/mutate.py .samples-pst .samples-pst-mutated 12
+WLP_PST_SAMPLES=.samples-pst WLP_PST_MUTATED=.samples-pst-mutated cargo test --test pst_samples -- --include-ignored
 ```
 
 Write and finalization failures are tested by running out of disk space for real: the output goes
@@ -266,6 +273,7 @@ WLP_SMALL_VOLUME=/mnt/wlp-small WLP_PIVOT_SAMPLES=.samples-pivots cargo test --t
 - [docs/browser.md](docs/browser.md): Chromium-family and Firefox databases: what is read, time encodings, write-ahead logs and hot journals, and their verification against Plaso and Hindsight.
 - [docs/srum.md](docs/srum.md): the SRUM database: why the ESE reader is `sootmark-ese`, what is read, times, names from the SOFTWARE hive, ESE logs, and the verification against Plaso, dissect.esedb and SrumECmd.
 - [docs/etl.md](docs/etl.md): ETL trace logs: why WLP has its own reader, the source of every structure, times, what is decoded and what is not and why, damage, and the verification against dissect.etl, etl-parser and Windows' tracerpt.
+- [docs/pst.md](docs/pst.md): Outlook PST and OST files: the decoder and its patch, what is read, events, damaged and encrypted stores, and the verification against libpff and libpst.
 - [docs/zip-input.md](docs/zip-input.md): reading a collection's ZIP in place, and the collector's metadata and log.
 - [docs/samples.md](docs/samples.md): sample provenance, hashes and redistribution terms.
 - [docs/verification.md](docs/verification.md): what was checked, how, the results, and what is not verified.

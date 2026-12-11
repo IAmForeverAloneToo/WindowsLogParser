@@ -858,6 +858,55 @@ def check_srum_event(h, o, f):
     return probs
 
 
+PST_TIME_FIELDS = {
+    "submitted": "PidTagClientSubmitTime", "delivered": "PidTagMessageDeliveryTime",
+    "created": "PidTagCreationTime", "modified": "PidTagLastModificationTime",
+    "appointment_start": "PidLidAppointmentStartWhole", "appointment_end": "PidLidAppointmentEndWhole",
+    "no_time": "none",
+}
+
+
+def check_pst_event(h, o, f):
+    """An Outlook PST/OST event against its file and its own body: the file
+    is a store ([MS-PST] 2.2.2.6 dwMagic !BDN), the node is a normal message
+    (NID type 0x04, section 2.2.2.1), the event kind names the property its
+    time came from, and the time is the one the body lists under that
+    property. The values are compared with libpff and libpst (tools/pst-eval)."""
+    probs = []
+    loc, b, t = o["locator"], o["outlook_pst"], o["time"]
+    h.seek(0)
+    if h.read(4) != b"!BDN":
+        return ["%s has no PST header" % f["relative_path"]]
+    if b.get("node_id") != loc.get("node_id"):
+        probs.append("body node_id differs from the locator")
+    nid = int(loc["node_id"], 16)
+    if nid & 0x1F != 0x04:
+        probs.append("node %s is not a normal message (NID type 0x%02X)" % (loc["node_id"], nid & 0x1F))
+    # The parent is what the node B-tree records; in a damaged store it may
+    # not be a folder, and then no folder path may be given for it.
+    if (b.get("folder") is not None and b.get("folder_node_id") is not None
+            and int(b["folder_node_id"], 16) & 0x1F not in (0x02, 0x03)):
+        probs.append("folder path given for %s, which is not a folder NID" % b["folder_node_id"])
+    field = PST_TIME_FIELDS.get(b["kind"])
+    if field is None or t.get("field") != field:
+        probs.append("kind %s with time field %s" % (b["kind"], t.get("field")))
+    elif b["kind"] == "no_time":
+        if t["status"] != "missing":
+            probs.append("no_time event with a time")
+        for k in ("submitted", "delivered", "created", "modified"):
+            if b["times"].get(PST_TIME_FIELDS[k]) is not None:
+                probs.append("no_time event but the body has %s" % PST_TIME_FIELDS[k])
+    elif t["status"] == "valid" and b["times"].get(field) != t["value"]:
+        probs.append("%s in the body is %r, the event time %r" % (field, b["times"].get(field), t["value"]))
+    elif t["status"] != "valid" and b["times"].get(field) is None:
+        probs.append("%s event with no %s in the body" % (b["kind"], field))
+    if b["attachment_count"] != len(b["attachments"]) + b["attachments_not_listed"]:
+        probs.append("attachment count does not add up")
+    if b["recipient_count"] != len(b["recipients"]) + b["recipients_not_listed"]:
+        probs.append("recipient count does not add up")
+    return probs
+
+
 BROWSER_ARTIFACTS = ("chromium_history", "chromium_cookies", "chromium_autofill", "chromium_extension_activity",
                      "firefox_places", "firefox_cookies", "firefox_downloads")
 WEBKIT_DIFF = 11644473600 * 10**7   # 1601 to 1970 in FILETIME ticks
@@ -1014,6 +1063,7 @@ def main(out, inp):
     srum_counts = collections.Counter()
     etl_counts = collections.Counter()
     etl_cache = EtlCache()
+    pst_counts = collections.Counter()
     browser_counts = collections.Counter()
     import tempfile
     browser_tmp = tempfile.mkdtemp(prefix="wlp-verify-sqlite-")
@@ -1065,6 +1115,9 @@ def main(out, inp):
             elif s.get("artifact") == "etl":
                 problems.extend("event line %d: %s" % (n, p) for p in check_etl_event(h, o, f, etl_cache))
                 etl_counts[o["etl"]["kind"]] += 1
+            elif s.get("artifact") == "outlook_pst":
+                problems.extend("event line %d: %s" % (n, p) for p in check_pst_event(h, o, f))
+                pst_counts[o["outlook_pst"]["kind"]] += 1
             else:
                 h.seek(loc["file_offset"])
                 hdr = h.read(24)
@@ -1084,7 +1137,7 @@ def main(out, inp):
                     if ft != o["written_time"].get("filetime") and o["written_time"]["status"] == "valid":
                         problems.append("event line %d: header FILETIME %d, event says %s" % (n, ft, o["written_time"].get("filetime")))
             for tk in ("time", "written_time"):
-                if tk not in o and s.get("artifact") in ("mft", "usn", "registry_hive", "srum", "etl") + SHELL_ARTIFACTS + LOG_ARTIFACTS + BROWSER_ARTIFACTS:
+                if tk not in o and s.get("artifact") in ("mft", "usn", "registry_hive", "srum", "outlook_pst", "etl") + SHELL_ARTIFACTS + LOG_ARTIFACTS + BROWSER_ARTIFACTS:
                     continue
                 t = o[tk]
                 if t["status"] == "valid":
@@ -1097,7 +1150,7 @@ def main(out, inp):
                     problems.append("event line %d: bad time status" % n)
             key = (0, o["time"]["filetime"]) if o["time"]["status"] == "valid" else (1, 0)
             # the new artifacts break ties by the event's index in its file
-            tie = loc["item"] if s.get("artifact") in SHELL_ARTIFACTS + LOG_ARTIFACTS + BROWSER_ARTIFACTS + ("srum", "etl") else loc["file_offset"]
+            tie = loc["item"] if s.get("artifact") in SHELL_ARTIFACTS + LOG_ARTIFACTS + BROWSER_ARTIFACTS + ("srum", "outlook_pst", "etl") else loc["file_offset"]
             key = key + (s["relative_path"].encode("utf-8"), tie)
             if prev is not None and key < prev:
                 problems.append("event line %d: out of order" % n)
@@ -1162,6 +1215,7 @@ def main(out, inp):
         "srum_events_read_back": dict(sorted(srum_counts.items())),
         "etl_events_read_back": dict(sorted(etl_counts.items())),
         "browser_events_read_back": dict(sorted(browser_counts.items())),
+        "outlook_pst_events_read_back": dict(sorted(pst_counts.items())),
         "problems": problems[:50],
         "problem_count": len(problems),
     }

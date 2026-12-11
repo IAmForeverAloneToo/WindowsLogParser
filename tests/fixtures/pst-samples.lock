@@ -1,0 +1,20 @@
+# Pinned public Outlook PST and OST files. Not redistributed in this repository (see docs/samples.md
+# and docs/pst.md): scripts/fetch-samples.sh .samples-pst tests/fixtures/pst-samples.lock downloads
+# them from the pinned upstream commits and checks every SHA-256. Repository licences:
+# mooijtech/go-pst Apache-2.0 (data/: the Enron store is EDRM Enron mail; upstream does not say
+# where 32-bit.pst comes from); rjohnsondev/java-libpst Apache-2.0 / LGPL-3.0 (test resources);
+# epfromer/pst-extractor MIT (test data: an EDRM Enron store and two test mailboxes of the
+# project's own outlook.com account); microsoft/outlook-pst-rs MIT (an empty store);
+# apache/tika Apache-2.0 (test document). No public store with Windows Information Protection
+# (bCryptMethod 0x10) or wVer 37 exists; tools/pst-eval/mutate.py makes those cases from these.
+# columns: local repo commit path bytes sha256
+go-32-bit.pst	mooijtech/go-pst	74d91fa0faec3830b4e2a6caa70df767d9656aed	data/32-bit.pst	65536	e1d6fc712ba5bc8df88a277ba54e8ccca5d5b78d74f92adb95fc079cf84d0b63
+go-enron.pst	mooijtech/go-pst	74d91fa0faec3830b4e2a6caa70df767d9656aed	data/enron.pst	28967936	a59557b74f0dd72c421db9093084558f34e6fc00ee8cb0032f6475f6dd592252
+jl-dist-list.pst	rjohnsondev/java-libpst	f158a64acf2a0e46ac3bd699bc7a5a8da6c40d26	src/test/resources/dist-list.pst	271360	c86841da106036b5abe5a2141dc7644cbb2bf8b504873515eb35a2efeb8c28ac
+jl-passworded.pst	rjohnsondev/java-libpst	f158a64acf2a0e46ac3bd699bc7a5a8da6c40d26	src/test/resources/passworded.pst	271360	e1085e210bc823fcfbdd1220da08b51423f3c39301c563a99dde71895f2af217
+jl-example-2013.ost	rjohnsondev/java-libpst	f158a64acf2a0e46ac3bd699bc7a5a8da6c40d26	src/test/resources/example-2013.ost	16818176	b18ff390d0c22273029ee580ab6025976af69a4f84e276d1b1c01a988650853d
+pe-enron.pst	epfromer/pst-extractor	7d08ef9bc7112c23275fa948306c76bba6e24fba	src/__tests__/testdata/enron.pst	13984768	6152489de3472be6f1f840935d34b6dbf5f62b025dd015929ea9cf66eb5a5b46
+pe-test.ost	epfromer/pst-extractor	7d08ef9bc7112c23275fa948306c76bba6e24fba	src/__tests__/testdata/pstextractortest@outlook.com.ost	16818176	daacd8d441428634e103b7c1e37fe1e5909256cc917551667049b5e84dfcf5f0
+pe-testpdf.ost	epfromer/pst-extractor	7d08ef9bc7112c23275fa948306c76bba6e24fba	example/testdata/pstextractortestpdf@outlook.com.ost	16818176	c914f1f9eea55da0eb3884d063acf18a109fcb34cdd7dda623770f117ff63918
+ms-Empty.pst	microsoft/outlook-pst-rs	c27b280ae59b142f6c50b1c42ed9e79d84132732	crates/pst/examples/Empty.pst	271360	c16ae985d12011ad510ccb3b10f19d61b0c3b3311fa4696fb56b87812bd8d5c5
+tika-testPST.pst	apache/tika	6d8b859d7e2e4484ed50f2521d96710eca4e8350	tika-parsers/tika-parsers-standard/tika-parsers-standard-modules/tika-parser-microsoft-module/src/test/resources/test-documents/testPST.pst	2302976	f2a6b1d2cad00f574e3d1c1211c4b1c854d6526caea77213adc3da92b7813ae3

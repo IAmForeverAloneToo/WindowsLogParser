@@ -110,6 +110,11 @@ def expected_macb(o):
         # "Start Time" is .A.., "End Time" and a record's "Recorded Time"
         # carry no letter, under the mediator rules above
         return ".A.." if o["etl"]["kind"] == "trace_start" else "...."
+    if a == "outlook_pst":
+        # docs/pst.md: "Creation Time" ...B, "Content Modification Time"
+        # M...; "Sent Time", "Scheduled to start/end" and the delivery time
+        # have no letter under Plaso's mediator rules
+        return {"created": "...B", "modified": "M..."}.get(o["outlook_pst"]["kind"], "....")
     if a in BROWSER_KIND_MACB_ARTIFACTS:
         # by the time description Plaso's browser plugins give each time
         # (docs/browser.md), under the mediator rules above; "Last Visited
