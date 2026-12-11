@@ -10,7 +10,7 @@ the samples they are tested on are in [samples.md](samples.md#prefetch-lnk-jump-
 |---|---|---|
 | `prefetch` | `SCCA` at offset 4 with format version 17, 23, 26, 30 or 31; or a name ending `.pf` with the `MAM\x04`/`MAM\x84` compressed header (Windows 8.1 and later) | sootmark-prefetch 0.1.1, which decompresses MAM (LZXPRESS Huffman) itself, so compressed files are read on Linux too |
 | `lnk` | the 20-byte shell link header: size `0x4C` and CLSID `00021401-0000-0000-C000-000000000046` ([MS-SHLLINK] 2.1), whatever the file is called | sootmark-shell 0.3.0, vendored with two fixes, and with one correction WLP makes on top (below) |
-| `jump_list` | a name ending `.automaticDestinations-ms` with the compound file signature, or `.customDestinations-ms` with format version 2 | sootmark-shell 0.3.0, as above |
+| `jump_list` | a name ending `.automaticDestinations-ms` with the compound file signature, or `.customDestinations-ms` with format version 2; or, under any name, format version 2 in the first 4 bytes and the footer signature `0xbabffbab` in the last 4 (the signature Plaso's `custom_destinations` parser matches). The last rule finds the temporary copies Explorer writes before renaming a custom jump list (`*.temp`, `*.customDestinations-ms~RF*.TMP`) | sootmark-shell 0.3.0, as above |
 | `recycle_bin` | a name starting `$I` whose header is version 1 (544 bytes) or version 2 (28 bytes plus the path); a name starting `INFO2` with 800-byte records | sootmark-recyclebin 0.1.0 |
 
 A file named like one of these that fails its check is reported `unsupported` with the reason

@@ -233,7 +233,7 @@ fn interpret(t: u32, size: u32, b: &[u8], notes: &mut Vec<String>) -> Option<ser
             let want = if t == 11 { 8 } else { 4 };
             if size as usize != want || b.len() != want {
                 notes.push(format!(
-                    "{} of {} byte(s) (declared {size}), not the {want} its type needs; no number given",
+                    "{} declared as {size} byte(s), not the {want} its type needs (the decoder returned {}); no number given",
                     type_name(t),
                     b.len()
                 ));
@@ -388,8 +388,22 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
     }
 
     fn library_logs(&mut self, what: &str, logs: &notatin::log::Logs, off: u64) -> io::Result<()> {
+        self.library_logs_except(what, logs, off, |_| false)
+    }
+
+    /// `library_logs`, leaving out the messages `skip` accepts.
+    fn library_logs_except(
+        &mut self,
+        what: &str,
+        logs: &notatin::log::Logs,
+        off: u64,
+        skip: impl Fn(&str) -> bool,
+    ) -> io::Result<()> {
         if let Some(v) = logs.get() {
             for l in v {
+                if skip(&l.text) {
+                    continue;
+                }
                 self.stats.decoder_warnings += 1;
                 self.warn(
                     "registry.decoder_warning",
@@ -540,14 +554,19 @@ impl<S: crate::evtx_source::Sink> WalkCtx<'_, '_, S> {
         let mut values = Vec::new();
         let mut raw_vals: Vec<(String, u32, u32, Vec<u8>, u64)> = Vec::new();
         for v in key.value_iter() {
-            self.library_logs(
+            let size = v.detail.data_size_raw() & 0x7FFF_FFFF;
+            // A value with no data (declared size 0) has no data cell, and
+            // its data offset is commonly 0xFFFFFFFF; the decoder still tries
+            // to read there and complains. Nothing is missing, so that
+            // message is not passed on.
+            self.library_logs_except(
                 &format!("value {:?} of key {disp:?}", v.detail.value_name()),
                 &v.logs,
                 v.file_offset_absolute as u64,
+                |text| size == 0 && text.contains("read_value_bytes_direct"),
             )?;
             let bytes = v.detail.value_bytes().unwrap_or_default();
             let t = v.detail.data_type_raw();
-            let size = v.detail.data_size_raw() & 0x7FFF_FFFF;
             let mut notes = Vec::new();
             if bytes.len() != size as usize {
                 notes.push(format!(

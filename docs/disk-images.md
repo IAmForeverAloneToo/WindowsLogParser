@@ -80,7 +80,7 @@ By default only the files WLP decodes are taken from each volume, chosen by path
 | `usn_journal` | `$Extend\$UsnJrnl`, stream `$J` |
 | `event_log` | `*.evtx` anywhere |
 | `registry` | `NTUSER.DAT`, `UsrClass.dat`, `Amcache.hve` anywhere; `SYSTEM`, `SOFTWARE`, `SAM`, `SECURITY`, `DEFAULT` in a `config` or `RegBack` folder; and the `.LOG`, `.LOG1`, `.LOG2` beside each |
-| `prefetch`, `lnk`, `jump_list` | `*.pf`, `*.lnk`, `*.automaticDestinations-ms`, `*.customDestinations-ms` anywhere |
+| `prefetch`, `lnk`, `jump_list` | `*.pf`, `*.lnk`, `*.automaticDestinations-ms`, `*.customDestinations-ms` anywhere, and every file in a `CustomDestinations` folder (Explorer's temporary copies; the decoder keeps only those with the custom jump list header and footer) |
 | `recycle_bin` | `$Recycle.Bin\<SID>\$I*`, and `INFO2` under `RECYCLER` or `RECYCLED` |
 | `pca`, `setupapi`, `firewall_log`, `powershell_transcript` | `PcaAppLaunchDic.txt`, `PcaGeneralDb0.txt`, `PcaGeneralDb1.txt`; `setupapi*.log`; `pfirewall.log*` and `*.log*` in a `Firewall` folder; `PowerShell_transcript.*.txt` |
 | `defender_detection_history` | everything under `Windows Defender\Scans\History\Service\DetectionHistory` |

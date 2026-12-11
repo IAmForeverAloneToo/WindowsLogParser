@@ -257,6 +257,17 @@ pub fn plan(hive: &BaseBlock, logs: &[LogCandidate]) -> ReplayPlan {
                 stop = Some("invalid hive bins data size in an entry".into());
                 break;
             }
+            if local != 0 && e.sequence_number <= local {
+                // An entry no newer than the last one applied is an old,
+                // already applied entry left in the log (Suhanov's
+                // specification, log entry notes 4 and 7): the log's new
+                // entries end here, as they normally do. Not a warning.
+                stop = Some(format!(
+                    "the next entry (sequence number {}) is an older one already applied, so the log's new entries end after {local}",
+                    e.sequence_number
+                ));
+                break;
+            }
             if local != 0 && e.sequence_number != local + 1 {
                 o.entry_warnings.push((
                     e.file_offset,
@@ -373,6 +384,41 @@ mod tests {
         assert_eq!(p.logs[0].entry_warnings.len(), 1);
         assert_eq!(p.expected_reported_sequence, Some(6));
         assert_eq!(p.hive_bins_data_size_after, 8192);
+    }
+
+    #[test]
+    fn an_older_entry_ends_the_log_without_a_warning_and_a_jump_warns() {
+        let hive = bb(5, 4, 0);
+        // 4, 5, 6 are new; the second 5 is an old entry left from an earlier round
+        let p = plan(
+            &hive,
+            &[log(
+                4,
+                vec![
+                    entry(4, true),
+                    entry(5, true),
+                    entry(6, true),
+                    entry(5, true),
+                ],
+            )],
+        );
+        assert_eq!(p.logs[0].entries_applied, 3);
+        assert!(p.logs[0].entry_warnings.is_empty());
+        assert_eq!(p.logs[0].status, LogStatus::Applied);
+        assert!(p.logs[0].detail.contains("older one already applied"));
+        assert_eq!(p.expected_reported_sequence, Some(6));
+        // 4, 5, then 9: entries 6 to 8 are missing, which is a warning
+        let p = plan(
+            &hive,
+            &[log(4, vec![entry(4, true), entry(5, true), entry(9, true)])],
+        );
+        assert_eq!(p.logs[0].entries_applied, 2);
+        assert_eq!(p.logs[0].entry_warnings.len(), 1);
+        assert_eq!(
+            p.logs[0].entry_warnings[0].1,
+            "registry.log_entry_sequence_gap"
+        );
+        assert_eq!(p.expected_reported_sequence, Some(5));
     }
 
     #[test]

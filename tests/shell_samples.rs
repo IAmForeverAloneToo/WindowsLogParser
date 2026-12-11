@@ -279,3 +279,104 @@ fn empty_missing_and_short_destlist_streams_are_named() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Explorer writes a custom jump list under a temporary name first
+/// (`<random>.temp`, or `~RF<hex>.TMP` for a replaced one); content detection
+/// reads those. A collection that holds the same jump list folders twice
+/// (a copy of `Recent` that includes them, and the folders again on their
+/// own) gets each file read once: the second copy is excluded with the name
+/// of the first.
+#[test]
+#[ignore = "needs the shell samples (scripts/fetch-samples.sh .samples-shell tests/fixtures/shell-samples.lock)"]
+fn temporary_custom_jump_lists_are_read_and_doubled_folders_once() {
+    let t = tree();
+    let root = tmp("shell-jl-copies");
+    let input = root.join("in");
+    let custom = t.join("ez-jumplist/dtformats/5afe4de1b92fc382.customDestinations-ms");
+    let auto = t.join("ez-jumplist/Win10/7e4dca80246863e3.automaticDestinations-ms");
+    let user = input.join("Users/u");
+    for top in ["RecentItems", "JumpLists"] {
+        for (dir, src, name) in [
+            (
+                "CustomDestinations",
+                &custom,
+                "5afe4de1b92fc382.customDestinations-ms",
+            ),
+            (
+                "AutomaticDestinations",
+                &auto,
+                "7e4dca80246863e3.automaticDestinations-ms",
+            ),
+        ] {
+            let d = user.join(top).join(dir);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::copy(src, d.join(name)).unwrap();
+        }
+    }
+    let cd = user.join("JumpLists/CustomDestinations");
+    std::fs::copy(&custom, cd.join("ABCDEFGHIJ0123456789.temp")).unwrap();
+    std::fs::copy(&custom, cd.join("~RF1a2b3c.TMP")).unwrap();
+    // The same jump list with one byte changed is not a copy: read in full.
+    let mut changed = std::fs::read(&auto).unwrap();
+    let last = changed.len() - 1;
+    changed[last] ^= 0xff;
+    std::fs::write(
+        user.join("RecentItems/AutomaticDestinations/1111111111111111.automaticDestinations-ms"),
+        &changed,
+    )
+    .unwrap();
+    std::fs::copy(
+        &auto,
+        user.join("JumpLists/AutomaticDestinations/1111111111111111.automaticDestinations-ms"),
+    )
+    .unwrap();
+
+    let out = root.join("out");
+    let o = run(&input, &out, &[]);
+    assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stderr));
+    let m = manifest(&out);
+    let events = |rel: &str| file(&m, rel)["events"].as_u64().unwrap();
+    let base_custom = "Users/u/JumpLists/CustomDestinations/5afe4de1b92fc382.customDestinations-ms";
+    let n_custom = events(base_custom);
+    assert!(n_custom > 0);
+    for rel in [
+        "Users/u/JumpLists/CustomDestinations/ABCDEFGHIJ0123456789.temp",
+        "Users/u/JumpLists/CustomDestinations/~RF1a2b3c.TMP",
+    ] {
+        assert_eq!(disposition_of(&m, rel), "parsed_with_events", "{rel}");
+        assert_eq!(file(&m, rel)["artifact"], "jump_list", "{rel}");
+        assert_eq!(events(rel), n_custom, "{rel}");
+    }
+    // JumpLists sorts before RecentItems, so the JumpLists copy is read.
+    for (first, second) in [
+        (
+            base_custom,
+            "Users/u/RecentItems/CustomDestinations/5afe4de1b92fc382.customDestinations-ms",
+        ),
+        (
+            "Users/u/JumpLists/AutomaticDestinations/7e4dca80246863e3.automaticDestinations-ms",
+            "Users/u/RecentItems/AutomaticDestinations/7e4dca80246863e3.automaticDestinations-ms",
+        ),
+    ] {
+        assert_eq!(disposition_of(&m, first), "parsed_with_events", "{first}");
+        assert_eq!(disposition_of(&m, second), "excluded", "{second}");
+        let reason = file(&m, second)["reason"].as_str().unwrap().to_string();
+        assert!(
+            reason.starts_with(&format!("byte-identical copy of {first}")),
+            "{reason}"
+        );
+    }
+    for rel in [
+        "Users/u/JumpLists/AutomaticDestinations/1111111111111111.automaticDestinations-ms",
+        "Users/u/RecentItems/AutomaticDestinations/1111111111111111.automaticDestinations-ms",
+    ] {
+        assert_eq!(disposition_of(&m, rel), "parsed_with_events", "{rel}");
+    }
+    // No event in the timeline comes from an excluded copy.
+    let ev = lines(&out.join("timeline.jsonl"));
+    assert!(!ev.iter().any(|e| {
+        let p = e["source"]["relative_path"].as_str().unwrap();
+        p.starts_with("Users/u/RecentItems/") && !p.contains("1111111111111111")
+    }));
+    let _ = std::fs::remove_dir_all(&root);
+}
