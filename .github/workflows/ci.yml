@@ -805,9 +805,56 @@ jobs:
           path: winbin/wlp-gnu.exe
           retention-days: 14
 
+  sigma-reference:
+    name: Sigma rules compared with Zircolite, Chainsaw and Hayabusa (pinned rules and samples)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out (SHA-256 object format)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git log -1 --format='checked out %H %s'
+
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      - name: Build release binary
+        run: cargo build --locked --release
+
+      - uses: actions/setup-python@v5
+        id: py313
+        with:
+          python-version: "3.13"
+
+      # Downloads EVTX-ATTACK-SAMPLES (tests/fixtures/sigma-samples.lock), SigmaHQ's rules,
+      # Zircolite with tools/sigma-eval/requirements-zircolite.txt, and the Chainsaw and
+      # Hayabusa releases, every one pinned by commit or SHA-256, and fails on any difference
+      # not listed in tests/fixtures/sigma-expected-differences.json (docs/sigma.md).
+      - name: WLP's Sigma hits against Zircolite, Chainsaw and Hayabusa
+        run: bash tools/sigma-eval/run-references.sh target/release/wlp "$RUNNER_TEMP/sigma-eval" "${{ steps.py313.outputs.python-path }}"
+
+      - name: Independent output check of the Sigma run's timeline
+        run: python3 -I tools/verify_output.py "$RUNNER_TEMP/sigma-eval/wlp-sigmahq" "$RUNNER_TEMP/sigma-eval/samples/eas"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-sigma-outputs
+          path: ${{ runner.temp }}/sigma-eval/wlp-sigmahq
+          retention-days: 14
+
   windows:
     name: Native Windows x64 tests and smoke run
-    needs: linux
+    needs: [linux, sigma-reference]
     runs-on: windows-2025
     timeout-minutes: 60
     defaults:
@@ -1209,6 +1256,26 @@ jobs:
           set -e
           test "$rc" -eq 3
           python -I tools/compare_runs.py "$RUNNER_TEMP/out-srum-win" "$RUNNER_TEMP/out-srum-gnu"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-sigma-outputs
+          path: linux-sigma-outputs
+
+      - name: Sigma rules natively on Windows (MSVC and cross-built exe), equal to the Linux run
+        run: |
+          W="$RUNNER_TEMP/sigma"; mkdir -p "$W"
+          bash scripts/fetch-samples.sh "$W/samples" tests/fixtures/sigma-samples.lock
+          git -c advice.detachedHead=false -c core.longpaths=true clone -q --depth 1 --branch r2026-07-01 https://github.com/SigmaHQ/sigma.git "$W/sigma"
+          test "$(git -C "$W/sigma" rev-parse HEAD)" = 552f3fee420ef232a8e5790c4fae591847e32347
+          args=(--sigma sigma/rules --sigma sigma/rules-threat-hunting --sigma sigma/rules-emerging-threats --sigma sigma/rules-dfir --sigma sigma/rules-compliance --sigma sigma/rules-placeholder)
+          exe="$PWD/target/release/wlp.exe"; gnu="$PWD/winbin/wlp-gnu.exe"
+          (cd "$W" && "$exe" timeline samples/eas --out out-msvc "${args[@]}")
+          python -I tools/verify_output.py "$W/out-msvc" "$W/samples/eas"
+          python -I tools/compare_runs.py linux-sigma-outputs "$W/out-msvc"
+          (cd "$W" && "$gnu" timeline samples/eas --out out-gnu "${args[@]}")
+          python -I tools/compare_runs.py "$W/out-msvc" "$W/out-gnu"
+          sed -n '/^## Sigma rules/,/^### Rules with hits/p' "$W/out-msvc/report.md"
 
       - uses: actions/download-artifact@v4
         with:

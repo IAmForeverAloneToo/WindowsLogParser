@@ -57,6 +57,8 @@ wlp timeline <input-directory | collection.zip> --out <output-directory> [option
   --sort-memory-mb <n>         memory for sorting before spilling to disk (default 256)
   --no-l2tcsv                  do not write timeline.l2t.csv
   --bodyfile                   also write timeline.body (TSK body file, UTC)
+  --sigma <file-or-directory>  run the Sigma rules there over the event log records
+                               (repeatable); writes sigma/hits.jsonl and sigma/rules.jsonl
   -h, --help / -V, --version
 ```
 
@@ -72,7 +74,7 @@ never followed.
 | Status | Meaning |
 |---:|---|
 | 0 | Complete. Every file was decoded or classified without errors. |
-| 3 | Complete, and the outputs are valid, but at least one input file failed or was only partly decoded, a directory could not be read, or a ZIP input had members that could not be read or were refused (unsafe or duplicate names), or could not be read at all. See `errors.jsonl` and `report.md`. |
+| 3 | Complete, and the outputs are valid, but at least one input file failed or was only partly decoded, a directory could not be read, or a ZIP input had members that could not be read or were refused (unsafe or duplicate names), or could not be read at all, or a `--sigma` rule document is not valid Sigma. See `errors.jsonl`, `report.md` and `sigma/rules.jsonl`. |
 | 2 | Failed. The outputs are not usable; `manifest.json` says `"status": "failed"` when it could be written. |
 | 64 | Usage error or refused location. Nothing was written. |
 
@@ -114,6 +116,17 @@ source ID, path and locator, the rules that matched and their chosen fields. `re
 summary and `manifest.json` the counts per rule and source. The rows are leads for an analyst,
 not detections. Every rule, its public sources and the evidence it was tested on are in
 [docs/pivots.md](docs/pivots.md).
+
+### Sigma rules
+
+With `--sigma <rules>` (a rule file or directory, repeatable), WLP runs the user's Sigma rules over
+the event log records of the timeline, offline. `sigma/hits.jsonl` has one row per rule and
+matching event, with the timeline line it came from (number and SHA-256), its source and locator;
+`sigma/rules.jsonl` lists every rule document as `evaluated`, `unsupported` (with the reason),
+`invalid` or `not_applicable`, with its hits and candidate events. Log sources and field names
+follow SigmaHQ's pySigma pipelines (Sysmon, and Security 4688 and 4689 for process rules). The
+hits were compared with Zircolite, Chainsaw and Hayabusa on SigmaHQ's rules and 278 public attack
+logs; every difference is explained in [docs/sigma.md](docs/sigma.md).
 
 ### Identity and location of every event and error
 
@@ -238,6 +251,7 @@ scripts/fetch-samples.sh .samples-browser tests/fixtures/browser-samples.lock
 WLP_BROWSER_SAMPLES=.samples-browser cargo test --test browser_samples -- --include-ignored
 scripts/fetch-samples.sh .samples-srum tests/fixtures/srum-samples.lock   # needs 7z
 WLP_SRUM_SAMPLES=.samples-srum cargo test --test srum_samples -- --include-ignored
+tools/sigma-eval/run-references.sh target/release/wlp .sigma-eval   # Sigma vs Zircolite, Chainsaw, Hayabusa (Linux x64)
 scripts/fetch-samples.sh .samples-pst tests/fixtures/pst-samples.lock
 python3 -I tools/pst-eval/mutate.py .samples-pst .samples-pst-mutated 12
 WLP_PST_SAMPLES=.samples-pst WLP_PST_MUTATED=.samples-pst-mutated cargo test --test pst_samples -- --include-ignored
@@ -266,6 +280,7 @@ WLP_SMALL_VOLUME=/mnt/wlp-small WLP_PIVOT_SAMPLES=.samples-pivots cargo test --t
 - [docs/text-logs.md](docs/text-logs.md): PCA, SetupAPI, the Windows Firewall log, PowerShell transcripts and Defender detection history: why WLP reads them itself, local time conversion, and their verification against Plaso and a second reference.
 - [docs/browser.md](docs/browser.md): Chromium-family and Firefox databases: what is read, time encodings, write-ahead logs and hot journals, and their verification against Plaso and Hindsight.
 - [docs/srum.md](docs/srum.md): the SRUM database: why the ESE reader is `sootmark-ese`, what is read, times, names from the SOFTWARE hive, ESE logs, and the verification against Plaso, dissect.esedb and SrumECmd.
+- [docs/sigma.md](docs/sigma.md): Sigma rules: outputs, field names, matching, log sources, and the comparison with Zircolite, Chainsaw and Hayabusa.
 - [docs/pst.md](docs/pst.md): Outlook PST and OST files: the decoder and its patch, what is read, events, damaged and encrypted stores, and the verification against libpff and libpst.
 - [docs/zip-input.md](docs/zip-input.md): reading a collection's ZIP in place, and the collector's metadata and log.
 - [docs/samples.md](docs/samples.md): sample provenance, hashes and redistribution terms.

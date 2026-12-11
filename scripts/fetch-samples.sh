@@ -24,8 +24,10 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 dest="${1:-$here/.samples}"
 lock="${2:-$here/tests/fixtures/samples.lock}"
 mkdir -p "$dest"
-if command -v sha256sum >/dev/null; then sha() { sha256sum "$1" | cut -d' ' -f1; }
-else sha() { shasum -a 256 "$1" | cut -d' ' -f1; }; fi
+# Hash from stdin: given a file name, sha256sum prefixes the line with a backslash when the name
+# holds one, which a Windows path such as $RUNNER_TEMP (D:\a\_temp) does.
+if command -v sha256sum >/dev/null; then sha() { sha256sum < "$1" | cut -d' ' -f1; }
+else sha() { shasum -a 256 < "$1" | cut -d' ' -f1; }; fi
 py=""
 for c in python3 python; do
   if command -v "$c" >/dev/null && "$c" -c 'import lzma' 2>/dev/null; then py="$c"; break; fi
