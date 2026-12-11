@@ -31,21 +31,16 @@ Every CI run of `.github/workflows/ci.yml` builds it; nothing is built by hand.
    any license outside a permissive set, or on a crate with no license text), and builds the zip
    with `tools/package_release.py`. Zip entries are sorted and carry the commit's time, so the
    same inputs give the same zip bytes; the job builds it twice and compares.
-3. The zip is kept as the workflow artifact **`wlp-windows-x64-release`** (90 days). Publishing a
-   GitHub Release or tag is a separate decision: a release request, `release/<tag>.json`, names
-   the CI run and artifact, the commit to tag and the expected SHA-256 of the zip and of
-   `wlp.exe`, with the notes beside it. When the request reaches `main`,
-   `.github/workflows/release.yml` downloads that exact artifact (it rebuilds nothing), checks the
-   hashes, the zip layout, and that the commit to tag has the same source tree as the commit the
-   zip was built from, then creates the tag and the release and reads both assets back. On a pull
-   request it runs every check and creates nothing.
-
-   GitHub will not let the workflow's own token create a tag on a commit whose
-   `.github/workflows` files differ from `main`'s, and that token can never be given the
-   `workflows` permission. So the tag is pushed with the repository secret **`RELEASE_TOKEN`**: a
-   fine-grained personal access token limited to this repository, with *Contents* and
-   *Workflows* set to read and write. Without that secret, the tag must already exist at the
-   requested commit, and the workflow then only creates the release on it.
+3. The zip is kept as the workflow artifact **`wlp-windows-x64-release`** (90 days).
+4. **Releases.** `.github/workflows/release.yml` publishes a GitHub pre-release. Start it from the
+   Actions tab ("Run workflow" on `main`, with the tag), or merge a release request,
+   `release/<tag>.json`, to `main`. It runs the whole of CI above on `main`'s latest commit,
+   checks that the tag matches the version in `Cargo.toml` and that neither the tag nor the
+   release exists yet, takes that run's zip, checks it again with `tools/package_release.py`,
+   and creates the tag on that commit and the pre-release with the zip and its `.sha256`. The
+   notes are `release/<tag>.md` (if present) followed by the commit, the CI run and both SHA-256
+   values. It then downloads the assets again and compares their hashes. A by-hand check on a PC
+   is not required before a pre-release.
 
 ## How the release is checked
 
@@ -77,6 +72,11 @@ and no Rust toolchain is used. On each:
   repository (its x64 Windows images are Windows Server; the Windows 11 Desktop image exists only
   for paid larger runners of organizations). Windows 11 is covered only on ARM64, with `wlp.exe`
   emulated. Windows 10 was checked by hand once (below); later builds are not re-checked there.
+- **Code signing.** `wlp.exe` is not signed. Windows SmartScreen may warn when it is started from
+  Explorer after a download; running it from a PowerShell or Command Prompt window is the
+  expected use.
+- **WLP's own license.** The repository has no license file yet; `THIRD-PARTY-LICENSES.txt` covers
+  only the third-party code in `wlp.exe`.
 
 ## Checked on a Windows 10 PC
 
@@ -88,12 +88,7 @@ On 2026-12-10 the 0.1.0 zip from CI run
 `wlp.exe --version` ran, and the PC check exited 0 with `wlp: complete: 1 file(s), 2261
 event(s)`; the sample, `timeline.jsonl` (`7d243d8f…`) and `report.md` (`8643d8b2…`, the 0.1.0
 value) hashes all matched. That PC's output is byte-for-byte the output of Linux and of the CI
-Windows runners for that input.
-- **Code signing.** `wlp.exe` is not signed. Windows SmartScreen may warn when it is started from
-  Explorer after a download; running it from a PowerShell or Command Prompt window is the
-  expected use.
-- **WLP's own license.** The repository has no license file yet; `THIRD-PARTY-LICENSES.txt` covers
-  only the third-party code in `wlp.exe`.
+Windows runners for that input. Pre-releases built later were not re-checked on that PC.
 
 ## Check it on your own Windows 10 or 11 PC
 
