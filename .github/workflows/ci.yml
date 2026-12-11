@@ -20,6 +20,8 @@ env:
   # yarp (GPL-3.0) is a registry test reference only; WLP never runs or links it.
   YARP: "git+https://github.com/msuhanov/yarp@125729d78cc1a72cda47e8e5d8ead260ee46a46c"
   # Plaso (Apache-2.0) is the l2tcsv and bodyfile reference only; WLP never runs or links it.
+  # libpff (pypff, LGPL-3.0) is the Outlook PST/OST reference only; WLP never runs or links it.
+  LIBPFF_PYTHON: "libpff-python==20261030 --hash=sha256:4c8ac02a2df557feddb367a1e06086ea1e206520a69c95559aeefd6d02a6a059"
   # Every package is pinned in tools/export-eval/requirements-plaso.txt.
 
 jobs:
@@ -61,8 +63,15 @@ jobs:
             691837f160c4f7b0366879322aa17dae2c01606a4f02109e73aa4c6a9742998c libfsntfs1t64_20200921-2.1build1_amd64.deb \
             | sha256sum -c -
           sudo apt-get install -y -q ./libfsntfs-utils_20200921-2.1build1_amd64.deb ./libfsntfs1t64_20200921-2.1build1_amd64.deb
+          # libpst's lspst is the second Outlook PST reference (tests only), pinned the same way
+          apt-get download pst-utils=0.6.76-1.1build1 libpst4t64=0.6.76-1.1build1
+          printf '%s  %s\n' \
+            aadfc35b93b4aa3a0659a016191f83821d9eee5fc3aa8a9887833a212332b7b5 pst-utils_0.6.76-1.1build1_amd64.deb \
+            e29e17dc3a7d7944e48c26a14f25991dcb3b668cc4e4f19f506d102b7797c075 libpst4t64_0.6.76-1.1build1_amd64.deb \
+            | sha256sum -c -
+          sudo apt-get install -y -q ./pst-utils_0.6.76-1.1build1_amd64.deb ./libpst4t64_0.6.76-1.1build1_amd64.deb
 
-      - name: The vendored sootmark-shell is the published 0.3.0 crate plus vendor/sootmark-shell.patch only
+      - name: The vendored sootmark-shell and outlook-pst-ost are the published crates plus their vendor/*.patch only
         run: bash scripts/check-vendor.sh
 
       - name: Format and lint
@@ -86,17 +95,22 @@ jobs:
           # Some SRUM samples are inside 7-Zip archives upstream (each member pinned by SHA-256)
           command -v 7z >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q 7zip; }
           bash scripts/fetch-samples.sh .samples-srum tests/fixtures/srum-samples.lock
+          bash scripts/fetch-samples.sh .samples-pst tests/fixtures/pst-samples.lock
+          # damaged and edge-case copies of the PST/OST samples (seeded, the same on every platform)
+          python3 -I tools/pst-eval/mutate.py .samples-pst .samples-pst-mutated 12
 
       - name: Fetch pinned public USN journal samples and build their evidence tree (verified by SHA-256)
         run: |
           bash scripts/fetch-samples.sh .usn-samples/fetched tests/fixtures/usn-samples.lock
           FSNTFSINFO_OUT="$RUNNER_TEMP/fsntfsinfo-plaso.txt" bash scripts/prepare-usn-samples.sh .usn-samples/fetched .usn-samples/tree
 
-      - name: Sample tests (EVTX mixed tree, determinism, write failure; USN sample journals and damage; registry Windows-recovered hive, mixed tree, determinism; analyst pivots on attack and benign samples; Prefetch, LNK, jump lists, Recycle Bin; PCA, SetupAPI, firewall log, PowerShell transcripts, Defender DetectionHistory; Chromium and Firefox databases; SRUM databases, their ZIP and damaged copies)
+      - name: Sample tests (EVTX mixed tree, determinism, write failure; USN sample journals and damage; registry Windows-recovered hive, mixed tree, determinism; analyst pivots on attack and benign samples; Prefetch, LNK, jump lists, Recycle Bin; PCA, SetupAPI, firewall log, PowerShell transcripts, Defender DetectionHistory; Chromium and Firefox databases; SRUM databases, their ZIP and damaged copies; Outlook PST and OST stores and damaged copies)
         env:
           WLP_SAMPLES: ${{ github.workspace }}/.samples
           WLP_BROWSER_SAMPLES: ${{ github.workspace }}/.samples-browser
           WLP_SRUM_SAMPLES: ${{ github.workspace }}/.samples-srum
+          WLP_PST_SAMPLES: ${{ github.workspace }}/.samples-pst
+          WLP_PST_MUTATED: ${{ github.workspace }}/.samples-pst-mutated
           WLP_SHELL_SAMPLES: ${{ github.workspace }}/.samples-shell
           WLP_LOGS_SAMPLES: ${{ github.workspace }}/.samples-logs
           WLP_PIVOT_SAMPLES: ${{ github.workspace }}/.samples-pivots
@@ -287,6 +301,44 @@ jobs:
           "$RUNNER_TEMP/dissect-esedb-venv/bin/python" -I tools/srum-eval/dissect_srum.py "$RUNNER_TEMP/out-srum-linux" .samples-srum \
             --expect tests/fixtures/srum-dissect-expected.json
 
+      - name: Run wlp on the Outlook PST and OST samples (expect exit 0), check the output independently, and compare every value with libpff and the subjects with libpst
+        run: |
+          ./target/release/wlp timeline .samples-pst --out "$RUNNER_TEMP/out-pst-linux" --evidence-instance pst-samples --bodyfile
+          cat "$RUNNER_TEMP/out-pst-linux/report.md"
+          python3 -I tools/verify_output.py "$RUNNER_TEMP/out-pst-linux" .samples-pst
+          python3 -I tools/verify_pivots.py "$RUNNER_TEMP/out-pst-linux" src/pivots/rules.json
+          python3 -m venv "$RUNNER_TEMP/pypff-venv"
+          echo "$LIBPFF_PYTHON" > "$RUNNER_TEMP/req-pff.txt"
+          "$RUNNER_TEMP/pypff-venv/bin/python" -m pip install -q --no-binary :all: --require-hashes -r "$RUNNER_TEMP/req-pff.txt"
+          R="$RUNNER_TEMP/pst-ref"; mkdir -p "$R"
+          pairs=()
+          for f in .samples-pst/*; do
+            b=$(basename "$f")
+            "$RUNNER_TEMP/pypff-venv/bin/python" -I tools/pst-eval/pypff_pst.py "$f" > "$R/$b.jsonl"
+            pairs+=("$b=$R/$b.jsonl")
+          done
+          python3 -I tools/pst-eval/compare.py "$RUNNER_TEMP/out-pst-linux" "${pairs[@]}" > "$R/compare.json" || { cat "$R/compare.json"; exit 1; }
+          python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); [print(k, v["wlp_messages"], v["values_compared"], v["differences"]) for k, v in d.items()]' "$R/compare.json"
+          # lspst lists every message of these four; it cannot read the wVer 36 OSTs
+          # or passworded.pst, and lists dist-list.pst's contact by name, so those are not compared
+          lspairs=()
+          for b in go-32-bit.pst go-enron.pst pe-enron.pst tika-testPST.pst; do
+            lspst ".samples-pst/$b" > "$R/$b.lspst.txt"
+            lspairs+=("$b=$R/$b.lspst.txt")
+          done
+          python3 -I tools/pst-eval/lspst_compare.py "$RUNNER_TEMP/out-pst-linux" "${lspairs[@]}"
+
+      - name: Damaged and edge-case PST/OST copies (CRC-valid damage included) end in bounded time and memory, with every event still matching its file
+        run: |
+          set +e
+          timeout 600 python3 -I tools/peak_rss.py 1024 -- ./target/release/wlp timeline .samples-pst-mutated --out "$RUNNER_TEMP/out-pst-mutated" --evidence-instance pst-damaged
+          rc=$?
+          set -e
+          test "$rc" -eq 0
+          python3 -I tools/verify_output.py "$RUNNER_TEMP/out-pst-mutated" .samples-pst-mutated > "$RUNNER_TEMP/out-pst-mutated-check.json" || { cat "$RUNNER_TEMP/out-pst-mutated-check.json"; exit 1; }
+          if grep -q '"wlp.decoder_panic"' "$RUNNER_TEMP/out-pst-mutated/errors.jsonl"; then echo "a decoder panicked"; exit 1; fi
+          python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m["status"], m["totals"])' "$RUNNER_TEMP/out-pst-mutated/manifest.json"
+
       - name: Damaged copies of the Prefetch, LNK, jump list and Recycle Bin samples end in bounded time, with every event still matching the bytes
         run: |
           python3 -I tools/shell-eval/mutate.py .samples-shell "$RUNNER_TEMP/shell-mutated" 12
@@ -299,7 +351,7 @@ jobs:
           python3 -I tools/verify_output.py "$RUNNER_TEMP/out-shell-mutated" "$RUNNER_TEMP/shell-mutated" > "$RUNNER_TEMP/out-shell-mutated-check.json" || { cat "$RUNNER_TEMP/out-shell-mutated-check.json"; exit 1; }
           python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m["status"], m["totals"])' "$RUNNER_TEMP/out-shell-mutated/manifest.json"
 
-      - name: Registry, USN, shell, browser and SRUM sample trees as ZIPs equal their directory runs
+      - name: Registry, USN, shell, browser, SRUM and PST sample trees as ZIPs equal their directory runs
         run: |
           Z="$RUNNER_TEMP/zips"; mkdir -p "$Z"
           (cd .samples-registry/input && zip -qr -X "$Z/registry.zip" .)
@@ -335,6 +387,9 @@ jobs:
           set -e
           test "$rc" -eq 3
           python3 -I tools/compare_runs.py --input-may-differ "$RUNNER_TEMP/out-srum-linux" "$RUNNER_TEMP/out-srum-zip"
+          python3 -I tools/zip_tree.py .samples-pst "$Z/pst.zip"
+          ./target/release/wlp timeline "$Z/pst.zip" --out "$RUNNER_TEMP/out-pst-zip" --evidence-instance pst-samples --bodyfile
+          python3 -I tools/compare_runs.py --input-may-differ "$RUNNER_TEMP/out-pst-linux" "$RUNNER_TEMP/out-pst-zip"
 
       - name: Compare with yarp key by key, Windows-recovered hives and published time-zone values
         run: |
@@ -378,7 +433,7 @@ jobs:
 
       - name: Check the l2tcsv and bodyfile exports independently, and read every bodyfile with mactime
         run: |
-          for o in out-linux out-synth out-usn-linux out-reg-linux out-art-linux out-shell-linux out-logs-linux out-logs-nozone out-br-linux out-brsyn-linux out-srum-linux; do
+          for o in out-linux out-synth out-usn-linux out-reg-linux out-art-linux out-shell-linux out-logs-linux out-logs-nozone out-br-linux out-brsyn-linux out-srum-linux out-pst-linux; do
             echo "== $o"
             python3 -I tools/verify_exports.py "$RUNNER_TEMP/$o" --require l2tcsv,bodyfile > "$RUNNER_TEMP/$o-exports.json" || { cat "$RUNNER_TEMP/$o-exports.json"; exit 1; }
             python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print({k: (v["rows"], v["skipped"]) for k, v in d["exports"].items()})' "$RUNNER_TEMP/$o-exports.json"
@@ -704,6 +759,19 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
+          name: linux-pst-outputs
+          path: |
+            ${{ runner.temp }}/out-pst-linux/timeline.jsonl
+            ${{ runner.temp }}/out-pst-linux/errors.jsonl
+            ${{ runner.temp }}/out-pst-linux/report.md
+            ${{ runner.temp }}/out-pst-linux/manifest.json
+            ${{ runner.temp }}/out-pst-linux/timeline.l2t.csv
+            ${{ runner.temp }}/out-pst-linux/timeline.body
+            ${{ runner.temp }}/out-pst-linux/pivots/
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
           name: linux-srum-outputs
           path: |
             ${{ runner.temp }}/out-srum-linux/timeline.jsonl
@@ -829,6 +897,8 @@ jobs:
           # 7-Zip ships on the Windows runner images; its folder may not be on Git Bash's PATH
           command -v 7z >/dev/null || export PATH="$PATH:/c/Program Files/7-Zip"
           bash scripts/fetch-samples.sh .samples-srum tests/fixtures/srum-samples.lock
+          bash scripts/fetch-samples.sh .samples-pst tests/fixtures/pst-samples.lock
+          python -I tools/pst-eval/mutate.py .samples-pst .samples-pst-mutated 12
 
       - uses: actions/download-artifact@v4
         with:
@@ -848,6 +918,8 @@ jobs:
           export WLP_LOGS_SAMPLES="$(cygpath -w "$PWD/.samples-logs")"
           export WLP_BROWSER_SAMPLES="$(cygpath -w "$PWD/.samples-browser")"
           export WLP_SRUM_SAMPLES="$(cygpath -w "$PWD/.samples-srum")"
+          export WLP_PST_SAMPLES="$(cygpath -w "$PWD/.samples-pst")"
+          export WLP_PST_MUTATED="$(cygpath -w "$PWD/.samples-pst-mutated")"
           cargo test --locked --release -- --include-ignored --skip disk_full_in_every_write_phase_is_surfaced
 
       # A real NTFS volume of 64 MiB in a VHDX, so WLP runs out of disk space for
@@ -1205,6 +1277,22 @@ jobs:
           python -I tools/compare_runs.py "$W/out-msvc" "$W/out-gnu"
           sed -n '/^## Sigma rules/,/^### Rules with hits/p' "$W/out-msvc/report.md"
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-pst-outputs
+          path: linux-pst-outputs
+
+      - name: Outlook PST and OST stores natively on Windows (MSVC and cross-built exe), equal to Linux output
+        run: |
+          ./target/release/wlp.exe timeline .samples-pst --out "$RUNNER_TEMP/out-pst-win" --evidence-instance pst-samples --bodyfile
+          python -I tools/verify_output.py "$RUNNER_TEMP/out-pst-win" .samples-pst
+          python -I tools/verify_exports.py "$RUNNER_TEMP/out-pst-win" --require l2tcsv,bodyfile > "$RUNNER_TEMP/out-pst-win-exports.json" || { cat "$RUNNER_TEMP/out-pst-win-exports.json"; exit 1; }
+          python -I tools/verify_pivots.py "$RUNNER_TEMP/out-pst-win" src/pivots/rules.json
+          python -I tools/compare_runs.py linux-pst-outputs "$RUNNER_TEMP/out-pst-win"
+          test ! -e "$RUNNER_TEMP/out-pst-win/.wlp-work"
+          ./winbin/wlp-gnu.exe timeline .samples-pst --out "$RUNNER_TEMP/out-pst-gnu" --evidence-instance pst-samples --bodyfile
+          python -I tools/compare_runs.py "$RUNNER_TEMP/out-pst-win" "$RUNNER_TEMP/out-pst-gnu"
+
       - name: Refuses the live event log directory without reading it
         run: |
           out="$RUNNER_TEMP/out-live"
@@ -1446,7 +1534,7 @@ jobs:
           "timeline.jsonl sha256 $h"
           if ($h -ne '7d243d8fb73e3aa476479f8313aaff2a47be621eba1a93f9ca2017f015999844') { throw "timeline.jsonl differs from docs/release.md" }
           $r = (Get-FileHash -Algorithm SHA256 C:\wlp-smoke\pc-check\out\report.md).Hash.ToLower()
-          if ($r -ne 'cdb4f09ee05cd2217155f22640b866dd2d265a089e65b299afcad8583bcb310b') { throw "report.md differs from docs/release.md ($r)" }
+          if ($r -ne '367a831a26fdb5a96272364e49280a249cecbc59315b1c64df1da4763a9cd270') { throw "report.md differs from docs/release.md ($r)" }
 
   # Eric Zimmerman's PECmd, LECmd, JLECmd and RBCmd are the second public
   # reference for Prefetch, LNK, jump lists and the Recycle Bin (Plaso is the

@@ -11,3 +11,5 @@ log2timeline-*.log.gz
 .samples-logs/
 .samples-browser/
 .samples-browser-schema/
+.samples-pst/
+.samples-pst-mutated/
