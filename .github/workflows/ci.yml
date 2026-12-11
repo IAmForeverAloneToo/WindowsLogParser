@@ -93,6 +93,7 @@ jobs:
           bash scripts/fetch-samples.sh .samples-browser tests/fixtures/browser-samples.lock
           bash scripts/fetch-samples.sh .samples-browser-schema tests/fixtures/browser-schema.lock
           bash scripts/fetch-samples.sh .samples-etl tests/fixtures/etl-samples.lock
+          bash scripts/fetch-samples.sh .samples-image tests/fixtures/image-samples.lock
           # Some SRUM samples are inside 7-Zip archives upstream (each member pinned by SHA-256)
           command -v 7z >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q 7zip; }
           bash scripts/fetch-samples.sh .samples-srum tests/fixtures/srum-samples.lock
@@ -105,7 +106,7 @@ jobs:
           bash scripts/fetch-samples.sh .usn-samples/fetched tests/fixtures/usn-samples.lock
           FSNTFSINFO_OUT="$RUNNER_TEMP/fsntfsinfo-plaso.txt" bash scripts/prepare-usn-samples.sh .usn-samples/fetched .usn-samples/tree
 
-      - name: Sample tests (EVTX mixed tree, determinism, write failure; USN sample journals and damage; registry Windows-recovered hive, mixed tree, determinism; analyst pivots on attack and benign samples; Prefetch, LNK, jump lists, Recycle Bin; PCA, SetupAPI, firewall log, PowerShell transcripts, Defender DetectionHistory; Chromium and Firefox databases; SRUM databases, their ZIP and damaged copies; Outlook PST and OST stores and damaged copies)
+      - name: Sample tests (EVTX mixed tree, determinism, write failure; USN sample journals and damage; registry Windows-recovered hive, mixed tree, determinism; analyst pivots on attack and benign samples; Prefetch, LNK, jump lists, Recycle Bin; PCA, SetupAPI, firewall log, PowerShell transcripts, Defender DetectionHistory; Chromium and Firefox databases; SRUM databases, their ZIP and damaged copies; dfVFS disk images and shadow copies; Outlook PST and OST stores and damaged copies)
         env:
           WLP_SAMPLES: ${{ github.workspace }}/.samples
           WLP_BROWSER_SAMPLES: ${{ github.workspace }}/.samples-browser
@@ -117,6 +118,7 @@ jobs:
           WLP_PIVOT_SAMPLES: ${{ github.workspace }}/.samples-pivots
           WLP_USN_SAMPLES: ${{ github.workspace }}/.usn-samples/tree
           WLP_REGISTRY_SAMPLES: ${{ github.workspace }}/.samples-registry
+          WLP_IMAGE_SAMPLES: ${{ github.workspace }}/.samples-image
         run: cargo test --locked --release -- --include-ignored --skip disk_full_in_every_write_phase_is_surfaced
 
       - name: Disk full in every write phase (64 MiB tmpfs, real ENOSPC)
@@ -896,6 +898,7 @@ jobs:
           bash scripts/fetch-samples.sh .samples-logs tests/fixtures/logs-samples.lock
           bash scripts/fetch-samples.sh .samples-browser tests/fixtures/browser-samples.lock
           bash scripts/fetch-samples.sh .samples-etl tests/fixtures/etl-samples.lock
+          bash scripts/fetch-samples.sh .samples-image tests/fixtures/image-samples.lock
           # 7-Zip ships on the Windows runner images; its folder may not be on Git Bash's PATH
           command -v 7z >/dev/null || export PATH="$PATH:/c/Program Files/7-Zip"
           bash scripts/fetch-samples.sh .samples-srum tests/fixtures/srum-samples.lock
@@ -917,6 +920,7 @@ jobs:
           export WLP_REGISTRY_SAMPLES="$(cygpath -w "$PWD/.samples-registry")"
           export WLP_PIVOT_SAMPLES="$(cygpath -w "$PWD/.samples-pivots")"
           export WLP_SHELL_SAMPLES="$(cygpath -w "$PWD/.samples-shell")"
+          export WLP_IMAGE_SAMPLES="$(cygpath -w "$PWD/.samples-image")"
           export WLP_LOGS_SAMPLES="$(cygpath -w "$PWD/.samples-logs")"
           export WLP_BROWSER_SAMPLES="$(cygpath -w "$PWD/.samples-browser")"
           export WLP_SRUM_SAMPLES="$(cygpath -w "$PWD/.samples-srum")"

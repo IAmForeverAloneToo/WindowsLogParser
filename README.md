@@ -41,6 +41,12 @@ so the outputs are the same ([docs/zip-input.md](docs/zip-input.md)). The DFIR c
 `collection_metadata.json` and `collection.log` (host, collection time, options, whether it
 finished, its warnings and errors) are read into `manifest.json` and `report.md`.
 
+It also reads an acquired disk image in place: E01, raw and split raw, VHD, VHDX and VMDK, with
+GPT or MBR partitions and NTFS, FAT and exFAT volumes. Each NTFS volume's Volume Shadow Copies are
+read as separate evidence instances (`p2/...` is partition 2, `p2-vss1/...` its oldest snapshot).
+By default only the files WLP decodes are taken from each volume, chosen by path; nothing is
+written to the image ([docs/disk-images.md](docs/disk-images.md)).
+
 ## Download
 
 Each CI run builds the portable release, `wlp-<version>-windows-x64.zip` (one `wlp.exe`, the docs,
@@ -51,16 +57,19 @@ how to check it on your own PC: [docs/release.md](docs/release.md).
 ## Usage
 
 ```
-wlp timeline <input-directory | collection.zip> --out <output-directory> [options]
+wlp timeline <input-directory | collection.zip | disk image> --out <output-directory> [options]
 
   --out <dir>                  output directory (required; must not exist yet or be empty)
   --workers <n>                files decoded in parallel (default: CPU count, max 16)
   --evidence-instance <label>  label stored on every event and error
-                               (default: the input directory's name, or the ZIP's name
-                               without .zip)
+                               (default: the input directory's name, or the ZIP's or
+                               image's name without its extension)
   --sort-memory-mb <n>         memory for sorting before spilling to disk (default 256)
   --no-l2tcsv                  do not write timeline.l2t.csv
   --bodyfile                   also write timeline.body (TSK body file, UTC)
+  --image-files <artifacts|all> from a disk image, read the files WLP decodes (default)
+                               or every allocated file
+  --no-vss                     from a disk image, do not read Volume Shadow Copies
   --sigma <file-or-directory>  run the Sigma rules there over the event log records
                                (repeatable); writes sigma/hits.jsonl and sigma/rules.jsonl
   -h, --help / -V, --version
@@ -257,11 +266,17 @@ scripts/fetch-samples.sh .samples-srum tests/fixtures/srum-samples.lock   # need
 WLP_SRUM_SAMPLES=.samples-srum cargo test --test srum_samples -- --include-ignored
 scripts/fetch-samples.sh .samples-etl tests/fixtures/etl-samples.lock
 WLP_ETL_SAMPLES=.samples-etl cargo test --test etl_samples -- --include-ignored
+scripts/fetch-samples.sh .samples-image tests/fixtures/image-samples.lock
+WLP_IMAGE_SAMPLES=.samples-image cargo test --test image_samples -- --include-ignored
 tools/sigma-eval/run-references.sh target/release/wlp .sigma-eval   # Sigma vs Zircolite, Chainsaw, Hayabusa (Linux x64)
 scripts/fetch-samples.sh .samples-pst tests/fixtures/pst-samples.lock
 python3 -I tools/pst-eval/mutate.py .samples-pst .samples-pst-mutated 12
 WLP_PST_SAMPLES=.samples-pst WLP_PST_MUTATED=.samples-pst-mutated cargo test --test pst_samples -- --include-ignored
 ```
+
+`.github/workflows/disk-image.yml` builds disk images from the pinned samples and checks image
+runs against the Sleuth Kit, libvshadow, Plaso's `image_export` and, on a Windows runner, a VHDX and
+shadow copy Windows made itself ([docs/disk-images.md](docs/disk-images.md#how-it-is-verified)).
 
 Write and finalization failures are tested by running out of disk space for real: the output goes
 to a dedicated small volume (a 64 MiB NTFS VHD on Windows, a 64 MiB tmpfs on Linux), and the test
@@ -290,6 +305,7 @@ WLP_SMALL_VOLUME=/mnt/wlp-small WLP_PIVOT_SAMPLES=.samples-pivots cargo test --t
 - [docs/sigma.md](docs/sigma.md): Sigma rules: outputs, field names, matching, log sources, and the comparison with Zircolite, Chainsaw and Hayabusa.
 - [docs/pst.md](docs/pst.md): Outlook PST and OST files: the decoder and its patch, what is read, events, damaged and encrypted stores, and the verification against libpff and libpst.
 - [docs/zip-input.md](docs/zip-input.md): reading a collection's ZIP in place, and the collector's metadata and log.
+- [docs/disk-images.md](docs/disk-images.md): disk images and Volume Shadow Copies: formats, names and evidence instances, which files are read, limits, and the verification against the Sleuth Kit, libvshadow, Plaso and Windows.
 - [docs/samples.md](docs/samples.md): sample provenance, hashes and redistribution terms.
 - [docs/verification.md](docs/verification.md): what was checked, how, the results, and what is not verified.
 - [docs/release.md](docs/release.md): the portable Windows x64 release zip: contents, build, checks, and a check to run on your own PC.

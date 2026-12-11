@@ -12,5 +12,9 @@ log2timeline-*.log.gz
 .samples-browser/
 .samples-browser-schema/
 .samples-etl/
+.samples-image/
+.samples-image-tree/
+psort-*.log.gz
+image_export-*.log.gz
 .samples-pst/
 .samples-pst-mutated/
