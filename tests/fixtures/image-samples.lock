@@ -1,0 +1,25 @@
+# Pinned public disk images from dfVFS's test data (log2timeline/dfvfs, Apache-2.0), used by
+# tests/image_samples.rs and .github/workflows/disk-image.yml. Not redistributed in this
+# repository: scripts/fetch-samples.sh downloads them from the pinned commit and checks SHA-256.
+# vss.raw is an NTFS volume with two Volume Shadow Copies, made on Windows by dfVFS's
+# utils/generate_test_data_windows.bat (diskpart, then "vshadow.exe -p x:" followed by
+# "echo VSS%%i > x:\vss%%i", twice; dfVFS commit 0778d3fb). The NTFS VHD and VHDX images
+# (fixed, dynamic, differencing with parent) come from the same script; image.vhd, the ext2
+# E01, split E01 and VMDK images (one a delta on the other) are dfVFS's too.
+# columns: local_path<TAB>upstream_repo<TAB>commit<TAB>upstream_path<TAB>bytes<TAB>sha256
+dfvfs/vss.raw	log2timeline/dfvfs	4699b0cb7b5804e4176530b88b66af2e12b5f07f	test_data/vss.raw	82771968	e633f0be5fb9ee9a07d44ba5223b786012ce89e9f0024f93d743568e6d052f16
+dfvfs/ntfs.raw	log2timeline/dfvfs	4699b0cb7b5804e4176530b88b66af2e12b5f07f	test_data/ntfs.raw	4194304	28a2f08b20d39c09e5f6b88f568fa863866b45b2e04b66bcbea33177cff88714
+dfvfs/ntfs-fixed.vhd	log2timeline/dfvfs	4699b0cb7b5804e4176530b88b66af2e12b5f07f	test_data/ntfs-fixed.vhd	4194816	797a3a1ffb1966b634bef79bf4b1e93641545cce8560b1f81d8d2c3f84b00de2
+dfvfs/ntfs-dynamic.vhd	log2timeline/dfvfs	4699b0cb7b5804e4176530b88b66af2e12b5f07f	test_data/ntfs-dynamic.vhd	4210688	de48673c33e024a6af635cea56c51f47769cb59ea6264d8d6b32c757dc663051
+dfvfs/ntfs-differential.vhd	log2timeline/dfvfs	4699b0cb7b5804e4176530b88b66af2e12b5f07f	test_data/ntfs-differential.vhd	4284416	d7fab76041754c582111087449abcfc43c4a859d2449f1b2334b45b81d43393b
+dfvfs/ntfs-parent.vhd	log2timeline/dfvfs	4699b0cb7b5804e4176530b88b66af2e12b5f07f	test_data/ntfs-parent.vhd	4194816	d63dae47d313b4e5579f236c0c6277bff9f8b047630bd77a4842659f408d8ea8
+dfvfs/ntfs-fixed.vhdx	log2timeline/dfvfs	4699b0cb7b5804e4176530b88b66af2e12b5f07f	test_data/ntfs-fixed.vhdx	8388608	2d58839711c9e2e22b6a4b36fe97fb307bf790a519b80e962dc17bdad678e3b9
+dfvfs/ntfs-dynamic.vhdx	log2timeline/dfvfs	4699b0cb7b5804e4176530b88b66af2e12b5f07f	test_data/ntfs-dynamic.vhdx	37748736	e02e32fbacdc0b02e5fe435b9527099627cc2c4d72e68f263d202bc9fa413763
+dfvfs/ntfs-differential.vhdx	log2timeline/dfvfs	4699b0cb7b5804e4176530b88b66af2e12b5f07f	test_data/ntfs-differential.vhdx	9437184	65bd9e21c9f14d476df67b8fd104a61234ef693e70330c0e6b9878b10aff92ac
+dfvfs/ntfs-parent.vhdx	log2timeline/dfvfs	4699b0cb7b5804e4176530b88b66af2e12b5f07f	test_data/ntfs-parent.vhdx	8388608	4495375f1e92bb6ef1937f7cb4ccf56ca1c1c491c0df56280a8c1905a3d58d44
+dfvfs/image.vhd	log2timeline/dfvfs	4699b0cb7b5804e4176530b88b66af2e12b5f07f	test_data/image.vhd	2100224	6438e92bda74f4f2f190cc665ffa5179174a8d614a2e6a38d5eb3a794642a8a8
+dfvfs/ext2.vmdk	log2timeline/dfvfs	4699b0cb7b5804e4176530b88b66af2e12b5f07f	test_data/ext2.vmdk	262144	578b5f75af790030113a92c4227c6e53dad53a17e65cb491781dc75b3cef31f8
+dfvfs/ext2-differential.vmdk	log2timeline/dfvfs	4699b0cb7b5804e4176530b88b66af2e12b5f07f	test_data/ext2-differential.vmdk	196608	ce5fbecdaa874db1cdaf6356c2e9e7a1efabc7e0ea5339fce2d540d4ffebff5d
+dfvfs/ext2.E01	log2timeline/dfvfs	4699b0cb7b5804e4176530b88b66af2e12b5f07f	test_data/ext2.E01	12122	ab9ea9a4951b74c37025ba40a978e85b1e4a0d94438080afb636144170d3f35b
+dfvfs/ext2.split.E01	log2timeline/dfvfs	4699b0cb7b5804e4176530b88b66af2e12b5f07f	test_data/ext2.split.E01	3116330	d14f130c462b0ab8efb6bb44bbfe5680e00ffaa90538cde84579d1eb0dcac00f
+dfvfs/ext2.split.E02	log2timeline/dfvfs	4699b0cb7b5804e4176530b88b66af2e12b5f07f	test_data/ext2.split.E02	1083353	b508375954ec1d1caeed8a6e5fc503f98493816ad6a3af89f5d220244c5f2864

@@ -416,3 +416,13 @@ compared value equal), which needs Windows' ESE.
 A collection read from its ZIP must give the outputs of the directory it extracts to. How that is
 checked, the archive problems tested and what is not verified are in
 [zip-input.md](zip-input.md#verification).
+
+## Disk images and Volume Shadow Copies
+
+A run on a disk image must give the outputs of a run on the same files copied out of it with The
+Sleuth Kit, byte for byte, in every container form; every file it reads must match TSK, libvshadow
+and Plaso's `image_export`; and on a VHDX and shadow copy made by Windows, every file must match the
+hash Windows gave it. How each is checked, with the local results, and the known differences are in
+[disk-images.md](disk-images.md#how-it-is-verified); the choice of readers is measured in
+[eval/disk-image/README.md](../eval/disk-image/README.md). Run in CI only: the Windows-made VHDX
+(it needs diskpart and the Volume Shadow Copy service).

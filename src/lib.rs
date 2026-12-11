@@ -9,6 +9,7 @@ pub mod discover;
 pub mod evtx_source;
 pub mod export;
 pub mod guard;
+pub mod image;
 pub mod localtime;
 pub mod mft_source;
 pub mod model;

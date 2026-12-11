@@ -4,11 +4,15 @@ use std::process::ExitCode;
 use wlp::run::{self, Options, EXIT_USAGE};
 
 const USAGE: &str = "\
-usage: wlp timeline <input-directory | collection.zip> --out <output-directory> [options]
+usage: wlp timeline <input-directory | collection.zip | disk-image> --out <output-directory> [options]
 
 Reads already-collected Windows artifacts under <input-directory> (recursively),
 or inside a ZIP of a collection, read in place: each member gets the path it
-would have once extracted. Writes timeline.jsonl, timeline.l2t.csv,
+would have once extracted. Or reads an acquired disk image in place (E01,
+raw or split raw, VHD, VHDX, VMDK): every NTFS, FAT and exFAT volume, and
+each NTFS volume's shadow copies as evidence instances of their own; files
+are named <volume>/<path>, the volume being p<N> (partition N) or
+p<N>-vss<M> (its M-th shadow copy, oldest first). Writes timeline.jsonl, timeline.l2t.csv,
 errors.jsonl, report.md and manifest.json to <output-directory>, which must
 not exist yet or be empty.
 timeline.jsonl is authoritative; the l2tcsv and body file exports hold whole
@@ -19,10 +23,14 @@ options:
   --workers <n>                files decoded in parallel (default: CPU count, max 16)
   --evidence-instance <label>  label stored on every event and error
                                (default: the input directory's name, or the
-                               ZIP's name without .zip)
+                               ZIP's or image's name without its extension)
   --sort-memory-mb <n>         memory for sorting before spilling to disk (default 256)
   --no-l2tcsv                  do not write timeline.l2t.csv (Plaso l2tcsv, UTC)
   --bodyfile                   also write timeline.body (TSK 3 body file, UTC seconds)
+  --image-files <artifacts|all>  from a disk image, read only the files WLP
+                               decodes, chosen by path (default), or every
+                               allocated file
+  --no-vss                     from a disk image, do not read shadow copies
   -h, --help                   this help
   -V, --version                version
 
@@ -63,6 +71,7 @@ fn real_main(args: Vec<String>) -> i32 {
     let mut evidence_instance = None;
     let mut sort_mb: usize = 256;
     let mut exports = wlp::export::Options::default();
+    let mut image = wlp::image::Options::default();
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         let mut val = |name: &str| -> Result<String, i32> {
@@ -101,6 +110,16 @@ fn real_main(args: Vec<String>) -> i32 {
                 Err(c) => return c,
             },
             "--no-l2tcsv" => exports.l2tcsv = false,
+            "--no-vss" => image.shadow_copies = false,
+            "--image-files" => match val("--image-files").as_deref() {
+                Ok("artifacts") => image.all_files = false,
+                Ok("all") => image.all_files = true,
+                Ok(_) => {
+                    eprintln!("wlp: --image-files must be artifacts or all");
+                    return EXIT_USAGE;
+                }
+                Err(c) => return *c,
+            },
             "--bodyfile" => exports.bodyfile = true,
             s if s.starts_with('-') => {
                 eprintln!("wlp: unknown option {s}\n\n{USAGE}");
@@ -117,7 +136,7 @@ fn real_main(args: Vec<String>) -> i32 {
     }
     let (Some(input), Some(out)) = (input, out) else {
         eprintln!(
-            "wlp: timeline needs <input-directory or ZIP> and --out <output-directory>\n\n{USAGE}"
+            "wlp: timeline needs <input-directory, ZIP or disk image> and --out <output-directory>\n\n{USAGE}"
         );
         return EXIT_USAGE;
     };
@@ -128,5 +147,6 @@ fn real_main(args: Vec<String>) -> i32 {
         evidence_instance,
         sort_memory_bytes: sort_mb * 1024 * 1024,
         exports,
+        image,
     })
 }

@@ -6,7 +6,8 @@ No sample log, `$MFT`, USN journal or hive is committed to this repository.
 (registry value parsers), `tests/fixtures/shell-samples.lock` (Prefetch, LNK, jump lists, Recycle
 Bin), `tests/fixtures/logs-samples.lock` (PCA, SetupAPI, firewall log, transcripts, Defender) and
 `tests/fixtures/browser-samples.lock` with `tests/fixtures/browser-schema.lock` (browser databases)
-and `tests/fixtures/srum-samples.lock` (SRUM databases),
+and `tests/fixtures/srum-samples.lock` (SRUM databases), `tests/fixtures/image-samples.lock` (disk
+images) and `tests/fixtures/image-tree.lock` (samples laid out as a Windows volume, for disk images),
 each described in its own section below, pin every sample to an
 upstream commit, path, size and SHA-256, and `scripts/fetch-samples.sh` downloads them
 from that commit and refuses any file whose hash differs. Tests and CI use the fetched copies.
@@ -362,3 +363,26 @@ where WLP's SOFTWARE pairing rules look ([srum.md](srum.md#applications-and-user
 The header versions are what each database's own header records. As with the other sets, a code
 licence does not state terms for the sample files, so none is committed. What WLP reads from them
 and how the output is checked is in [srum.md](srum.md).
+
+## Disk image samples
+
+`tests/fixtures/image-samples.lock` pins 16 files from dfVFS's test data, fetched with `bash
+scripts/fetch-samples.sh .samples-image tests/fixtures/image-samples.lock`.
+
+| Local path | Upstream repository and commit, path | Files | Code licence | What it covers |
+|---|---|---:|---|---|
+| `dfvfs/vss.raw` | [log2timeline/dfvfs](https://github.com/log2timeline/dfvfs) `4699b0cb7b5804e4176530b88b66af2e12b5f07f`, `test_data/vss.raw` | 1 | Apache-2.0 | an 80 MB NTFS volume with two Volume Shadow Copies, made on Windows by dfVFS's `utils/generate_test_data_windows.bat` (diskpart, then twice `vshadow.exe -p` and `echo VSS<n> > x:\vss<n>`; added in dfVFS commit `0778d3fb`) |
+| `dfvfs/ntfs-{fixed,dynamic,differential,parent}.vhd`, `.vhdx` | the same, `test_data/` | 8 | Apache-2.0 | NTFS in fixed, dynamic and differencing VHD and VHDX, from the same script (diskpart) |
+| `dfvfs/ntfs.raw`, `image.vhd` | the same | 2 | Apache-2.0 | a raw NTFS volume; a VHD whose footer checksum does not match its bytes |
+| `dfvfs/ext2.E01`, `ext2.split.E01`, `ext2.split.E02`, `ext2.vmdk`, `ext2-differential.vmdk` | the same | 5 | Apache-2.0 | E01 in one and two segments, a VMDK and a delta VMDK on it (ext2, which WLP lists and does not read) |
+
+`tests/fixtures/image-tree.lock` pins 32 files that are already pinned by the other lock files
+(EVTX, registry, shell, logs, browser and SRUM samples), each row copied with only its local path
+changed to where Windows keeps that file (`Windows/System32/winevt/Logs/System.evtx`,
+`Users/alice/NTUSER.DAT`, ...). `tools/disk-image/make-disk.sh` and
+`tools/disk-image/windows-vhdx.ps1` put that folder inside disk images at test time; no image is
+committed. Each file's terms are those of its own section above.
+
+dfVFS's repository is Apache-2.0 and states no separate terms for `test_data/`; as with the other
+sets, none of these files is committed. What WLP reads from them and how the output is checked is
+in [disk-images.md](disk-images.md).

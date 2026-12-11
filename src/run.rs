@@ -41,6 +41,8 @@ pub struct Options {
     pub sort_memory_bytes: usize,
     /// Which exports to derive from timeline.jsonl (see `export`).
     pub exports: crate::export::Options,
+    /// What to read from a disk image input (see `image`).
+    pub image: crate::image::Options,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -162,6 +164,20 @@ pub fn timeline(opts: &Options) -> i32 {
             }
             p
         }
+        Ok(p) if p.is_file() => match crate::image::detect(&p) {
+            Ok(Some(_)) => p,
+            Ok(None) => {
+                eprintln!(
+                    "wlp: input {} is neither a directory, a ZIP archive nor a disk image (E01, raw, VHD, VHDX, VMDK)",
+                    p.display()
+                );
+                return EXIT_USAGE;
+            }
+            Err(why) => {
+                eprintln!("wlp: input {} is {why}", p.display());
+                return EXIT_USAGE;
+            }
+        },
         Ok(p) => {
             eprintln!(
                 "wlp: input {} is neither a directory nor a ZIP archive",
@@ -214,10 +230,15 @@ pub fn timeline(opts: &Options) -> i32 {
             work.display()
         ));
     }
-    let is_zip = input.is_file();
+    let is_zip = input.is_file() && crate::zip_input::looks_like_zip(&input);
+    let is_image = input.is_file() && !is_zip;
     // A ZIP's default label is its name without `.zip`, which is the name of
     // the directory it extracts to by default, so both give the same label.
+    // A disk image's is its name without the extension.
     let evidence_instance = opts.evidence_instance.clone().unwrap_or_else(|| {
+        if is_image {
+            return crate::image::default_label(&input);
+        }
         let name = input
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -331,6 +352,19 @@ fn run_meta_zip(mut run: Value, zip: Option<&ZipShared>) -> Value {
     run
 }
 
+/// Adds the disk image spool figures to the run metadata.
+fn run_meta_image(mut run: Value, image: Option<&crate::image::Image>) -> Value {
+    if let Some(i) = image {
+        run["image_spool"] = serde_json::json!({
+            "note": "files copied out of the disk image to temporary files under the output's work directory and deleted after use; runs of zeros are left as holes where the output's file system allows",
+            "files_spooled": i.usage.members.load(Ordering::SeqCst),
+            "bytes_spooled": i.usage.bytes.load(Ordering::SeqCst),
+            "peak_bytes_on_disk": i.usage.peak.load(Ordering::SeqCst),
+        });
+    }
+    run
+}
+
 struct Job<'a> {
     /// Index in discovery order.
     i: usize,
@@ -357,6 +391,9 @@ pub struct JobCx<'a> {
     /// SOFTWARE hives decoded in the first wave that hold the keys the SRUM
     /// reader uses (empty in the first wave).
     pub software: Vec<crate::srum::SoftwareHive>,
+    /// How a file that cannot be copied out of a ZIP or disk image is
+    /// described (the `$MFT` paired with a journal).
+    pub unreadable: &'static str,
 }
 
 /// A ZIP input, shared by the workers.
@@ -368,10 +405,45 @@ struct ZipShared {
     usage: crate::zip_input::SpoolUsage,
 }
 
-/// What a worker needs to decode a ZIP member: its own archive cursor.
+/// Copies a job's files out of a ZIP or a disk image.
+enum Spool<'s, 'a> {
+    Zip(&'s mut crate::zip_input::Spooler<'a>),
+    Image(&'s mut crate::image::Spooler<'a>),
+}
+
+impl Spool<'_, '_> {
+    fn local(&mut self, d: &Discovered) -> Result<Discovered, crate::zip_input::SpoolError> {
+        match self {
+            Spool::Zip(s) => s.local(d),
+            Spool::Image(s) => s.local(d),
+        }
+    }
+    fn spool(&mut self, rel: &str) -> Result<PathBuf, crate::zip_input::SpoolError> {
+        match self {
+            Spool::Zip(s) => s.spool(rel),
+            Spool::Image(s) => s.spool(rel),
+        }
+    }
+    /// The error code and reason of a file that cannot be copied out.
+    fn unreadable(&self) -> (&'static str, &'static str) {
+        match self {
+            Spool::Zip(_) => (
+                "zip.member_unreadable",
+                "ZIP member cannot be decompressed, so it is not read",
+            ),
+            Spool::Image(_) => (
+                "image.file_unreadable",
+                "file cannot be read from the disk image, so it is not read",
+            ),
+        }
+    }
+}
+
+/// What a worker needs to decode a ZIP member or a file of a disk image: its
+/// own spooler, and the notes about member names (ZIP only).
 struct ZipJob<'s, 'a> {
-    sp: &'s mut crate::zip_input::Spooler<'a>,
-    notes: &'a BTreeMap<String, Vec<crate::zip_input::MemberNote>>,
+    sp: Spool<'s, 'a>,
+    notes: Option<&'a BTreeMap<String, Vec<crate::zip_input::MemberNote>>>,
 }
 
 /// Turns a discovered file's `abs` into a path that can be opened: itself for
@@ -386,9 +458,16 @@ fn run_inner(
     ev: &str,
     started: jiff::Timestamp,
 ) -> Result<i32, String> {
-    let is_zip = input.is_file();
-    // ---- discovery: a directory walk, or the ZIP's central directory ----
+    let is_zip = input.is_file() && crate::zip_input::looks_like_zip(input);
+    let image_format = if input.is_file() && !is_zip {
+        crate::image::detect(input).ok().flatten()
+    } else {
+        None
+    };
+    // ---- discovery: a directory walk, the ZIP's central directory, or the
+    // disk image's volumes ----
     let mut zip: Option<ZipShared> = None;
+    let mut image: Option<crate::image::Image> = None;
     let mut rejected: Vec<crate::zip_input::Rejected> = Vec::new();
     let mut input_meta = serde_json::json!({"kind": "directory"});
     let (found, walk_errors) = if is_zip {
@@ -430,6 +509,40 @@ fn run_inner(
                     ),
                 }],
             ),
+        }
+    } else if let Some(fmt) = image_format {
+        let size = fs::metadata(input).map(|m| m.len()).ok();
+        input_meta = serde_json::json!({
+            "kind": "disk_image",
+            "file_name": input.file_name().map(|n| n.to_string_lossy().into_owned()),
+            "size": size,
+        });
+        let spool_dir = work.join("image");
+        fs::create_dir(&spool_dir)
+            .map_err(|e| format!("cannot create {}: {e}", spool_dir.display()))?;
+        match crate::image::open(input, fmt, ev, &spool_dir, opts.image) {
+            Ok(o) => {
+                if let (Value::Object(m), Value::Object(extra)) = (&mut input_meta, o.meta) {
+                    m.extend(extra);
+                }
+                image = Some(o.image);
+                (o.found, o.run_level)
+            }
+            Err(why) => {
+                fs::remove_dir(&spool_dir)
+                    .map_err(|e| format!("removing {}: {e}", spool_dir.display()))?;
+                (
+                    Vec::new(),
+                    vec![discover::DiscoverError {
+                        rel: String::new(),
+                        code: "image.unreadable",
+                        severity: Severity::Error,
+                        message: format!(
+                            "the disk image cannot be read, so nothing in it was processed: {why}"
+                        ),
+                    }],
+                )
+            }
         }
     } else {
         discover::walk(input)
@@ -477,6 +590,13 @@ fn run_inner(
     // Every regular file named like a $MFT, for pairing USN journals with
     // their volume's MFT (see usn_source::choose_mft).
     let mut named_mft = |d: &Discovered| -> bool {
+        if let Some(img) = &image {
+            return mft_source::has_exact_mft_name(&d.rel)
+                || (mft_source::has_mft_name(&d.rel)
+                    && img
+                        .head(&d.rel, mft_source::MFT_PROBE_LEN)
+                        .is_some_and(mft_source::has_mft_record_in));
+        }
         match &mut zip {
             None => mft_source::is_named_mft(&d.rel, &d.abs),
             Some(z) => {
@@ -505,6 +625,9 @@ fn run_inner(
         if d.kind != Kind::File {
             return false;
         }
+        if let Some(img) = &image {
+            return img.head(&d.rel, 4).is_some_and(|b| b.starts_with(b"regf"));
+        }
         match &mut zip {
             None => crate::registry::has_regf_magic(&d.abs),
             Some(z) => z.members.get(&d.rel).is_some_and(|m| {
@@ -525,6 +648,7 @@ fn run_inner(
     let mut runs_events = Vec::new();
     let mut runs_errors = Vec::new();
     let zip_ref = zip.as_ref();
+    let image_ref = image.as_ref();
 
     for (wave_no, jobs) in [wave_hives, wave_rest].into_iter().enumerate() {
         if abort.load(Ordering::SeqCst) {
@@ -559,7 +683,16 @@ fn run_inner(
             zone,
             sqlite_work: &sqlite_work,
             software,
+            unreadable: if image.is_some() {
+                "file cannot be read from the disk image"
+            } else {
+                "ZIP member cannot be decompressed"
+            },
         };
+        if let Some(img) = &image {
+            // a volume's file listing is kept only while jobs of this wave need it
+            img.begin_wave(jobs.iter().map(|j| j.d.rel.as_str()));
+        }
         let workers = workers.min(jobs.len().max(1));
         std::thread::scope(|scope| {
             let mut handles = Vec::new();
@@ -593,8 +726,8 @@ fn run_inner(
                             if i >= jobs.len() {
                                 break;
                             }
-                            let r = match (zip_ref, archive.as_mut()) {
-                                (Some(z), Some(a)) => {
+                            let r = match (zip_ref, archive.as_mut(), image_ref) {
+                                (Some(z), Some(a), _) => {
                                     let mut sp = crate::zip_input::Spooler::new(
                                         a,
                                         &z.members,
@@ -609,12 +742,32 @@ fn run_inner(
                                         cx,
                                         &mut sink,
                                         Some(ZipJob {
-                                            sp: &mut sp,
-                                            notes: &z.notes,
+                                            sp: Spool::Zip(&mut sp),
+                                            notes: Some(&z.notes),
                                         }),
                                     );
                                     // spool files go before the next job starts
                                     let c = sp.cleanup();
+                                    r.and_then(|x| c.map(|_| x))
+                                }
+                                (_, _, Some(img)) => {
+                                    let mut sp = crate::image::Spooler::new(img, w);
+                                    // a shadow copy's files are their own evidence instance
+                                    let job_ev =
+                                        img.evidence_instance(&jobs[i].d.rel).unwrap_or(ev);
+                                    let r = process_job(
+                                        jobs[i],
+                                        found,
+                                        job_ev,
+                                        cx,
+                                        &mut sink,
+                                        Some(ZipJob {
+                                            sp: Spool::Image(&mut sp),
+                                            notes: None,
+                                        }),
+                                    );
+                                    let c = sp.cleanup();
+                                    img.job_done(&jobs[i].d.rel);
                                     r.and_then(|x| c.map(|_| x))
                                 }
                                 _ => process_job(jobs[i], found, ev, cx, &mut sink, None),
@@ -673,6 +826,15 @@ fn run_inner(
             format!(
                 "removing the SQLite work directory {}: {e}",
                 sqlite_work.display()
+            )
+        })?;
+    }
+    if let Some(img) = &image {
+        // every spool file is gone, so the spool directory removes cleanly
+        fs::remove_dir(&img.spool_dir).map_err(|e| {
+            format!(
+                "removing the disk image spool directory {}: {e}",
+                img.spool_dir.display()
             )
         })?;
     }
@@ -786,6 +948,11 @@ fn run_inner(
         collector_parts,
         files.iter().map(|f| f.relative_path.as_str()),
     );
+    // a disk image's container files must still have their size and
+    // modification time (an image is not hashed: see docs/disk-images.md)
+    if let Some(img) = &image {
+        input_changed.extend(img.changed_files());
+    }
     // the archive is hashed again now every member has been read
     if is_zip {
         let after = discover::sha256_file(input).ok();
@@ -895,6 +1062,7 @@ fn run_inner(
         problems: &problems,
         run_level_errors: &walk_errors,
         extra_sections: &[
+            crate::image::report_section(&input_meta),
             crate::collector::report_section(&collections),
             crate::registry::report::section(&files, &time_zone),
             crate::export::report_section(&exported),
@@ -944,7 +1112,7 @@ fn run_inner(
             "inputs_unchanged": input_changed.is_empty(),
             "problems": problems,
         },
-        "run": run_meta_zip(run_meta(started, opts), zip.as_ref()),
+        "run": run_meta_image(run_meta_zip(run_meta(started, opts), zip.as_ref()), image.as_ref()),
     });
     let mut mf =
         OutFile::create(out, "manifest.json").map_err(|e| format!("manifest.json: {e}"))?;
@@ -989,7 +1157,7 @@ fn process_job(
     zip: Option<ZipJob>,
 ) -> io::Result<Vec<(usize, JobResult)>> {
     use crate::zip_input::SpoolError;
-    let Some(z) = zip else {
+    let Some(mut z) = zip else {
         let logs: Vec<(usize, &Discovered)> = job.logs.iter().map(|&k| (k, &found[k])).collect();
         let mut same = |_: &str, abs: &Path| Ok(abs.to_path_buf());
         return process_group(job.i, job.d, &logs, ev, cx, sink, &mut same);
@@ -997,11 +1165,12 @@ fn process_job(
     // ZIP: decompress the job's members first; one that cannot be read is
     // reported as failed and the rest go on without it.
     let mut out = Vec::new();
+    let (code, what) = z.sp.unreadable();
     let main = match z.sp.local(job.d) {
         Ok(d) => Some(d),
         Err(SpoolError::Output(e)) => return Err(e),
         Err(SpoolError::Member(why)) => {
-            out.push((job.i, member_failed(job.d, ev, &why, sink)?));
+            out.push((job.i, member_failed(job.d, ev, code, what, &why, sink)?));
             None
         }
     };
@@ -1011,11 +1180,11 @@ fn process_job(
             Ok(d) => ok_logs.push((k, d)),
             Err(SpoolError::Output(e)) => return Err(e),
             Err(SpoolError::Member(why)) => {
-                out.push((k, member_failed(&found[k], ev, &why, sink)?))
+                out.push((k, member_failed(&found[k], ev, code, what, &why, sink)?))
             }
         }
     }
-    let sp = &mut *z.sp;
+    let sp = &mut z.sp;
     let mut spool = |rel: &str, _: &Path| sp.spool(rel);
     match main {
         Some(d) => {
@@ -1030,7 +1199,7 @@ fn process_job(
     }
     // warnings about a member's name go on that member's file
     for (_, r) in out.iter_mut() {
-        let Some(notes) = z.notes.get(&r.entry.relative_path) else {
+        let Some(notes) = z.notes.and_then(|n| n.get(&r.entry.relative_path)) else {
             continue;
         };
         let src = SourceRef {
@@ -1059,10 +1228,13 @@ fn process_job(
     Ok(out)
 }
 
-/// A ZIP member whose bytes could not be read: failed, with one error.
+/// A ZIP member or a file of a disk image whose bytes could not be read:
+/// failed, with one error (`code`; the reason starts with `what`).
 fn member_failed(
     d: &Discovered,
     ev: &str,
+    code: &'static str,
+    what: &str,
     why: &str,
     sink: &mut WorkerSink,
 ) -> io::Result<JobResult> {
@@ -1078,11 +1250,11 @@ fn member_failed(
         sink: &mut *sink,
         stats: FileStats::default(),
     };
-    let reason = format!("ZIP member cannot be decompressed, so it is not read: {why}");
+    let reason = format!("{what}: {why}");
     ctx.emit_error(
         Severity::Error,
         "read",
-        "zip.member_unreadable",
+        code,
         reason.clone(),
         Locator::default(),
     )?;
@@ -1426,7 +1598,7 @@ fn process_one(
                 Err(crate::zip_input::SpoolError::Output(e)) => return Err(e),
                 Err(crate::zip_input::SpoolError::Member(why)) => MftChoice::Unreadable {
                     rel,
-                    why: format!("ZIP member cannot be decompressed: {why}"),
+                    why: format!("{}: {why}", cx.unreadable),
                 },
             },
             c => c,
