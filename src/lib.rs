@@ -20,6 +20,7 @@ pub mod registry;
 pub mod render;
 pub mod report;
 pub mod run;
+pub mod sigma;
 pub mod sorter;
 pub mod srum;
 pub mod timefmt;

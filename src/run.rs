@@ -41,6 +41,8 @@ pub struct Options {
     pub sort_memory_bytes: usize,
     /// Which exports to derive from timeline.jsonl (see `export`).
     pub exports: crate::export::Options,
+    /// Sigma rule files or directories to run over the timeline (see `sigma`).
+    pub sigma: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -150,6 +152,19 @@ fn fatal(msg: impl std::fmt::Display) -> i32 {
 pub fn timeline(opts: &Options) -> i32 {
     let started = jiff::Timestamp::now();
     // ---- locations ----
+    // Sigma rules are read before anything is written, so a rules path that
+    // cannot be read stops the run as a usage error.
+    let sigma = if opts.sigma.is_empty() {
+        None
+    } else {
+        match crate::sigma::load(&opts.sigma) {
+            Ok(rs) => Some(rs),
+            Err(e) => {
+                eprintln!("wlp: cannot read Sigma rules: {e}");
+                return EXIT_USAGE;
+            }
+        }
+    };
     let input = match opts.input.canonicalize() {
         Ok(p) if p.is_dir() => p,
         Ok(p) if p.is_file() && crate::zip_input::looks_like_zip(&p) => {
@@ -235,7 +250,15 @@ pub fn timeline(opts: &Options) -> i32 {
         }
     });
 
-    match run_inner(opts, &input, &out, &work, &evidence_instance, started) {
+    match run_inner(
+        opts,
+        &input,
+        &out,
+        &work,
+        &evidence_instance,
+        started,
+        sigma,
+    ) {
         Ok(code) => code,
         Err(e) => {
             // best effort: leave a manifest that says the run failed
@@ -310,6 +333,7 @@ fn run_meta(started: jiff::Timestamp, opts: &Options) -> Value {
         "finished_utc": format!("{:.7}", jiff::Timestamp::now()),
         "workers": opts.workers,
         "exports_requested": {"l2tcsv": opts.exports.l2tcsv, "bodyfile": opts.exports.bodyfile},
+        "sigma_rule_arguments": opts.sigma.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
         "sort_memory_bytes": opts.sort_memory_bytes,
         "input_argument": opts.input.to_string_lossy(),
         "output_argument": opts.out.to_string_lossy(),
@@ -387,6 +411,7 @@ fn run_inner(
     work: &Path,
     ev: &str,
     started: jiff::Timestamp,
+    mut sigma: Option<crate::sigma::RuleSet>,
 ) -> Result<i32, String> {
     let is_zip = input.is_file();
     // ---- discovery: a directory walk, or the ZIP's central directory ----
@@ -863,6 +888,18 @@ fn run_inner(
     let pivot_problems = crate::pivots::reconcile(out, &pivots);
     problems.extend(pivot_problems.iter().cloned());
 
+    // ---- Sigma rules over the timeline on disk, read back ----
+    let mut sigma_problems = Vec::new();
+    let sigma_run = match sigma.as_mut() {
+        Some(rs) => {
+            let r = crate::sigma::build(out, &tl_w, rs).map_err(|e| format!("sigma: {e}"))?;
+            sigma_problems = crate::sigma::reconcile(out, rs, &r);
+            problems.extend(sigma_problems.iter().cloned());
+            Some(r)
+        }
+        None => None,
+    };
+
     let status = if problems.is_empty() {
         "complete"
     } else {
@@ -901,6 +938,10 @@ fn run_inner(
             crate::registry::report::section(&files, &time_zone),
             crate::export::report_section(&exported),
             crate::pivots::report_section(&pivots),
+            match (&sigma, &sigma_run) {
+                (Some(rs), Some(r)) => crate::sigma::report_section(rs, r),
+                _ => String::new(),
+            },
         ],
     });
     let mut rp = OutFile::create(out, "report.md").map_err(|e| format!("report.md: {e}"))?;
@@ -919,7 +960,12 @@ fn run_inner(
     for (name, w) in pivots.outputs() {
         outputs[name] = serde_json::to_value(w).map_err(|e| e.to_string())?;
     }
-    let manifest = serde_json::json!({
+    if let Some(r) = &sigma_run {
+        for (name, w) in crate::sigma::outputs(r) {
+            outputs[name] = serde_json::to_value(w).map_err(|e| e.to_string())?;
+        }
+    }
+    let mut manifest = serde_json::json!({
         "wlp_schema": "wlp.manifest/1",
         "status": status,
         "tool": tool_meta(),
@@ -948,6 +994,15 @@ fn run_inner(
         },
         "run": run_meta_zip(run_meta(started, opts), zip.as_ref()),
     });
+    if let (Some(rs), Some(r)) = (&sigma, &sigma_run) {
+        manifest["sigma"] = crate::sigma::manifest(rs, r);
+        manifest["verification"]["sigma_readback"] = if sigma_problems.is_empty() {
+            "passed"
+        } else {
+            "failed"
+        }
+        .into();
+    }
     let mut mf =
         OutFile::create(out, "manifest.json").map_err(|e| format!("manifest.json: {e}"))?;
     mf.write_all(&serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?)
@@ -975,7 +1030,17 @@ fn run_inner(
         verification.warning_lines,
         bad
     );
-    Ok(if bad > 0 || run_level_input_errors > 0 {
+    let bad_rules = sigma
+        .as_ref()
+        .map(|rs| rs.count(crate::sigma::Disposition::Invalid))
+        .unwrap_or(0);
+    if bad_rules > 0 {
+        eprintln!(
+            "wlp: {bad_rules} Sigma rule document(s) could not be read or are not valid Sigma (see {})",
+            crate::sigma::RULES
+        );
+    }
+    Ok(if bad > 0 || run_level_input_errors > 0 || bad_rules > 0 {
         EXIT_INPUT_PROBLEMS
     } else {
         EXIT_OK

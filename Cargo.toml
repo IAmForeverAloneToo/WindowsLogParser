@@ -50,6 +50,12 @@ sha2 = "0.10"
 # version; default features off so only pure-Rust Deflate (zlib-rs) and Deflate64
 # are built: no encryption, no C libraries, nothing for writing.
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64"] }
+# YAML reader for Sigma rules (see docs/sigma.md). Exact version; default
+# features off, which drops encoding_rs (WLP reads rule files as UTF-8 itself).
+yaml-rust2 = { version = "=0.13.2", default-features = false }
+# Regular expressions for Sigma's `re` modifier and wildcard patterns (already
+# in the dependency tree through other crates).
+regex = "1"
 
 # Test-only second references for the text logs and Defender DetectionHistory
 # (tests/logs_samples.rs); WLP's own readers are in src/artifacts. Exact

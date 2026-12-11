@@ -26,7 +26,8 @@ import sys
 # its amalgamation carries the author's disclaimer in place of a license.
 BUNDLED_C = {"libsqlite3-sys": "sqlite3/sqlite3.c"}
 
-LICENSE_FILE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense)", re.I)
+# LICENSE*, COPYING*, ... and also <name>-LICENSE (yaml-rust2 ships MIT-LICENSE and Apache-LICENSE)
+LICENSE_FILE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense)|^[A-Za-z0-9.]+-licen[cs]e(\.[a-z]+)?$", re.I)
 PERMISSIVE = {"MIT", "Apache-2.0", "Unlicense", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "BSL-1.0",
               "CC0-1.0", "MIT-0", "Unicode-3.0", "LLVM-exception", "0BSD"}
 

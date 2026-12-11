@@ -422,6 +422,15 @@ records: raw time, exact FILETIME, ids, provider, header fields) and with etl-pa
 TraceLogging, Process and Image value both read: 531,667 values). Run in CI only: the native
 Windows run and the comparison with Windows' own `tracerpt`, on the pinned samples and on three
 traces recorded on the runner with logman (all 218,916 events matched; every compared value equal).
+
+## Sigma rules
+
+With `--sigma`, WLP's hits were compared with Zircolite (pySigma), Chainsaw and Hayabusa on
+SigmaHQ's rules and all 278 EVTX-ATTACK-SAMPLES logs, all pinned. Zircolite agrees on every one
+of 1,545 hits; every Chainsaw and Hayabusa difference is listed with its cause, and the
+comparison fails on any other (CI job `sigma-reference`). Details, the unit and integration
+tests, and what is not verified are in [sigma.md](sigma.md#verification).
+
 ## Outlook PST and OST
 
 The checks and their results on the 10 pinned stores are in [pst.md](pst.md#verification). Run
