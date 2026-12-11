@@ -42,8 +42,13 @@ function Invoke-Diskpart([string[]]$lines) {
 function Get-Hashes([string]$file) {
   $root = 'W:\'
   $h = [ordered]@{}
-  Get-ChildItem -LiteralPath $root -Recurse -File -Force |
-    Where-Object { $_.FullName -notlike 'W:\System Volume Information\*' } |
+  # "System Volume Information" is left out before descending: even listing it
+  # is denied to an administrator, so -Recurse from the root stops on it.
+  Get-ChildItem -LiteralPath $root -Force |
+    Where-Object { $_.Name -ne 'System Volume Information' } |
+    ForEach-Object {
+      if ($_.PSIsContainer) { Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Force } else { $_ }
+    } |
     Sort-Object FullName |
     ForEach-Object {
       $rel = $_.FullName.Substring($root.Length).Replace('\', '/')
