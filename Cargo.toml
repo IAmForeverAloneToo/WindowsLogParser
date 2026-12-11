@@ -35,6 +35,13 @@ rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled
 # ESE (JET Blue) database reader for SRUM's SRUDB.dat (see docs/srum.md). Exact
 # version; the library name is `ese`. No dependencies of its own.
 ese = { package = "sootmark-ese", version = "=0.1.1" }
+# Outlook PST and OST reader (see docs/pst.md): Microsoft's outlook-pst 1.2.0
+# with fixes for real-world files and the Outlook 2013 OST layout, published
+# as outlook-pst-ost. Built from vendor/outlook-pst-ost: the published 1.3.0
+# with the one change in vendor/outlook-pst-ost.patch (an attachment's data is
+# read only when asked for), checked by scripts/check-vendor.sh. The library
+# name is `outlook_pst`.
+outlook-pst = { package = "outlook-pst-ost", version = "=1.3.0" }
 quick-xml = "0.38"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -59,6 +66,8 @@ panic = "unwind"
 
 # sootmark-shell 0.3.0 with one fix (an endless loop on a damaged property
 # store, docs/shell-decoder-evaluation.md); vendor/sootmark-shell.patch is the
-# whole change, and CI checks the copy against the published crate.
+# whole change, and CI checks the copy against the published crate. The same
+# for outlook-pst-ost 1.3.0 and vendor/outlook-pst-ost.patch (docs/pst.md).
 [patch.crates-io]
 sootmark-shell = { path = "vendor/sootmark-shell" }
+outlook-pst-ost = { path = "vendor/outlook-pst-ost" }

@@ -79,6 +79,12 @@ pub fn render(r: &ReportInput) -> String {
     );
     let _ = writeln!(
         o,
+        "- Outlook PST and OST reader (messages, appointments, attachments and recipients; never bodies or attachment data): {} (`{}`)",
+        crate::pst::DECODER,
+        crate::pst::DECODER_SOURCE
+    );
+    let _ = writeln!(
+        o,
         "- Output verification: {}",
         if r.problems.is_empty() {
             "passed (timeline.jsonl and errors.jsonl were read back from disk and reconciled with every file's counts)"
