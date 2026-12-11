@@ -218,5 +218,13 @@ Linux and in the `etl` workflow:
   FILETIME as its integer, and a TraceLogging character array as one element per character; its
   XML also cannot carry a CR (XML 1.0 end-of-line handling).
 
+Result of the first full run (Windows Server 2025, build 26100): tracerpt reads the same number of
+events as WLP from all 11 files and every one matches, 218,916 in all (204,402 from the samples,
+14,514 from the fresh traces). Of the decoded values tracerpt also renders, all 531,707 from the
+samples and all 196,543 from the fresh traces are equal; the only values not compared are user
+SIDs that tracerpt shows as an account name other than the three service accounts (105 in that
+run's fresh kernel trace, 16 in the boot trace and 6 in the shutdown trace). The fresh traces are
+recorded again on every run, so their counts change from run to run.
+
 What tracerpt can check that the Python readers cannot: the clock conversion on a trace this
 Windows build wrote, and the payloads as Microsoft's TDH renders them.

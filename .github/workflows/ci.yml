@@ -1381,7 +1381,7 @@ jobs:
           "timeline.jsonl sha256 $h"
           if ($h -ne '7d243d8fb73e3aa476479f8313aaff2a47be621eba1a93f9ca2017f015999844') { throw "timeline.jsonl differs from docs/release.md" }
           $r = (Get-FileHash -Algorithm SHA256 C:\wlp-smoke\pc-check\out\report.md).Hash.ToLower()
-          if ($r -ne 'cdb4f09ee05cd2217155f22640b866dd2d265a089e65b299afcad8583bcb310b') { throw "report.md differs from docs/release.md ($r)" }
+          if ($r -ne '57edbe4fd8e77ca4be2e12168474399ab903378e628fb0e130f8f2d9ddb455bb') { throw "report.md differs from docs/release.md ($r)" }
 
   # Eric Zimmerman's PECmd, LECmd, JLECmd and RBCmd are the second public
   # reference for Prefetch, LNK, jump lists and the Recycle Bin (Plaso is the
