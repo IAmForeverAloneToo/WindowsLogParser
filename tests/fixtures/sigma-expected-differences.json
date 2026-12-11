@@ -1,0 +1,198 @@
+{
+ "_comment": "Every rule where WLP's Sigma hits differ from a reference tool's on the pinned samples and rules, with the exact counts and the cause (see docs/sigma.md, Verification). tools/sigma-eval/compare.py fails on any difference not listed here and on any listed difference that changes.",
+ "zircolite": {
+  "differences": {}
+ },
+ "chainsaw": {
+  "differences": {
+   "08249dc0-a28d-4555-8ba5-9255a198e08c": {
+    "only_wlp": 1,
+    "only_reference": 0,
+    "reason": "Chainsaw does not load the rule: `chainsaw lint` reports unsupported modifier cidr"
+   },
+   "0dba975d-a193-4ed1-a067-424df57570d1": {
+    "only_wlp": 2,
+    "only_reference": 0,
+    "reason": "Chainsaw's EVTX documents carry Sysmon's Initiated as a JSON boolean, which the rule's string 'true' does not match; the record holds the text true"
+   },
+   "0f06a3a5-6a09-413f-8743-e6cf35561297": {
+    "only_wlp": 14,
+    "only_reference": 0,
+    "reason": "the rule title is in the exclusions list of Chainsaw's mapping file"
+   },
+   "11629c4d-0fe6-465b-be62-b39a1c442aad": {
+    "only_wlp": 0,
+    "only_reference": 22,
+    "reason": "a product: linux rule; Chainsaw's mapping selects by category alone (file_event: Sysmon event 11) and applies it to Windows records; WLP reports the rule not applicable"
+   },
+   "1f21ec3f-810d-4b0e-8045-322202e22b4b": {
+    "only_wlp": 11,
+    "only_reference": 0,
+    "reason": "Chainsaw does not load the rule: `chainsaw lint` reports unsupported modifier cidr"
+   },
+   "3a9b8c1e-5b2e-4f7a-9d1c-2a7f3b6e1c55": {
+    "only_wlp": 0,
+    "only_reference": 24,
+    "reason": "Chainsaw maps registry_delete to every Sysmon event 12; pySigma's sysmon pipeline also requires EventType DeleteKey or DeleteValue, and these 24 records are CreateKey"
+   },
+   "5594e67a-7f92-4a04-b65d-1a42fd824a60": {
+    "only_wlp": 2,
+    "only_reference": 0,
+    "reason": "Chainsaw maps Provider_Name to Event.System.Provider, but its EVTX documents carry the name in Event.System.Provider_attributes.Name, so a Provider_Name condition never holds (and Data is not mapped)"
+   },
+   "5bed80b6-b3e8-428e-a3ae-d3c757589e41": {
+    "only_wlp": 4,
+    "only_reference": 0,
+    "reason": "the filter's FilterOrigin is not in Chainsaw's field mapping (mappings/sigma-event-logs-all.yml), so Chainsaw looks it up at the document root and finds nothing; tau-engine 1.16.1 (Chainsaw's rule engine) treats a missing field as 'missing' and 'not missing' as false (src/solver.rs, Expression::Negate), so a filter on a field the event does not carry removes the hit; pySigma (Zircolite) and WLP treat 'not' of a missing field as true"
+   },
+   "5ef9853e-4d0e-4a70-846f-a9ca37d876da": {
+    "only_wlp": 16,
+    "only_reference": 0,
+    "reason": "the filter's SourceUser is absent from these older Sysmon event 10 records; tau-engine 1.16.1 (Chainsaw's rule engine) treats a missing field as 'missing' and 'not missing' as false (src/solver.rs, Expression::Negate), so a filter on a field the event does not carry removes the hit; pySigma (Zircolite) and WLP treat 'not' of a missing field as true"
+   },
+   "614cf376-6651-47c4-9dcc-6b9527f749f4": {
+    "only_wlp": 1,
+    "only_reference": 0,
+    "reason": "the selection's TaskContentNew is not in Chainsaw's field mapping (mappings/sigma-event-logs-all.yml), so Chainsaw looks it up at the document root and finds nothing"
+   },
+   "63332011-f057-496c-ad8d-d2b6afb27f96": {
+    "only_wlp": 1,
+    "only_reference": 0,
+    "reason": "a Security event 4688: Chainsaw applies process_creation rules to 4688 without renaming Sysmon fields (Image is NewProcessName there); pySigma's windows-audit pipeline renames them"
+   },
+   "749c9f5e-b353-4b90-a9c1-05243357ca4b": {
+    "only_wlp": 1,
+    "only_reference": 0,
+    "reason": "the filter's IpPort is not in Chainsaw's field mapping (mappings/sigma-event-logs-all.yml), so Chainsaw looks it up at the document root and finds nothing; tau-engine 1.16.1 (Chainsaw's rule engine) treats a missing field as 'missing' and 'not missing' as false (src/solver.rs, Expression::Negate), so a filter on a field the event does not carry removes the hit; pySigma (Zircolite) and WLP treat 'not' of a missing field as true"
+   },
+   "7f103213-a04e-4d59-8261-213dddf22314": {
+    "only_wlp": 1,
+    "only_reference": 0,
+    "reason": "Chainsaw maps Provider_Name to Event.System.Provider, but its EVTX documents carry the name in Event.System.Provider_attributes.Name, so a Provider_Name condition never holds (and Data is not mapped)"
+   },
+   "94dc4390-6b7c-4784-8ffc-335334404650": {
+    "only_wlp": 1,
+    "only_reference": 0,
+    "reason": "Chainsaw maps Provider_Name to Event.System.Provider, but its EVTX documents carry the name in Event.System.Provider_attributes.Name, so a Provider_Name condition never holds (and Data is not mapped)"
+   },
+   "bafd07c6-3ea5-454a-b4be-058fbb073de7": {
+    "only_wlp": 79,
+    "only_reference": 0,
+    "reason": "Chainsaw does not load the rule: `chainsaw lint` reports unsupported modifier fieldref"
+   },
+   "c75309a3-59f8-4a8d-9c2c-4c927ad50555": {
+    "only_wlp": 1,
+    "only_reference": 0,
+    "reason": "a Security event 4688: Chainsaw applies process_creation rules to 4688 without renaming Sysmon fields (Image is NewProcessName there); pySigma's windows-audit pipeline renames them"
+   },
+   "c7e91a02-d771-4a6d-a700-42587e0b1095": {
+    "only_wlp": 4,
+    "only_reference": 0,
+    "reason": "Chainsaw's EVTX documents carry Sysmon's Initiated as a JSON boolean, which the rule's string 'true' does not match; the record holds the text true"
+   },
+   "c8da0dfd-4ed0-4b68-962d-13c9c884384e": {
+    "only_wlp": 1,
+    "only_reference": 0,
+    "reason": "a Security event 4688: Chainsaw applies process_creation rules to 4688 without renaming Sysmon fields (Image and ParentImage are NewProcessName and ParentProcessName there); pySigma's windows-audit pipeline renames them"
+   },
+   "cdc8da7d-c303-42f8-b08c-b4ab47230263": {
+    "only_wlp": 1,
+    "only_reference": 0,
+    "reason": "Chainsaw does not load the rule: `chainsaw lint` reports unsupported modifier cidr"
+   },
+   "d08dd86f-681e-4a00-a92c-1db218754417": {
+    "only_wlp": 4,
+    "only_reference": 0,
+    "reason": "Chainsaw maps Provider_Name to Event.System.Provider, but its EVTX documents carry the name in Event.System.Provider_attributes.Name, so a Provider_Name condition never holds (and Data is not mapped)"
+   },
+   "d21374ff-f574-44a7-9998-4a8c8bf33d7d": {
+    "only_wlp": 1,
+    "only_reference": 0,
+    "reason": "a Security event 4688: Chainsaw applies process_creation rules to 4688 without renaming Sysmon fields (ParentImage is ParentProcessName there); pySigma's windows-audit pipeline renames them"
+   },
+   "d99b79d2-0a6f-4f46-ad8b-260b6e17f982": {
+    "only_wlp": 24,
+    "only_reference": 0,
+    "reason": "Chainsaw selects service: security by provider Microsoft-Windows-Security-Auditing; event 1102 in the Security log comes from provider Microsoft-Windows-Eventlog. pySigma's windows-logsources pipeline selects by channel Security"
+   },
+   "e5ac86dd-2da1-454b-be74-05d26c769d7d": {
+    "only_wlp": 22,
+    "only_reference": 0,
+    "reason": "the selection's ObjectDN is not in Chainsaw's field mapping (mappings/sigma-event-logs-all.yml), so Chainsaw looks it up at the document root and finds nothing"
+   },
+   "e6e88853-5f20-4c4a-8d26-cd469fd8d31f": {
+    "only_wlp": 4,
+    "only_reference": 0,
+    "reason": "Chainsaw maps Provider_Name to Event.System.Provider, but its EVTX documents carry the name in Event.System.Provider_attributes.Name, so a Provider_Name condition never holds (and Data is not mapped)"
+   },
+   "ed74fe75-7594-4b4b-ae38-e38e3fd2eb23": {
+    "only_wlp": 4,
+    "only_reference": 0,
+    "reason": "Chainsaw's EVTX documents carry Sysmon's Initiated as a JSON boolean, which the rule's string 'true' does not match; the record holds the text true"
+   },
+   "eeb2e3dc-c1f4-40dd-9bd5-149ee465ad50": {
+    "only_wlp": 93,
+    "only_reference": 0,
+    "reason": "the filter's SourceParentImage is absent from these older Sysmon event 8 records; tau-engine 1.16.1 (Chainsaw's rule engine) treats a missing field as 'missing' and 'not missing' as false (src/solver.rs, Expression::Negate), so a filter on a field the event does not carry removes the hit; pySigma (Zircolite) and WLP treat 'not' of a missing field as true"
+   }
+  }
+ },
+ "hayabusa": {
+  "differences": {
+   "059e7255-411c-1666-a2e5-2e99e294e614": {
+    "only_wlp": 0,
+    "only_reference": 2,
+    "reason": "the records' LogonProcessName is 'NtLmSsp ' with a trailing space; Hayabusa trims trailing whitespace from event values (src/detections/utils.rs value_to_string, trim_end), WLP and pySigma compare the value as recorded"
+   },
+   "1868a1c5-30e8-dffd-a373-90c72ea4921a": {
+    "only_wlp": 0,
+    "only_reference": 1,
+    "reason": "logsource category antivirus: WLP reports the rule unsupported because no pySigma pipeline maps the category to an event log; Hayabusa's converted rule names the Windows Defender channel itself"
+   },
+   "207b56b3-b44d-dcee-c171-c8f3f4eb3cf6": {
+    "only_wlp": 0,
+    "only_reference": 1,
+    "reason": "logsource category antivirus: WLP reports the rule unsupported because no pySigma pipeline maps the category to an event log; Hayabusa's converted rule names the Windows Defender channel itself"
+   },
+   "a0f22264-4d87-83f0-24f3-583409c6f464": {
+    "only_wlp": 1,
+    "only_reference": 0,
+    "reason": "Hayabusa's converted 4688 rule renames the field but not the field reference (NewProcessName|fieldref: ParentImage), and a 4688 record has no ParentImage; WLP maps the reference to ParentProcessName, as pySigma's windows-audit pipeline does (Zircolite reports the same record)"
+   },
+   "a1be9170-2ada-e8bb-285c-3e1ff336189e": {
+    "only_wlp": 0,
+    "only_reference": 2,
+    "reason": "logsource category antivirus: WLP reports the rule unsupported because no pySigma pipeline maps the category to an event log; Hayabusa's converted rule names the Windows Defender channel itself"
+   },
+   "e02f9ef8-2edb-79a4-0626-b506436d7ebe": {
+    "only_wlp": 0,
+    "only_reference": 2,
+    "reason": "Hayabusa's converter retargets this network_connection rule to Security event 5156; WLP maps network_connection to Sysmon event 3 only, as pySigma's pipelines do"
+   },
+   "ec2a6d71-1139-d6f1-c39e-e9fc35500540": {
+    "only_wlp": 0,
+    "only_reference": 24,
+    "reason": "Hayabusa's converted rule selects Sysmon event 12 only; WLP adds the log source mapping of pySigma's sysmon pipeline (EventType DeleteKey or DeleteValue), and these 24 records are CreateKey"
+   },
+   "f3d20838-65fe-0575-52a9-fd41ce2a5fdd": {
+    "only_wlp": 0,
+    "only_reference": 3,
+    "reason": "logsource category antivirus: WLP reports the rule unsupported because no pySigma pipeline maps the category to an event log; Hayabusa's converted rule names the Windows Defender channel itself"
+   }
+  },
+  "aggregation_alerts": {
+   "89ed0fbe-11b8-ce3c-e025-59925225ee99": {
+    "alerts": 2,
+    "reason": "a Sigma 1 aggregation (| count() ...) condition; WLP reports these rules unsupported"
+   },
+   "9f8b3bda-88a1-a216-2897-950cc5ca4aa4": {
+    "alerts": 2,
+    "reason": "a Sigma 1 aggregation (| count() ...) condition; WLP reports these rules unsupported"
+   },
+   "e9acc9e9-8b91-7859-2d0c-446a2c40b937": {
+    "alerts": 4,
+    "reason": "a Sigma 1 aggregation (| count() ...) condition; WLP reports these rules unsupported"
+   }
+  }
+ }
+}

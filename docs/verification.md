@@ -411,6 +411,14 @@ with Plaso (all 27,433 Plaso events, every value), each difference in a counted 
 CI only: the native Windows runs and the comparison with SrumECmd (all 41,239 of its rows, every
 compared value equal), which needs Windows' ESE.
 
+## Sigma rules
+
+With `--sigma`, WLP's hits were compared with Zircolite (pySigma), Chainsaw and Hayabusa on
+SigmaHQ's rules and all 278 EVTX-ATTACK-SAMPLES logs, all pinned. Zircolite agrees on every one
+of 1,545 hits; every Chainsaw and Hayabusa difference is listed with its cause, and the
+comparison fails on any other (CI job `sigma-reference`). Details, the unit and integration
+tests, and what is not verified are in [sigma.md](sigma.md#verification).
+
 ## Outlook PST and OST
 
 The checks and their results on the 10 pinned stores are in [pst.md](pst.md#verification). Run

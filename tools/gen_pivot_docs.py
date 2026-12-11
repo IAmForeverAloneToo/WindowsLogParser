@@ -166,7 +166,7 @@ event (a network logon, a service install), and almost all such events are routi
 are written from public documentation only, cited below for each rule. WLP does not claim
 compatibility with any private filter set, commercial tool, Sigma rule set, or collector's
 directory layout; it reads the artifacts it finds by content and filters the events it
-decoded. Sigma is out of scope for now.
+decoded. Sigma rules are a separate, optional input: `--sigma`, see [sigma.md](sigma.md).
 
 ## What a run writes
 

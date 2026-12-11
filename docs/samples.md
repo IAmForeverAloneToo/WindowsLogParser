@@ -279,6 +279,18 @@ tests/fixtures/pivot-samples.lock` downloads them from that commit and refuses a
 differs. What each file is used to prove is in [pivots.md](pivots.md).
 
 
+## Sigma comparison samples and rules
+
+`tests/fixtures/sigma-samples.lock` pins all 278 EVTX files of
+[sbousseaden/EVTX-ATTACK-SAMPLES](https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES) at the same
+commit, `4ceed2f4706daf601c212a8f91c113dd85349a2c`, under their upstream paths (local paths
+`eas/<upstream path>`; one file, `UACME_59_Sysmon.evtx`, is there twice, at the root and under
+`Privilege Escalation/`). GPL-3.0, so not committed; `bash scripts/fetch-samples.sh <dir>
+tests/fixtures/sigma-samples.lock` downloads them and refuses any whose SHA-256 differs. The
+Sigma rules they are run with (SigmaHQ, Detection Rule License 1.1) are cloned at a pinned commit
+by `tools/sigma-eval/run-references.sh` and are not committed either. The rules in
+`tests/sigma.rs` are written for the tests. See [sigma.md](sigma.md#verification).
+
 ## Prefetch, LNK, jump list and Recycle Bin samples
 
 `tests/fixtures/shell-samples.lock` pins 1,101 files, fetched with `bash scripts/fetch-samples.sh

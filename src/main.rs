@@ -31,11 +31,16 @@ options:
                                decodes, chosen by path (default), or every
                                allocated file
   --no-vss                     from a disk image, do not read shadow copies
+  --sigma <file-or-directory>  run the Sigma rules there over the event log
+                               records (repeatable; *.yml and *.yaml, read
+                               recursively); writes sigma/hits.jsonl and
+                               sigma/rules.jsonl
   -h, --help                   this help
   -V, --version                version
 
 exit status: 0 complete; 3 complete but some inputs failed, were partial or
-unreadable; 2 failed (output not usable); 64 usage error.";
+unreadable, or a Sigma rule document was invalid; 2 failed (output not
+usable); 64 usage error.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -72,6 +77,7 @@ fn real_main(args: Vec<String>) -> i32 {
     let mut sort_mb: usize = 256;
     let mut exports = wlp::export::Options::default();
     let mut image = wlp::image::Options::default();
+    let mut sigma = Vec::new();
     let mut it = args[1..].iter();
     while let Some(a) = it.next() {
         let mut val = |name: &str| -> Result<String, i32> {
@@ -105,6 +111,14 @@ fn real_main(args: Vec<String>) -> i32 {
                 Ok(Ok(n)) if n >= 1 => sort_mb = n,
                 Ok(_) => {
                     eprintln!("wlp: --sort-memory-mb must be at least 1");
+                    return EXIT_USAGE;
+                }
+                Err(c) => return c,
+            },
+            "--sigma" => match val("--sigma") {
+                Ok(v) if !v.is_empty() => sigma.push(PathBuf::from(v)),
+                Ok(_) => {
+                    eprintln!("wlp: --sigma must not be empty");
                     return EXIT_USAGE;
                 }
                 Err(c) => return c,
@@ -148,5 +162,6 @@ fn real_main(args: Vec<String>) -> i32 {
         sort_memory_bytes: sort_mb * 1024 * 1024,
         exports,
         image,
+        sigma,
     })
 }
