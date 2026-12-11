@@ -27,8 +27,8 @@ import sys
 BUNDLED_C = {"libsqlite3-sys": "sqlite3/sqlite3.c"}
 
 LICENSE_FILE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense)", re.I)
-PERMISSIVE = {"MIT", "Apache-2.0", "0BSD", "Unlicense", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "BSL-1.0",
-              "CC0-1.0", "MIT-0", "Unicode-3.0", "LLVM-exception"}
+PERMISSIVE = {"MIT", "Apache-2.0", "Unlicense", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "BSL-1.0",
+              "CC0-1.0", "MIT-0", "Unicode-3.0", "LLVM-exception", "0BSD"}
 
 
 def license_files(d):

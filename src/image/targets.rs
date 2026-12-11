@@ -81,6 +81,14 @@ pub fn select(path: &[String], stream: Option<&str>) -> Option<&'static str> {
     if parent == "sru" {
         return Some("srum");
     }
+    // Outlook data files are usually under AppData\Local\Microsoft\Outlook
+    // or Documents\Outlook Files, but a PST can be saved anywhere, so the
+    // extension decides wherever the file is. In a
+    // folder the decoder recognises a store by its !BDN header whatever its
+    // name; from an image only these names are taken by default.
+    if name.ends_with(".pst") || name.ends_with(".ost") {
+        return Some("outlook_pst");
+    }
     None
 }
 
@@ -212,6 +220,15 @@ mod tests {
         assert_eq!(s("Users/a/Documents/History"), None);
         assert_eq!(s("Windows/System32/sru/SRUDB.dat"), Some("srum"));
         assert_eq!(s("Windows/System32/sru/SRU.log"), Some("srum"));
+        assert_eq!(
+            s("Users/a/AppData/Local/Microsoft/Outlook/a@example.com.ost"),
+            Some("outlook_pst")
+        );
+        assert_eq!(
+            s("Users/a/Documents/Outlook Files/Archive.PST"),
+            Some("outlook_pst")
+        );
+        assert_eq!(s("Users/a/Documents/notes.post"), None);
         assert_eq!(s("Windows/System32/notepad.exe"), None);
     }
 }

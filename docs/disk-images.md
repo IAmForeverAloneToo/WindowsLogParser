@@ -86,6 +86,7 @@ By default only the files WLP decodes are taken from each volume, chosen by path
 | `defender_detection_history` | everything under `Windows Defender\Scans\History\Service\DetectionHistory` |
 | `browser` | Chromium `History`, `Cookies`, `Web Data`, `Extension Activity` under a `User Data` (or `Opera Software`) folder; Firefox `places.sqlite`, `cookies.sqlite`, `downloads.sqlite` under `Profiles`; with their `-wal`, `-journal` and `-shm` files |
 | `srum` | every file in a folder named `sru` (`SRUDB.dat` and its ESE logs) |
+| `outlook_pst` | `*.pst` and `*.ost` anywhere (Outlook keeps them under `AppData\Local\Microsoft\Outlook` and `Documents\Outlook Files`, but a PST can be saved anywhere). In a folder a store is recognised by its `!BDN` header whatever its name; from an image, a store renamed to another extension is read only with `--image-files all` |
 
 A selected file is then checked by content exactly as in a folder, so a file that only has the
 right name is `unsupported`. `--image-files all` takes every allocated file and stream instead
@@ -146,11 +147,11 @@ too. The manifest's `input` has the same in full (`kind: "disk_image"`).
 
 `.github/workflows/disk-image.yml`, on every pull request:
 
-1. **Same output as the files copied out.** `tools/disk-image/make-disk.sh` puts 32 pinned public
+1. **Same output as the files copied out.** `tools/disk-image/make-disk.sh` puts 34 pinned public
    samples (`tests/fixtures/image-tree.lock`: EVTX, hives with logs, Prefetch, LNK, jump lists,
-   `$I`, PCA, SetupAPI, firewall log, transcript, Defender, Chromium, Firefox, SRUM) at their Windows
-   paths on an NTFS partition written by ntfs-3g, with a FAT16 partition beside it, and writes the
-   disk as E01 (libewf, three segments), split raw, raw, fixed and dynamic VHD, dynamic VHDX,
+   `$I`, PCA, SetupAPI, firewall log, transcript, Defender, Chromium, Firefox, SRUM, a PST and an
+   OST) at their Windows paths on an NTFS partition written by ntfs-3g, with a FAT16 partition
+   beside it, and writes the disk as E01 (libewf, three segments), split raw, raw, fixed and dynamic VHD, dynamic VHDX,
    monolithic sparse, stream-optimized and split sparse VMDK (qemu-img), each read back by qemu-img or
    `ewfexport` first. `tools/disk-image/reference_tree.py` copies the same files out of the raw disk
    with the Sleuth Kit (`fls`, `icat`). WLP's `timeline.jsonl`, `errors.jsonl`, `report.md` (apart
@@ -159,7 +160,7 @@ too. The manifest's `input` has the same in full (`kind: "disk_image"`).
    nine.
 2. **Every file against the Sleuth Kit and libvshadow.** `tools/disk-image/tsk_check.py` compares
    every allocated file and stream of a `--image-files all` run with TSK, and every snapshot with
-   libvshadow (pyvshadow) then TSK. Locally: the generated disk (46 + 1 files), the evaluation volume
+   libvshadow (pyvshadow) then TSK. Locally: the generated disk (48 + 1 files), the evaluation volume
    with compressed, sparse, fragmented and resident files, ADS and a hard link (286 files identical,
    the hard link's second name and `$Bad` as the known differences), and dfVFS's `vss.raw` (86 files
    in the live volume and both snapshots).

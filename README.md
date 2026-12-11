@@ -21,7 +21,11 @@ alone and, when the `-wal` or a hot `-journal` was collected beside it, also as 
 see it, with every event saying which ([docs/browser.md](docs/browser.md)), and the System Resource
 Usage Monitor database (`SRUDB.dat`): per-application network, CPU, disk, energy and push
 notification records and network connections, with application names and users from the database's
-own id map and user names from the collected SOFTWARE hive ([docs/srum.md](docs/srum.md)).
+own id map and user names from the collected SOFTWARE hive ([docs/srum.md](docs/srum.md)), and
+Outlook PST and OST files (ANSI and Unicode PSTs, OSTs with 4 KiB pages): every mail message,
+appointment, contact and other item with its folder, sender, recipients, attachment names and its
+submit, delivery, creation, modification and appointment times, never bodies or attachment data
+([docs/pst.md](docs/pst.md)).
 It records the time zone that the collected SYSTEM hive was set to, and uses it for one thing
 only: converting the times that SetupAPI, the firewall log and transcripts write in local time,
 which keep the time as written beside the UTC value. The analysis host's zone is never used.
@@ -245,6 +249,9 @@ scripts/fetch-samples.sh .samples-srum tests/fixtures/srum-samples.lock   # need
 WLP_SRUM_SAMPLES=.samples-srum cargo test --test srum_samples -- --include-ignored
 scripts/fetch-samples.sh .samples-image tests/fixtures/image-samples.lock
 WLP_IMAGE_SAMPLES=.samples-image cargo test --test image_samples -- --include-ignored
+scripts/fetch-samples.sh .samples-pst tests/fixtures/pst-samples.lock
+python3 -I tools/pst-eval/mutate.py .samples-pst .samples-pst-mutated 12
+WLP_PST_SAMPLES=.samples-pst WLP_PST_MUTATED=.samples-pst-mutated cargo test --test pst_samples -- --include-ignored
 ```
 
 `.github/workflows/disk-image.yml` builds disk images from the pinned samples and checks image
@@ -274,6 +281,7 @@ WLP_SMALL_VOLUME=/mnt/wlp-small WLP_PIVOT_SAMPLES=.samples-pivots cargo test --t
 - [docs/text-logs.md](docs/text-logs.md): PCA, SetupAPI, the Windows Firewall log, PowerShell transcripts and Defender detection history: why WLP reads them itself, local time conversion, and their verification against Plaso and a second reference.
 - [docs/browser.md](docs/browser.md): Chromium-family and Firefox databases: what is read, time encodings, write-ahead logs and hot journals, and their verification against Plaso and Hindsight.
 - [docs/srum.md](docs/srum.md): the SRUM database: why the ESE reader is `sootmark-ese`, what is read, times, names from the SOFTWARE hive, ESE logs, and the verification against Plaso, dissect.esedb and SrumECmd.
+- [docs/pst.md](docs/pst.md): Outlook PST and OST files: the decoder and its patch, what is read, events, damaged and encrypted stores, and the verification against libpff and libpst.
 - [docs/zip-input.md](docs/zip-input.md): reading a collection's ZIP in place, and the collector's metadata and log.
 - [docs/disk-images.md](docs/disk-images.md): disk images and Volume Shadow Copies: formats, names and evidence instances, which files are read, limits, and the verification against the Sleuth Kit, libvshadow, Plaso and Windows.
 - [docs/samples.md](docs/samples.md): sample provenance, hashes and redistribution terms.

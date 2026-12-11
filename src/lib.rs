@@ -15,6 +15,7 @@ pub mod mft_source;
 pub mod model;
 pub mod output;
 pub mod pivots;
+pub mod pst;
 pub mod registry;
 pub mod render;
 pub mod report;
