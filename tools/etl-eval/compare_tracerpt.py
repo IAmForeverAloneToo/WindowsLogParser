@@ -38,8 +38,18 @@ import sys
 import xml.etree.ElementTree as ET
 
 NS = "{http://schemas.microsoft.com/win/2004/08/events/event}"
+TRACE_NS = "{http://schemas.microsoft.com/win/2004/08/events/trace}"
 # SystemTraceControlGuid (evntrace.h), the NT Kernel Logger's provider.
 SYSTEM_TRACE_GUID = "{9E814AAD-3204-11D2-9A82-006008A86939}"
+# Well-known SIDs (Microsoft's "Well-known SIDs" reference) and the account
+# names Windows gives them.
+WELL_KNOWN_SIDS = {
+    "S-1-5-18": "NT AUTHORITY\\SYSTEM",
+    "S-1-5-19": "NT AUTHORITY\\LOCAL SERVICE",
+    "S-1-5-20": "NT AUTHORITY\\NETWORK SERVICE",
+}
+# EventTraceEvent, the class of the log file header record.
+HEADER_CLASS_GUID = "{68FDD900-4A3E-11D1-84F4-0000F80464E3}"
 KERNEL_RECORDS = ("system", "compact_system", "perfinfo")
 NO_ID = 0xFFFFFFFF
 
@@ -80,7 +90,15 @@ def norm_value(v):
     low = v.strip().lower()
     if low in ("true", "false"):
         return low == "true"
-    return v.rstrip("\x00")
+    if re.fullmatch(r"\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}", low):
+        return low
+    try:
+        return float(low)
+    except ValueError:
+        pass
+    # An XML parser turns every CRLF and lone CR into LF (XML 1.0, 2.11 End-of-Line
+    # Handling), so tracerpt's text cannot carry them.
+    return v.rstrip("\x00").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def read_tracerpt(path):
@@ -98,10 +116,27 @@ def read_tracerpt(path):
         ex = g("Execution")
         data = {}
         ed = el.find(NS + "EventData")
+
+        def collect(node, prefix):
+            # A TraceLogging struct is a ComplexData element; WLP names its
+            # members "Struct.Member".
+            for d in node:
+                name = d.get("Name")
+                if name is None:
+                    continue
+                if local(d.tag) == "ComplexData":
+                    collect(d, prefix + name + ".")
+                else:
+                    # An array is one Data element per item (TraceLogging
+                    # writes its length as "<name>.Count" too).
+                    data.setdefault(prefix + name, []).append(d.text or "")
+
         if ed is not None:
-            for d in ed:
-                if d.get("Name") is not None:
-                    data[d.get("Name")] = d.text or ""
+            collect(ed, "")
+        # For a kernel event tracerpt gives SystemTraceControlGuid (or no
+        # provider at all) and the event's MOF class GUID here.
+        eg = el.find(".//" + TRACE_NS + "EventGuid")
+        event_guid = (eg.text or "").strip().upper() if eg is not None else ""
         ev = {
             "guid": (prov.get("Guid") or "").upper() if prov is not None else "",
             "provider": prov.get("Name") if prov is not None else None,
@@ -112,10 +147,18 @@ def read_tracerpt(path):
             "tid": num(ex.get("ThreadID")) if ex is not None else None,
             "time": tc.get("SystemTime") if tc is not None else None,
             "data": data,
+            "event_guid": event_guid,
         }
         events.append(ev)
         el.clear()
     return events
+
+
+def filetime_text(ticks):
+    """A FILETIME as WLP writes it: UTC, 7 fraction digits, Z."""
+    secs, frac = divmod(ticks, 10**7)
+    d = datetime.datetime(1601, 1, 1) + datetime.timedelta(seconds=secs)
+    return d.strftime("%Y-%m-%dT%H:%M:%S") + ".%07dZ" % frac
 
 
 def key(guid, event_id, opcode, version, pid, tid, time):
@@ -146,7 +189,10 @@ def main():
                 unparsed_times += 1
                 continue
             ts = t[0] + "." + t[1][:prec] if prec else t[0]
-            trk[key(e["guid"], e["event_id"], e["opcode"], e["version"], e["pid"], e["tid"], ts)].append(e)
+            g = e["guid"]
+            if g in (SYSTEM_TRACE_GUID, "") and e["event_guid"]:
+                g = e["event_guid"]
+            trk[key(g, e["event_id"], e["opcode"], e["version"], e["pid"], e["tid"], ts)].append(e)
         matched = 0
         only_wlp = []
         compared = 0
@@ -167,7 +213,9 @@ def main():
             # SystemTraceControlGuid, where WLP names the event's MOF class;
             # and a header without process and thread ids as 0xFFFFFFFF.
             kernel = header or w.get("record_type") in KERNEL_RECORDS
-            guid = SYSTEM_TRACE_GUID if kernel else (w.get("provider_guid") or "")
+            # Kernel events are keyed on their MOF class GUID, which both
+            # name (tracerpt in ExtendedTracingInfo/EventGuid).
+            guid = HEADER_CLASS_GUID if header else (w.get("provider_guid") or "")
             eid = 0 if header else (w.get("event_id") if w.get("event_id") is not None else 0)
             op = 0 if header else w.get("opcode", 0)
             ver = None if header else w.get("version")
@@ -194,16 +242,39 @@ def main():
                 if fld["name"] not in e["data"]:
                     not_comparable[f"field only in WLP: {fld['name']}"] += 1
                     continue
-                theirs = e["data"][fld["name"]]
-                compared += 1
+                items = e["data"][fld["name"]]
+                if len(items) == 1:
+                    theirs = items[0]
+                elif isinstance(fld["value"], str):
+                    # WLP writes an array of UTF-16 or ANSI characters shown as
+                    # a string (OutType String) as one string; tracerpt as one
+                    # Data element per character.
+                    theirs = "".join(items)
+                else:
+                    theirs = items
                 a, b = norm_value(fld["value"]), norm_value(theirs)
-                if fld["in_type"] == "SID" and not str(theirs).startswith("S-1-"):
-                    not_comparable[f"{fld['name']}: tracerpt renders {theirs!r} (not a SID string)"] += 1
-                    continue
-                if fld["in_type"] in ("FILETIME", "SYSTEMTIME") and isinstance(b, str):
+                if len(items) > 1 and isinstance(fld["value"], str):
+                    # Character by character: each CR is its own element, so
+                    # XML line-end handling turns it into LF on its own.
+                    a = fld["value"].rstrip("\x00").replace("\r", "\n")
+                    b = theirs
+                if fld["type"] == "SID" and not str(theirs).startswith("S-1-"):
+                    # tracerpt renders a SID as the analysis machine's account
+                    # name. The well-known service SIDs name the same account
+                    # everywhere, so those are compared; the rest are not.
+                    acct = WELL_KNOWN_SIDS.get(str(fld["value"]))
+                    if acct is None:
+                        not_comparable[f"{fld['name']}: tracerpt renders {theirs!r} (not a SID string)"] += 1
+                        continue
+                    a, b = acct, theirs.lstrip("\\")
+                compared += 1
+                if fld["type"] == "FILETIME" and isinstance(b, int) and not isinstance(b, bool):
+                    # tracerpt renders a kernel MOF FILETIME as its integer.
+                    b = filetime_text(b)
+                if fld["type"] in ("FILETIME", "SYSTEMTIME") and isinstance(b, str):
                     # Compare the instant; tracerpt prints its own format.
                     na, nb = norm_time(str(a)), norm_time(b)
-                    if na and nb and na[0] == nb[0] and (na[1] + "0000000")[:len(nb[1])] == nb[1][:7]:
+                    if na and nb and na[0] == nb[0] and (na[1] + "0" * 9)[:9] == (nb[1] + "0" * 9)[:9]:
                         equal += 1
                         continue
                 if a == b:

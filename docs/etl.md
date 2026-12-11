@@ -85,14 +85,18 @@ events of their own.
   [Process_TypeGroup1](https://learn.microsoft.com/en-us/windows/win32/etw/process-typegroup1)
   class; PerfView's [KernelTraceEventParser](https://github.com/microsoft/perfview/blob/60db56b23ebf8995fcd202012c5ff070f1fb52ef/src/TraceEvent/Parsers/KernelTraceEventParser.cs)
   reads the same offsets. Version 5 adds 8 bytes, which only etl-parser names (`ExitTime`, a
-  FILETIME); TraceEvent only allows for them. WLP writes them as `ExitTime` and the etl-parser
-  comparison confirms the values.
+  FILETIME); TraceEvent only allows for them. The schema Windows itself installs, as tracerpt
+  renders it, also names them `ExitTime`. WLP writes them as a time, and both comparisons confirm
+  the values.
 - **Kernel Image events** (group 10, types 10 load, 2 unload, 3 and 4 rundown; versions 2 and 3):
-  ImageBase, ImageSize, ProcessId, ImageChecksum, TimeDateStamp, Reserved0, DefaultBase and
-  FileName, from Microsoft's [Image_Load](https://learn.microsoft.com/en-us/windows/win32/etw/image-load)
-  class. Microsoft calls the 32 bits after TimeDateStamp Reserved0; etl-parser splits them into
-  SignatureLevel, SignatureType and a 16-bit Reserved0. WLP writes the documented uint32 as hex
-  and does not guess at the split. Reserved1 to Reserved4 are not written.
+  ImageBase, ImageSize, ProcessId, ImageChecksum, TimeDateStamp, Reserved0, DefaultBase,
+  Reserved1 to Reserved4 and FileName, from Microsoft's
+  [Image_Load](https://learn.microsoft.com/en-us/windows/win32/etw/image-load) class. That page
+  calls the 32 bits after TimeDateStamp one uint32 Reserved0. The schema Windows installs (what
+  tracerpt renders through TDH on Windows Server 2025, build 26100) splits them into
+  SignatureLevel (byte), SignatureType (byte) and a 16-bit Reserved0, and etl-parser reads them the
+  same way. So WLP writes the three fields for version 3, the version every sample and fresh trace
+  carries, and the documented uint32 for version 2.
 - **String-only events** (the `EVENT_HEADER_FLAG_STRING_ONLY` flag, written by `EventWriteString`):
   the payload is a UTF-16 string and becomes the event's `message`.
 
@@ -193,10 +197,10 @@ Linux and in the `etl` workflow:
   says how many it re-read (43,429). Its other header classes read GUIDs correctly.
 - **etl-parser 1.0.1** (`tools/etl-eval/compare_etlparser.py`): every TraceLogging field and every
   Process and Image field both readers decode. AMSITrace: 19 TraceLogging events, 57 values;
-  BootPerfDiagLogger: 24,106 Process and Image events, 194,439 values; ShutdownPerfDiagLogger:
-  13,949 events, 112,381 values; lxcore_kernel: 2 events, 18 values; all equal. etl-parser yields no
-  event for the two PerfView files (it stops on their records), so those are checked against the
-  values PerfView's own tests expect, in `tests/etl_samples.rs`.
+  BootPerfDiagLogger: 24,106 Process and Image events, 336,693 values; ShutdownPerfDiagLogger:
+  13,949 events, 194,899 values; lxcore_kernel: 2 events, 18 values; all 531,667 equal. etl-parser
+  yields no event for the two PerfView files, so their values are checked by tracerpt and by
+  `tests/etl_samples.rs`.
 - **Output read-back** (`tools/verify_output.py`): every ETL event is re-read from the file in
   Python, from its locator (buffer, record offset, decompressing compressed buffers with a second
   MS-XCA implementation written in the script), and its record type, raw timestamp, process and thread id, provider GUID, event descriptor or
@@ -205,8 +209,14 @@ Linux and in the `etl` workflow:
   reads each pinned sample and three traces recorded fresh on the runner with logman
   (`tools/etl-eval/make_windows_traces.ps1`: the kernel logger with Process and Image events, a
   .NET EventSource writing TraceLogging, and the PowerShell manifest provider). Events are matched
-  on provider, event id, opcode, version, process, thread and time; every decoded field tracerpt
-  also renders is compared.
+  on provider, event id, opcode, version, process, thread and time to the 100 ns tick; every
+  decoded field tracerpt also renders is compared. Kernel events are matched on their MOF class
+  GUID, which tracerpt gives in `ExtendedTracingInfo/EventGuid` (its provider GUID for them is
+  SystemTraceControlGuid, and a header without ids gets `0xFFFFFFFF`). Three renderings differ by
+  form only and are normalised: tracerpt writes a SID as the runner's account name (compared for
+  the well-known service SIDs S-1-5-18, -19 and -20, listed as not comparable otherwise), a kernel
+  FILETIME as its integer, and a TraceLogging character array as one element per character; its
+  XML also cannot carry a CR (XML 1.0 end-of-line handling).
 
 What tracerpt can check that the Python readers cannot: the clock conversion on a trace this
 Windows build wrote, and the payloads as Microsoft's TDH renders them.

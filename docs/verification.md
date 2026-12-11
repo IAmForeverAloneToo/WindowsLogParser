@@ -419,7 +419,7 @@ the sample test (`tests/etl_samples.rs`, exact counts, times and values per file
 output check (`tools/verify_output.py`, all 204,410 ETL events re-read from their buffers), the
 l2tcsv and bodyfile export check with mactime, the comparison with dissect.etl (all 204,402
 records: raw time, exact FILETIME, ids, provider, header fields) and with etl-parser (every decoded
-TraceLogging, Process and Image value both read: 306,895 values). Run in CI only: the native
+TraceLogging, Process and Image value both read: 531,667 values). Run in CI only: the native
 Windows run and the comparison with Windows' own `tracerpt`, on the pinned samples and on three
 traces recorded on the runner with logman.
 

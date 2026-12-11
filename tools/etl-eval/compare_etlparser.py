@@ -176,15 +176,8 @@ def main():
             if w.get("opcode") != etype:
                 diffs.append(f"kernel event {i}: type WLP {w.get('opcode')}, etl-parser {etype}")
             wf = {f["name"]: f["value"] for f in w["fields"]}
-            ef = dict(efields)
-            if "SignatureLevel" in ef:
-                # Microsoft's Image_Load MOF class has one uint32 Reserved0
-                # here; etl-parser reads it as SignatureLevel (byte),
-                # SignatureType (byte) and Reserved0 (u16).
-                ef["Reserved0"] = ef.pop("SignatureLevel") | ef.pop("SignatureType") << 8 | ef["Reserved0"] << 16
-                efields = list(ef.items())
             for k, v in efields:
-                key = {"Sid": "UserSID", "ImageChecksum": "ImageCheckSum"}.get(k, k)
+                key = {"Sid": "UserSID"}.get(k, k)
                 if key not in wf:
                     only["etl-parser: " + k] += 1
                     continue

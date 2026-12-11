@@ -260,7 +260,7 @@ pub fn decode(
                     u32_at(p, host(8, 2)).ok_or_else(short)?.to_string(),
                 ),
                 f(
-                    "ImageCheckSum",
+                    "ImageChecksum",
                     "UInt32",
                     format!("0x{:X}", u32_at(p, host(12, 2)).ok_or_else(short)?),
                 ),
@@ -269,18 +269,41 @@ pub fn decode(
                     "UInt32",
                     format!("0x{:X}", u32_at(p, host(16, 2)).ok_or_else(short)?),
                 ),
-                f(
+            ];
+            // Microsoft's Image_Load page documents one uint32 Reserved0 here.
+            // From version 3 the schema Windows itself installs (what tracerpt
+            // renders through TDH) splits it into SignatureLevel (byte),
+            // SignatureType (byte) and a 16-bit Reserved0, as etl-parser does.
+            let r0 = host(20, 2);
+            if version >= 3 {
+                let b = p.get(r0..r0 + 4).ok_or_else(short)?;
+                out.push(f("SignatureLevel", "UInt8", b[0].to_string()));
+                out.push(f("SignatureType", "UInt8", b[1].to_string()));
+                out.push(f(
+                    "Reserved0",
+                    "UInt16",
+                    u16::from_le_bytes([b[2], b[3]]).to_string(),
+                ));
+            } else {
+                out.push(f(
                     "Reserved0",
                     "UInt32",
-                    format!("0x{:X}", u32_at(p, host(20, 2)).ok_or_else(short)?),
-                ),
-                f(
-                    "DefaultBase",
-                    "Pointer",
-                    format!("0x{:X}", ptr(p, host(24, 2), ps).ok_or_else(short)?),
-                ),
-                f("FileName", "UnicodeString", name),
-            ];
+                    u32_at(p, r0).ok_or_else(short)?.to_string(),
+                ));
+            }
+            out.push(f(
+                "DefaultBase",
+                "Pointer",
+                format!("0x{:X}", ptr(p, host(24, 2), ps).ok_or_else(short)?),
+            ));
+            for (i, off) in [28, 32, 36, 40].into_iter().enumerate() {
+                out.push(f(
+                    ["Reserved1", "Reserved2", "Reserved3", "Reserved4"][i],
+                    "UInt32",
+                    u32_at(p, host(off, 3)).ok_or_else(short)?.to_string(),
+                ));
+            }
+            out.push(f("FileName", "UnicodeString", name));
             if fname_at + n < p.len() {
                 out.push(f(
                     "(unparsed tail)",
