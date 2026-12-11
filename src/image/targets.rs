@@ -89,6 +89,13 @@ pub fn select(path: &[String], stream: Option<&str>) -> Option<&'static str> {
     if name.ends_with(".pst") || name.ends_with(".ost") {
         return Some("outlook_pst");
     }
+    // Event trace logs sit in many folders (the WDI boot and shutdown
+    // traces, ReadyBoot's beside Prefetch, Windows Error Reporting's, and
+    // any an administrator or a tool recorded), so the extension decides
+    // wherever the file is. The decoder still checks each one's content.
+    if name.ends_with(".etl") {
+        return Some("etl");
+    }
     None
 }
 
@@ -229,6 +236,18 @@ mod tests {
             Some("outlook_pst")
         );
         assert_eq!(s("Users/a/Documents/notes.post"), None);
+        assert_eq!(
+            s("Windows/System32/WDI/LogFiles/BootPerfDiagLogger.etl"),
+            Some("etl")
+        );
+        assert_eq!(s("Windows/Prefetch/ReadyBoot/ReadyBoot.etl"), Some("etl"));
+        assert_eq!(s("Windows/Panther/setup.etl"), Some("etl"));
+        assert_eq!(
+            s("Windows/System32/LogFiles/WMI/RtBackup/EtwRTEventLog-System.ETL"),
+            Some("etl")
+        );
+        assert_eq!(s("Windows/Logs/CBS/CBS.log"), None);
+        assert_eq!(s("Users/a/Documents/trace.etl.txt"), None);
         assert_eq!(s("Windows/System32/notepad.exe"), None);
     }
 }

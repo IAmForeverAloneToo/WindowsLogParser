@@ -21,7 +21,11 @@ alone and, when the `-wal` or a hot `-journal` was collected beside it, also as 
 see it, with every event saying which ([docs/browser.md](docs/browser.md)), and the System Resource
 Usage Monitor database (`SRUDB.dat`): per-application network, CPU, disk, energy and push
 notification records and network connections, with application names and users from the database's
-own id map and user names from the collected SOFTWARE hive ([docs/srum.md](docs/srum.md)), and
+own id map and user names from the collected SOFTWARE hive ([docs/srum.md](docs/srum.md)),
+ETW trace logs (`*.etl`): one event per record at its own time, with self-describing (TraceLogging)
+events and the kernel's process and image-load events decoded field by field, and every other
+provider's events kept with their header and the reason their payload is not decoded
+([docs/etl.md](docs/etl.md)), and
 Outlook PST and OST files (ANSI and Unicode PSTs, OSTs with 4 KiB pages): every mail message,
 appointment, contact and other item with its folder, sender, recipients, attachment names and its
 submit, delivery, creation, modification and appointment times, never bodies or attachment data
@@ -260,6 +264,8 @@ scripts/fetch-samples.sh .samples-browser tests/fixtures/browser-samples.lock
 WLP_BROWSER_SAMPLES=.samples-browser cargo test --test browser_samples -- --include-ignored
 scripts/fetch-samples.sh .samples-srum tests/fixtures/srum-samples.lock   # needs 7z
 WLP_SRUM_SAMPLES=.samples-srum cargo test --test srum_samples -- --include-ignored
+scripts/fetch-samples.sh .samples-etl tests/fixtures/etl-samples.lock
+WLP_ETL_SAMPLES=.samples-etl cargo test --test etl_samples -- --include-ignored
 scripts/fetch-samples.sh .samples-image tests/fixtures/image-samples.lock
 WLP_IMAGE_SAMPLES=.samples-image cargo test --test image_samples -- --include-ignored
 tools/sigma-eval/run-references.sh target/release/wlp .sigma-eval   # Sigma vs Zircolite, Chainsaw, Hayabusa (Linux x64)
@@ -295,6 +301,7 @@ WLP_SMALL_VOLUME=/mnt/wlp-small WLP_PIVOT_SAMPLES=.samples-pivots cargo test --t
 - [docs/text-logs.md](docs/text-logs.md): PCA, SetupAPI, the Windows Firewall log, PowerShell transcripts and Defender detection history: why WLP reads them itself, local time conversion, and their verification against Plaso and a second reference.
 - [docs/browser.md](docs/browser.md): Chromium-family and Firefox databases: what is read, time encodings, write-ahead logs and hot journals, and their verification against Plaso and Hindsight.
 - [docs/srum.md](docs/srum.md): the SRUM database: why the ESE reader is `sootmark-ese`, what is read, times, names from the SOFTWARE hive, ESE logs, and the verification against Plaso, dissect.esedb and SrumECmd.
+- [docs/etl.md](docs/etl.md): ETL trace logs: why WLP has its own reader, the source of every structure, times, what is decoded and what is not and why, damage, and the verification against dissect.etl, etl-parser and Windows' tracerpt.
 - [docs/sigma.md](docs/sigma.md): Sigma rules: outputs, field names, matching, log sources, and the comparison with Zircolite, Chainsaw and Hayabusa.
 - [docs/pst.md](docs/pst.md): Outlook PST and OST files: the decoder and its patch, what is read, events, damaged and encrypted stores, and the verification against libpff and libpst.
 - [docs/zip-input.md](docs/zip-input.md): reading a collection's ZIP in place, and the collector's metadata and log.

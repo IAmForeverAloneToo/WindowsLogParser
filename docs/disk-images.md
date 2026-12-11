@@ -87,6 +87,7 @@ By default only the files WLP decodes are taken from each volume, chosen by path
 | `browser` | Chromium `History`, `Cookies`, `Web Data`, `Extension Activity` under a `User Data` (or `Opera Software`) folder; Firefox `places.sqlite`, `cookies.sqlite`, `downloads.sqlite` under `Profiles`; with their `-wal`, `-journal` and `-shm` files |
 | `srum` | every file in a folder named `sru` (`SRUDB.dat` and its ESE logs) |
 | `outlook_pst` | `*.pst` and `*.ost` anywhere (Outlook keeps them under `AppData\Local\Microsoft\Outlook` and `Documents\Outlook Files`, but a PST can be saved anywhere). In a folder a store is recognised by its `!BDN` header whatever its name; from an image, a store renamed to another extension is read only with `--image-files all` |
+| `etl` | `*.etl` anywhere (the WDI boot and shutdown traces, ReadyBoot's beside Prefetch, Windows Error Reporting's, and any an administrator or a tool recorded, see [etl.md](etl.md)). In a folder a trace is recognised by its buffer header whatever its name; from an image, a trace renamed to another extension is read only with `--image-files all` |
 
 A selected file is then checked by content exactly as in a folder, so a file that only has the
 right name is `unsupported`. `--image-files all` takes every allocated file and stream instead

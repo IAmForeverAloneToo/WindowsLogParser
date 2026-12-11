@@ -1,0 +1,168 @@
+name: etl
+
+# ETL trace logs (docs/etl.md). Kept apart from ci.yml so the ETL checks can be read on their own:
+# the Linux job compares every record with dissect.etl and the decoded payloads with etl-parser; the
+# Windows job records fresh traces with logman and compares WLP with Windows' own reader, tracerpt.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  linux:
+    name: ETL on Linux, compared with dissect.etl and etl-parser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      # actions/checkout cannot fetch from this SHA-256 repository (see ci.yml).
+      - name: Check out (SHA-256 object format)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git log -1 --format='checked out %H %s'
+
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      - name: ETL unit tests and synthetic damaged-file tests
+        run: |
+          cargo test --locked --release --lib etl::
+          cargo test --locked --release --test etl
+
+      - name: Fetch the pinned ETL samples (verified by SHA-256)
+        run: bash scripts/fetch-samples.sh .samples-etl tests/fixtures/etl-samples.lock
+
+      - name: Sample test (exact counts, times and decoded values per file; inputs unchanged)
+        env:
+          WLP_ETL_SAMPLES: ${{ github.workspace }}/.samples-etl
+        run: cargo test --locked --release --test etl_samples -- --include-ignored
+
+      - name: Run wlp on the ETL samples (expect exit 0) and check the output independently
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q sleuthkit   # mactime reads the bodyfile
+          cargo build --locked --release
+          O="$RUNNER_TEMP/out-etl"
+          ./target/release/wlp timeline .samples-etl --out "$O" --evidence-instance etl-samples --bodyfile
+          cat "$O/report.md"
+          python3 -I tools/verify_output.py "$O" .samples-etl
+          python3 -I tools/verify_pivots.py "$O" src/pivots/rules.json
+          python3 -I tools/verify_exports.py "$O" --require l2tcsv,bodyfile > "$RUNNER_TEMP/etl-exports.json" || { cat "$RUNNER_TEMP/etl-exports.json"; exit 1; }
+          python3 -I tools/export-eval/mactime_check.py "$O/timeline.body"
+
+      - name: Install dissect.etl and etl-parser (test references only, pinned by SHA-256)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/etl-venv"
+          "$RUNNER_TEMP/etl-venv/bin/python" -m pip install -q --require-hashes -r tools/etl-eval/requirements.txt
+
+      - name: Compare every record with dissect.etl (time, clock conversion, ids, provider, header fields)
+        run: |
+          "$RUNNER_TEMP/etl-venv/bin/python" -I tools/etl-eval/compare_dissect.py "$RUNNER_TEMP/out-etl" $(find .samples-etl -name '*.etl' | sort)
+
+      - name: Compare decoded TraceLogging, Process and Image values with etl-parser
+        run: |
+          "$RUNNER_TEMP/etl-venv/bin/python" -I tools/etl-eval/compare_etlparser.py "$RUNNER_TEMP/out-etl" $(find .samples-etl -name '*.etl' | sort)
+
+  windows:
+    name: ETL on Windows, compared with tracerpt on fresh and pinned traces
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out (SHA-256 object format)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git config --global core.autocrlf false
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Build release binary and run the ETL tests (native Windows)
+        run: |
+          cargo build --locked --release
+          cargo test --locked --release --lib etl::
+          cargo test --locked --release --test etl
+
+      - name: Fetch the pinned ETL samples (verified by SHA-256) and run the sample test
+        run: |
+          bash scripts/fetch-samples.sh .samples-etl tests/fixtures/etl-samples.lock
+          export WLP_ETL_SAMPLES="$(cygpath -w "$PWD/.samples-etl")"
+          cargo test --locked --release --test etl_samples -- --include-ignored
+
+      - name: Record fresh traces with logman (kernel Process and Image, TraceLogging, a manifest provider)
+        shell: powershell
+        run: |
+          & tools/etl-eval/make_windows_traces.ps1 -Out "$env:RUNNER_TEMP\fresh-etl"
+          if (-not $?) { exit 1 }
+          [System.Environment]::OSVersion.VersionString
+
+      - name: Run wlp on the fresh traces and the pinned samples, and check the output independently
+        run: |
+          F="$RUNNER_TEMP/fresh-etl"
+          ./target/release/wlp.exe timeline "$F" --out "$RUNNER_TEMP/out-fresh" --evidence-instance fresh-etl
+          cat "$RUNNER_TEMP/out-fresh/report.md"
+          python -I tools/verify_output.py "$RUNNER_TEMP/out-fresh" "$F"
+          ./target/release/wlp.exe timeline .samples-etl --out "$RUNNER_TEMP/out-samples" --evidence-instance etl-samples
+          python -I tools/verify_output.py "$RUNNER_TEMP/out-samples" .samples-etl
+
+      - name: Read every file with tracerpt (Windows' own consumer API and TDH)
+        run: |
+          X="$RUNNER_TEMP/tracerpt-xml"; mkdir -p "$X/fresh" "$X/samples"
+          for f in "$RUNNER_TEMP"/fresh-etl/*.etl; do
+            tracerpt.exe "$(cygpath -w "$f")" -o "$(cygpath -w "$X/fresh/$(basename "$f").xml")" -of XML -lr -y > /dev/null
+          done
+          find .samples-etl -name '*.etl' | sort | while read -r f; do
+            tracerpt.exe "$(cygpath -w "$PWD/$f")" -o "$(cygpath -w "$X/samples/$(basename "$f").xml")" -of XML -lr -y > /dev/null
+          done
+          ls -l "$X/fresh" "$X/samples"
+
+      - name: Compare WLP with tracerpt, every event and every decoded value accounted for
+        run: |
+          X="$RUNNER_TEMP/tracerpt-xml"
+          rc=0
+          python -I tools/etl-eval/compare_tracerpt.py "$RUNNER_TEMP/out-fresh" "$X/fresh" "$RUNNER_TEMP"/fresh-etl/*.etl || rc=1
+          python -I tools/etl-eval/compare_tracerpt.py "$RUNNER_TEMP/out-samples" "$X/samples" $(find .samples-etl -name '*.etl' | sort) || rc=1
+          exit $rc
+
+      - name: Keep the fresh traces and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: etl-windows
+          path: |
+            ${{ runner.temp }}/fresh-etl
+            ${{ runner.temp }}/out-fresh/report.md
+            ${{ runner.temp }}/out-fresh/errors.jsonl
+            ${{ runner.temp }}/out-samples/report.md
+            ${{ runner.temp }}/tracerpt-xml/fresh
+            ${{ runner.temp }}/tracerpt-xml/samples/AMSITrace.etl.xml
+            ${{ runner.temp }}/tracerpt-xml/samples/lxcore_kernel.etl.xml
+            ${{ runner.temp }}/tracerpt-xml/samples/powershell.etl.xml
+            ${{ runner.temp }}/tracerpt-xml/samples/SelfDescribingSingleEvent.etl.xml
+            ${{ runner.temp }}/tracerpt-xml/samples/primitive-types.etl.xml
+          if-no-files-found: warn

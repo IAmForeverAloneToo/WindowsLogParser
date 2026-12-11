@@ -290,6 +290,10 @@ pub struct Stats {
     /// and each table (`crate::srum`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub srum: Option<serde_json::Value>,
+    /// ETL files: the log file header, the buffers read and each provider
+    /// with what was decoded (`crate::etl`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub etl: Option<serde_json::Value>,
     /// Outlook PST and OST files: the header, the store and what was read
     /// (`crate::pst`).
     #[serde(skip_serializing_if = "Option::is_none")]

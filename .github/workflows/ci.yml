@@ -92,6 +92,7 @@ jobs:
           bash scripts/fetch-samples.sh .samples-logs tests/fixtures/logs-samples.lock
           bash scripts/fetch-samples.sh .samples-browser tests/fixtures/browser-samples.lock
           bash scripts/fetch-samples.sh .samples-browser-schema tests/fixtures/browser-schema.lock
+          bash scripts/fetch-samples.sh .samples-etl tests/fixtures/etl-samples.lock
           bash scripts/fetch-samples.sh .samples-image tests/fixtures/image-samples.lock
           # Some SRUM samples are inside 7-Zip archives upstream (each member pinned by SHA-256)
           command -v 7z >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q 7zip; }
@@ -896,6 +897,7 @@ jobs:
           bash scripts/fetch-samples.sh .samples-shell tests/fixtures/shell-samples.lock
           bash scripts/fetch-samples.sh .samples-logs tests/fixtures/logs-samples.lock
           bash scripts/fetch-samples.sh .samples-browser tests/fixtures/browser-samples.lock
+          bash scripts/fetch-samples.sh .samples-etl tests/fixtures/etl-samples.lock
           bash scripts/fetch-samples.sh .samples-image tests/fixtures/image-samples.lock
           # 7-Zip ships on the Windows runner images; its folder may not be on Git Bash's PATH
           command -v 7z >/dev/null || export PATH="$PATH:/c/Program Files/7-Zip"
@@ -1538,7 +1540,7 @@ jobs:
           "timeline.jsonl sha256 $h"
           if ($h -ne '7d243d8fb73e3aa476479f8313aaff2a47be621eba1a93f9ca2017f015999844') { throw "timeline.jsonl differs from docs/release.md" }
           $r = (Get-FileHash -Algorithm SHA256 C:\wlp-smoke\pc-check\out\report.md).Hash.ToLower()
-          if ($r -ne '367a831a26fdb5a96272364e49280a249cecbc59315b1c64df1da4763a9cd270') { throw "report.md differs from docs/release.md ($r)" }
+          if ($r -ne '12498065e5ee933aa54170dcb011ed7e30beb080860fb62abb5e038b4e364833') { throw "report.md differs from docs/release.md ($r)" }
 
   # Eric Zimmerman's PECmd, LECmd, JLECmd and RBCmd are the second public
   # reference for Prefetch, LNK, jump lists and the Recycle Bin (Plaso is the

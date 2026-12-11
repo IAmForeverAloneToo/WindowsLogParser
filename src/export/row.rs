@@ -312,6 +312,7 @@ pub fn from_event(v: &Value) -> Result<Row, String> {
         "powershell_transcript" => powershell_transcript(v, &mut row),
         "defender_detection" => defender_detection(v, &mut row),
         "srum" => srum(v, &mut row),
+        "etl" => etl(v, &mut row),
         crate::pst::ARTIFACT => outlook_pst(v, &mut row),
         a if crate::browser::ARTIFACTS.contains(&a) => webhist(v, a, &mut row),
         _ => generic(v, &mut row),
@@ -1113,6 +1114,74 @@ fn srum(v: &Value, row: &mut Row) {
     row.label = format!("SRUM {}", p["kind"].as_str().unwrap_or(""));
     if let Some(o) = p.as_object() {
         flatten("", o, &[], &mut row.extra);
+    }
+}
+
+/// ETL trace logs (docs/etl.md). Plaso has no ETL parser, so there is no
+/// Plaso row to match: the source is `LOG` / `ETW Trace Log`, the record's
+/// time is its "Recorded Time" and the log file header gives the trace's
+/// "Start Time" and "End Time".
+fn etl(v: &Value, row: &mut Row) {
+    let b = &v["etl"];
+    let kind = b["kind"].as_str().unwrap_or("");
+    row.source_short = "LOG";
+    row.source_long = "ETW Trace Log".into();
+    row.descriptions = vec![match kind {
+        "trace_start" => DESC_START.into(),
+        "trace_end" => DESC_END.into(),
+        _ => DESC_RECORDED.into(),
+    }];
+    row.user = text_of(&b["user_sid"]);
+    let provider = text_of(&b["provider"])
+        .or_else(|| text_of(&b["provider_guid"]))
+        .unwrap_or_else(|| "unknown provider".into());
+    let what = match (text_of(&b["event_name"]), &b["event_id"]) {
+        (Some(n), _) => n,
+        (None, Value::Number(n)) => format!("event {n}"),
+        _ => format!("opcode {}", scalar_text(&b["opcode"])),
+    };
+    let mut desc = if kind == "trace_start" || kind == "trace_end" {
+        row.short = format!(
+            "Trace {}",
+            if kind == "trace_start" {
+                "started"
+            } else {
+                "ended"
+            }
+        );
+        format!(
+            "Logger: {} Log file: {}",
+            b["logger"].as_str().unwrap_or(""),
+            b["log_file_name"].as_str().unwrap_or("")
+        )
+    } else {
+        row.short = format!("{provider} {what}");
+        format!("{provider} {what}")
+    };
+    for k in ["provider_guid", "process_id", "thread_id"] {
+        if let Some(x) = text_of(&b[k]) {
+            desc.push_str(&format!(" {k}: {x}"));
+        }
+    }
+    if let Some(fields) = b["fields"].as_array() {
+        for f in fields {
+            desc.push_str(&format!(
+                " {}: {}",
+                f["name"].as_str().unwrap_or(""),
+                f["value"].as_str().unwrap_or("")
+            ));
+        }
+    } else if let Some(m) = b["message"].as_str() {
+        desc.push_str(&format!(" message: {m}"));
+    } else if let Some(why) = b["not_decoded"].as_str() {
+        desc.push_str(&format!(" (payload not decoded: {why})"));
+    }
+    row.desc = desc;
+    row.label = format!("ETL {}", b["logger"].as_str().unwrap_or(""));
+    if let Some(o) = b.as_object() {
+        // The fields are in `desc`; an undecoded payload stays in the
+        // timeline only.
+        flatten("", o, &["fields", "payload_hex"], &mut row.extra);
     }
 }
 
