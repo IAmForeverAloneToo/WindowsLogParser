@@ -44,6 +44,11 @@ pub fn select(path: &[String], stream: Option<&str>) -> Option<&'static str> {
     if name.ends_with(".automaticdestinations-ms") || name.ends_with(".customdestinations-ms") {
         return Some("jump_list");
     }
+    // Explorer writes a custom jump list to a temporary file in the same
+    // folder before renaming it; the decoder recognises one by content.
+    if parent == "customdestinations" {
+        return Some("jump_list");
+    }
     if l.len() == 3 && l[0] == "$recycle.bin" && name.starts_with("$i") {
         return Some("recycle_bin");
     }
@@ -183,6 +188,10 @@ mod tests {
         assert_eq!(s("Users/a/Desktop/x.lnk"), Some("lnk"));
         assert_eq!(
             s("Users/a/AppData/Roaming/Microsoft/Windows/Recent/AutomaticDestinations/5f7b5f1e01b83767.automaticDestinations-ms"),
+            Some("jump_list")
+        );
+        assert_eq!(
+            s("Users/a/AppData/Roaming/Microsoft/Windows/Recent/CustomDestinations/ABCDEFGHIJ0123456789.temp"),
             Some("jump_list")
         );
         assert_eq!(

@@ -46,6 +46,10 @@ the format specification (Suhanov) as notatin implements them:
 - Every `HvLE` entry is checked: both Marvin32 hashes (seed `0x82EF4D887A4E55C5`), its size,
   the hive-bins size being a multiple of 4096 and the sequence numbers being consecutive.
   Entries older than the hive are skipped. Replay stops at the first bad entry, as Windows does.
+- A log also holds old entries that were already applied (the specification's log entry note 4),
+  so an entry whose sequence number is not above the last one applied marks the end of the
+  log's new entries. Replay stops there with no warning, and the log's `detail` in the manifest
+  says so. A jump forward (entries missing) is still `registry.log_entry_sequence_gap`.
 - A log whose base block checksum is wrong, an old-format log, and an inconsistent log are never
   passed to the decoder. Only the bytes up to the last usable entry are passed.
 

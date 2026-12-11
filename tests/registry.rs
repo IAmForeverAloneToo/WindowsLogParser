@@ -768,3 +768,54 @@ fn key_name_past_its_cell_is_marked_on_the_events() {
     assert_eq!(err["locator"]["file_offset"], c as u64);
     fs::remove_dir_all(&base).unwrap();
 }
+
+/// A value with no data has size 0 and, as Windows writes it, data offset
+/// 0xFFFFFFFF. That is not damage, so it gives no decoder warning. A REG_DWORD
+/// declared 8 bytes long gives no number and says what was declared.
+#[test]
+fn empty_value_is_quiet_and_a_wide_dword_says_its_size() {
+    let base = tmp("reg-emptyval");
+    let inp = base.join("in");
+    let mut k = key("Values", T0 + 9).bin("Empty", &[]);
+    k.values
+        .push(("Wide".into(), 4, vec![1, 0, 0, 0, 2, 0, 0, 0]));
+    let root = system_root(eastern(T0)).child(k);
+    let mut h = hive(&root, (1, 1), "SYSTEM");
+    // the builder stores empty data resident; rewrite the vk as size 0, offset
+    // 0xFFFFFFFF, type REG_NONE
+    let c = cells(&h)
+        .into_iter()
+        .find(|&c| &h[c + 4..c + 6] == b"vk" && &h[c + 24..c + 29] == b"Empty")
+        .unwrap();
+    h[c + 8..c + 12].copy_from_slice(&0u32.to_le_bytes());
+    h[c + 12..c + 16].copy_from_slice(&u32::MAX.to_le_bytes());
+    h[c + 16..c + 20].copy_from_slice(&0u32.to_le_bytes());
+    write(&inp.join("SYSTEM"), &h);
+    let out = base.join("out");
+    let o = run(&inp, &out, &[]);
+    assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(codes(&out).is_empty(), "{:?}", codes(&out));
+    let ev = reg_events(&out);
+    let vals = ev
+        .iter()
+        .find(|e| e["registry"]["key_name"] == "Values")
+        .unwrap()["registry"]["values"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let empty = vals.iter().find(|v| v["name"] == "Empty").unwrap();
+    assert_eq!(empty["type_code"], 0);
+    assert_eq!(empty["size"], 0);
+    assert_eq!(empty["data_length"], 0);
+    assert!(empty
+        .get("notes")
+        .is_none_or(|n| n.as_array().unwrap().is_empty()));
+    let wide = vals.iter().find(|v| v["name"] == "Wide").unwrap();
+    assert!(wide.get("data").is_none_or(|d| d.is_null()), "{wide}");
+    let notes = wide["notes"].to_string();
+    assert!(
+        notes.contains("REG_DWORD declared as 8 byte(s), not the 4 its type needs"),
+        "{notes}"
+    );
+    fs::remove_dir_all(&base).unwrap();
+}

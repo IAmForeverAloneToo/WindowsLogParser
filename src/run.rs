@@ -605,6 +605,14 @@ fn run_inner(
         }
         v.sort_by(|&a, &b| found[a].rel.cmp(&found[b].rel));
     }
+    // a jump list the collection holds twice (the profile's Recent folder
+    // copied whole, and its jump list folders again on their own)
+    for (first, copies) in crate::artifacts::pair_jump_list_copies(&found) {
+        if paired.contains_key(&first) || copies.iter().any(|c| paired.contains_key(c)) {
+            continue;
+        }
+        paired.insert(first, copies);
+    }
     {
         // a file claimed by another is not also a database with sidecars
         let claimed: std::collections::BTreeSet<usize> =
@@ -1372,6 +1380,10 @@ fn process_group(
     mat: &mut Materialize,
 ) -> io::Result<Vec<(usize, JobResult)>> {
     type Pairs<'a> = Vec<(usize, &'a Discovered)>;
+    let refs: Vec<&Discovered> = logs.iter().map(|(_, l)| *l).collect();
+    if crate::artifacts::is_jump_list_copy_group(d, &refs) {
+        return process_jump_list_copies(i, d, logs, ev, cx, sink, mat);
+    }
     let (sides, logs): (Pairs, Pairs) = logs
         .iter()
         .partition(|(_, l)| crate::browser::sidecar_suffix(&l.rel).is_some());
@@ -2972,6 +2984,54 @@ fn process_pst(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<Jo
         input_changed: discover::sha256_file(&d.abs).ok() != sha,
         collector: None,
     })
+}
+
+/// A jump list and its second copies (`crate::artifacts::pair_jump_list_copies`):
+/// the first is read; a copy that is byte-identical to it is excluded, naming
+/// the file read, and one that differs is read on its own.
+#[allow(clippy::too_many_arguments)]
+fn process_jump_list_copies(
+    i: usize,
+    d: &Discovered,
+    copies: &[(usize, &Discovered)],
+    ev: &str,
+    cx: &JobCx,
+    sink: &mut WorkerSink,
+    mat: &mut Materialize,
+) -> io::Result<Vec<(usize, JobResult)>> {
+    let first = process_one(d, ev, cx, sink, mat)?;
+    let read_as = first
+        .entry
+        .artifact
+        .filter(|a| *a == "jump_list")
+        .and(first.entry.sha256.clone());
+    let mut out = vec![(i, first)];
+    for (k, c) in copies {
+        let sha = discover::sha256_file(&c.abs).ok();
+        if let Some(h) = sha.filter(|h| read_as.as_ref() == Some(h)) {
+            sink.reset();
+            let e = plain_entry(
+                c,
+                ev,
+                discover::source_id(&c.rel, &h),
+                Disposition::Excluded,
+                format!("byte-identical copy of {} (same SHA-256), the same jump list collected twice under another folder: that file's events stand for both, so it is not read again", d.rel),
+                Some(h.clone()),
+                None,
+            );
+            out.push((
+                *k,
+                JobResult {
+                    entry: e,
+                    input_changed: discover::sha256_file(&c.abs).ok().as_ref() != Some(&h),
+                    collector: None,
+                },
+            ));
+        } else {
+            out.push((*k, process_one(c, ev, cx, sink, mat)?));
+        }
+    }
+    Ok(out)
 }
 
 /// The SRUM databases of the input and the ESE files beside them

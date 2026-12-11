@@ -31,7 +31,7 @@ pub mod transcript;
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use serde::Serialize;
@@ -166,11 +166,17 @@ fn u64_at(b: &[u8], at: usize) -> Option<u64> {
 ///   at 0, whatever the name; or a `.pf` name and the `MAM` compressed header
 ///   (`MAM\x04` or `MAM\x84`).
 /// - Jump lists: the name (`*.automaticDestinations-ms`, a compound file;
-///   `*.customDestinations-ms`, format version 2).
+///   `*.customDestinations-ms`, format version 2). A custom jump list under
+///   any other name is recognised by its content: format version 2 at the
+///   start and the footer signature `0xbabffbab` in its last 4 bytes
+///   (`tail`), which is the signature Plaso's custom_destinations parser
+///   matches. Explorer writes a custom jump list to a temporary file
+///   (`*.temp`, `*.customDestinations-ms~RF*.TMP`) before renaming it, and a
+///   collection can catch it there.
 /// - Recycle Bin: a name starting `$I` with a version 1 header and exactly 544
 ///   bytes, or version 2 and exactly 28 + 2 × the recorded path length; an
 ///   a name starting `INFO2` (as Plaso requires) with 800-byte records.
-pub fn detect(rel: &str, size: u64, head: &[u8]) -> Detection {
+pub fn detect(rel: &str, size: u64, head: &[u8], tail: &[u8]) -> Detection {
     let name = base_name_lower(rel);
     if head.len() >= 20 && head[..20] == LNK_HEADER {
         return Detection::Found(Kind::Lnk);
@@ -228,6 +234,9 @@ pub fn detect(rel: &str, size: u64, head: &[u8]) -> Detection {
             )
         };
     }
+    if size >= 16 && u32_at(head, 0) == Some(2) && tail == CUSTOM_FOOTER {
+        return Detection::Found(Kind::CustomJumpList);
+    }
     if setupapi::head_fits(head) {
         return Detection::Found(Kind::SetupApi);
     }
@@ -252,16 +261,94 @@ pub fn detect(rel: &str, size: u64, head: &[u8]) -> Detection {
     Detection::No
 }
 
+/// The two folders Windows keeps jump lists in, under a profile's `Recent`.
+const JUMP_LIST_DIRS: [&str; 2] = ["automaticdestinations", "customdestinations"];
+
+/// Files that may be second copies of the same jump list: a collection that
+/// copies a profile's `Recent` folder whole and its `AutomaticDestinations`
+/// and `CustomDestinations` folders again on their own holds each jump list
+/// twice, at paths that differ only in the folder holding those two folders
+/// (`<user>/RecentItems/AutomaticDestinations/x` and
+/// `<user>/JumpLists/AutomaticDestinations/x`). Each group maps the first
+/// such path (in path order) to the others; the run reads the first and
+/// excludes another only when it is byte-identical, so nothing is lost when
+/// the copies differ. Paths that differ anywhere else, such as two users'
+/// lists of the same application, are never grouped.
+pub fn pair_jump_list_copies(found: &[crate::discover::Discovered]) -> BTreeMap<usize, Vec<usize>> {
+    let mut by_key: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+    for (i, d) in found.iter().enumerate() {
+        if d.kind != crate::discover::Kind::File || crate::discover::has_partial_copy_marker(&d.rel)
+        {
+            continue;
+        }
+        let parts: Vec<&str> = d.rel.split('/').collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let dir = parts[parts.len() - 2].to_ascii_lowercase();
+        if !JUMP_LIST_DIRS.contains(&dir.as_str()) {
+            continue;
+        }
+        // everything but the folder above the jump list folder
+        let above = parts[..parts.len() - 3].join("/").to_lowercase();
+        let below = parts[parts.len() - 2..].join("/").to_lowercase();
+        by_key.entry((above, below)).or_default().push(i);
+    }
+    let mut out = BTreeMap::new();
+    for (_, mut v) in by_key {
+        if v.len() < 2 {
+            continue;
+        }
+        v.sort_by(|&a, &b| found[a].rel.cmp(&found[b].rel));
+        out.insert(v[0], v[1..].to_vec());
+    }
+    out
+}
+
+/// Whether `members` are the second copies [`pair_jump_list_copies`] put
+/// with `main`.
+pub fn is_jump_list_copy_group(
+    main: &crate::discover::Discovered,
+    members: &[&crate::discover::Discovered],
+) -> bool {
+    let key = |rel: &str| {
+        let parts: Vec<&str> = rel.split('/').collect();
+        if parts.len() < 3
+            || !JUMP_LIST_DIRS.contains(&parts[parts.len() - 2].to_ascii_lowercase().as_str())
+        {
+            return None;
+        }
+        Some((
+            parts[..parts.len() - 3].join("/").to_lowercase(),
+            parts[parts.len() - 2..].join("/").to_lowercase(),
+        ))
+    };
+    let Some(k) = key(&main.rel) else {
+        return false;
+    };
+    !members.is_empty() && members.iter().all(|m| key(&m.rel).as_ref() == Some(&k))
+}
+
 /// Bytes of a file's start that detection reads.
 pub const HEAD_BYTES: u64 = 512;
 
-/// `detect` for a file on disk (reads its first [`HEAD_BYTES`] bytes).
+/// The footer signature that ends a custom jump list (`0xbabffbab`, little
+/// endian).
+pub const CUSTOM_FOOTER: [u8; 4] = [0xab, 0xfb, 0xbf, 0xba];
+
+/// `detect` for a file on disk (reads its first [`HEAD_BYTES`] bytes and its
+/// last 4).
 pub fn detect_file(rel: &str, path: &Path) -> io::Result<Detection> {
     let mut f = File::open(path)?;
     let size = f.metadata()?.len();
     let mut head = Vec::with_capacity(HEAD_BYTES as usize);
     (&mut f).take(HEAD_BYTES).read_to_end(&mut head)?;
-    Ok(detect(rel, size, &head))
+    let mut tail = Vec::with_capacity(4);
+    if size >= 4 {
+        f.seek(SeekFrom::Start(size - 4))?;
+        f.take(4).read_to_end(&mut tail)?;
+    }
+    Ok(detect(rel, size, &head, &tail))
 }
 
 /// Per-file decoder statistics, written in the manifest as `details`.
@@ -514,54 +601,87 @@ mod tests {
     fn detection() {
         let mut lnk = LNK_HEADER.to_vec();
         lnk.resize(76, 0);
-        assert_eq!(detect("a/x.dat", 76, &lnk), Detection::Found(Kind::Lnk));
+        assert_eq!(
+            detect("a/x.dat", 76, &lnk, &[]),
+            Detection::Found(Kind::Lnk)
+        );
         let mut scca = vec![30, 0, 0, 0];
         scca.extend_from_slice(b"SCCA");
-        assert_eq!(detect("a/b", 100, &scca), Detection::Found(Kind::Prefetch));
+        assert_eq!(
+            detect("a/b", 100, &scca, &[]),
+            Detection::Found(Kind::Prefetch)
+        );
         scca[0] = 99;
-        assert_eq!(detect("a/b", 100, &scca), Detection::No);
+        assert_eq!(detect("a/b", 100, &scca, &[]), Detection::No);
         assert!(matches!(
-            detect("a/B.PF", 100, &scca),
+            detect("a/B.PF", 100, &scca, &[]),
             Detection::Unsupported(_)
         ));
         assert_eq!(
-            detect("a/X.EXE-1.pf", 100, b"MAM\x04\x10\0\0\0"),
+            detect("a/X.EXE-1.pf", 100, b"MAM\x04\x10\0\0\0", &[]),
             Detection::Found(Kind::Prefetch)
         );
-        assert_eq!(detect("a/x.bin", 100, b"MAM\x04\x10\0\0\0"), Detection::No);
+        assert_eq!(
+            detect("a/x.bin", 100, b"MAM\x04\x10\0\0\0", &[]),
+            Detection::No
+        );
         let mut v2 = vec![2, 0, 0, 0, 0, 0, 0, 0];
         v2.resize(24, 0);
         v2.extend_from_slice(&5u32.to_le_bytes());
         assert_eq!(
-            detect("R/$IABC.txt", 38, &v2),
+            detect("R/$IABC.txt", 38, &v2, &[]),
             Detection::Found(Kind::RecycleIndex)
         );
         assert!(matches!(
-            detect("R/$IABC.txt", 39, &v2),
+            detect("R/$IABC.txt", 39, &v2, &[]),
             Detection::Unsupported(_)
         ));
         let mut v1 = vec![1, 0, 0, 0, 0, 0, 0, 0];
         v1.resize(64, 0);
         assert_eq!(
-            detect("$Ix", 544, &v1),
+            detect("$Ix", 544, &v1, &[]),
             Detection::Found(Kind::RecycleIndex)
         );
-        assert_eq!(detect("I/notes.txt", 544, &v1), Detection::No);
+        assert_eq!(detect("I/notes.txt", 544, &v1, &[]), Detection::No);
         assert_eq!(
             detect(
                 "x/1b4dd67f29cb1962.automaticDestinations-ms",
                 9,
-                &CFB_SIGNATURE
+                &CFB_SIGNATURE,
+                &[]
             ),
             Detection::Found(Kind::AutomaticJumpList)
         );
         assert!(matches!(
-            detect("x/1.automaticDestinations-ms", 9, b"nope"),
+            detect("x/1.automaticDestinations-ms", 9, b"nope", &[]),
             Detection::Unsupported(_)
         ));
         assert_eq!(
-            detect("x/1.customDestinations-ms", 9, &[2, 0, 0, 0]),
+            detect("x/1.customDestinations-ms", 9, &[2, 0, 0, 0], &[]),
             Detection::Found(Kind::CustomJumpList)
+        );
+        // a custom jump list caught under Explorer's temporary names
+        for name in [
+            "x/ABCDEFGHIJ0123456789.temp",
+            "x/1.customDestinations-ms~RF1a2b3c.TMP",
+        ] {
+            assert_eq!(
+                detect(name, 100, &[2, 0, 0, 0, 1, 0, 0, 0], &CUSTOM_FOOTER),
+                Detection::Found(Kind::CustomJumpList)
+            );
+        }
+        // the header alone, the footer alone, or too short to hold both: no
+        assert_eq!(
+            detect("x/a.temp", 100, &[2, 0, 0, 0], &[0, 0, 0, 0]),
+            Detection::No
+        );
+        assert_eq!(
+            detect("x/a.temp", 100, &[3, 0, 0, 0], &CUSTOM_FOOTER),
+            Detection::No
+        );
+        assert_eq!(
+            detect("x/a.temp", 8, &[2, 0, 0, 0], &CUSTOM_FOOTER),
+            Detection::No
         );
     }
 
