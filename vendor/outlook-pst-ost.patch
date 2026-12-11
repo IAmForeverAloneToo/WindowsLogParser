@@ -1,0 +1,131 @@
+--- a/src/ltp/prop_type.rs
++++ b/src/ltp/prop_type.rs
+@@ -102,6 +102,10 @@
+             0x0007 => Ok(Self::FloatingTime),
+             0x000A => Ok(Self::ErrorCode),
+             0x000B => Ok(Self::Boolean),
++            // wlp: PtypObject was missing, so reading a property context
++            // stopped at the first one (an attached message's
++            // PidTagAttachDataObject) and lost every property after it.
++            0x000D => Ok(Self::Object),
+             0x0014 => Ok(Self::Integer64),
+             0x001E => Ok(Self::String8),
+             0x001F => Ok(Self::Unicode),
+--- a/src/ltp/tree.rs
++++ b/src/ltp/tree.rs
+@@ -255,9 +255,14 @@
+ 
+         let mut results = Vec::new();
+         for heap_id in mem::take(&mut next_level).into_iter() {
+-            let mut cursor = Cursor::new(self.heap.find_entry(heap_id)?);
+-            while let Ok(row) = HeapTreeLeafEntry::<K, V>::read(&mut cursor) {
+-                results.push(row);
++            // wlp: read the leaf record by record, skipping one that does not
++            // parse (a property type the crate does not know) instead of
++            // stopping there and silently dropping every record after it.
++            let data = self.heap.find_entry(heap_id)?;
++            for record in data.chunks_exact(usize::from(K::SIZE) + usize::from(V::SIZE)) {
++                if let Ok(row) = HeapTreeLeafEntry::<K, V>::read(&mut Cursor::new(record)) {
++                    results.push(row);
++                }
+             }
+         }
+ 
+--- a/src/messaging/attachment.rs
++++ b/src/messaging/attachment.rs
+@@ -240,9 +240,13 @@
+             let prop_context = <<Pst as PstFile>::PropertyContext as PropertyContextReadWrite<
+                 Pst,
+             >>::new(node, tree);
++            // wlp: read only the properties asked for, as message reads do,
++            // so an attachment's name and size can be read without loading
++            // its data (PidTagAttachDataBinary, 0x3701) into memory.
+             let properties = prop_context
+                 .properties()?
+                 .into_iter()
++                .filter(|(prop_id, _)| prop_ids.is_none_or(|ids| ids.contains(prop_id)))
+                 .map(|(prop_id, record)| {
+                     prop_context
+                         .read_property(file, encoding, &block_btree, &mut page_cache, record)
+@@ -251,8 +255,13 @@
+                 .collect::<io::Result<BTreeMap<_, _>>>()?;
+             let properties = AttachmentProperties { properties };
+ 
++            // wlp: no data, and so no need of the attachment method, unless
++            // 0x3701 was read (see the filter above).
++            let data = if properties.get(0x3701).is_none() {
++                None
++            } else {
+             let attachment_method = AttachmentMethod::try_from(properties.attachment_method()?)?;
+-            let data = match attachment_method {
++            match attachment_method {
+                 AttachmentMethod::ByValue => {
+                     let binary_data = match properties
+                         .get(0x3701)
+@@ -335,6 +344,7 @@
+                     Some(AttachmentData::Binary(BinaryValue::new(data)))
+                 }
+                 _ => None,
++            }
+             };
+ 
+             (properties, data)
+--- a/src/ndb/block.rs
++++ b/src/ndb/block.rs
+@@ -734,6 +734,10 @@
+ 
+         f.seek(SeekFrom::Start(block.block().index().index().into()))?;
+ 
++        // wlp: a damaged BBT entry can carry any size; refuse one block_size would assert on.
++        if block.size() > MAX_BLOCK_SIZE - <<Pst as PstFile>::BlockTrailer as BlockTrailerReadWrite>::SIZE {
++            return Err(NdbError::InvalidBlockSize(block.size()).into());
++        }
+         let block_size = block_size(
+             block.size() + <<Pst as PstFile>::BlockTrailer as BlockTrailerReadWrite>::SIZE,
+         );
+@@ -1493,6 +1497,10 @@
+ 
+         f.seek(SeekFrom::Start(block.block().index().index().into()))?;
+ 
++        // wlp: a damaged BBT entry can carry any size; refuse one block_size would assert on.
++        if block.size() > MAX_BLOCK_SIZE - <<Pst as PstFile>::BlockTrailer as BlockTrailerReadWrite>::SIZE {
++            return Err(NdbError::InvalidBlockSize(block.size()).into());
++        }
+         let block_size = block_size(
+             block.size() + <<Pst as PstFile>::BlockTrailer as BlockTrailerReadWrite>::SIZE,
+         );
+--- a/src/ndb/read_write.rs
++++ b/src/ndb/read_write.rs
+@@ -634,6 +634,10 @@
+     fn new(encoding: NdbCryptMethod, data: Vec<u8>, trailer: Self::Trailer) -> NdbResult<Self>;
+ 
+     fn read<R: PstReader>(f: &mut R, size: u16, encoding: NdbCryptMethod) -> io::Result<Self> {
++        // wlp: a damaged entry can carry any size; refuse one block_size would assert on.
++        if size > MAX_BLOCK_SIZE - Self::Trailer::SIZE {
++            return Err(NdbError::InvalidBlockSize(size).into());
++        }
+         let mut data = vec![0; size as usize];
+         f.read_exact(&mut data)?;
+ 
+@@ -734,13 +738,20 @@
+     ) -> NdbResult<Self>;
+ 
+     fn read<R: PstReader>(f: &mut R, header: Self::Header, size: u16) -> io::Result<Self> {
++        // wlp: refuse a size block_size would assert on, or too small for the header.
++        if size > MAX_BLOCK_SIZE - Self::Trailer::SIZE || size < Self::Header::HEADER_SIZE {
++            return Err(NdbError::InvalidBlockSize(size).into());
++        }
+         let mut data = vec![0; size as usize];
+         f.read_exact(&mut data)?;
+         let mut cursor = Cursor::new(&data[Self::Header::HEADER_SIZE as usize..]);
+ 
+         let entry_count = header.entry_count();
+ 
+-        if entry_count * Self::Entry::ENTRY_SIZE > size - Self::Header::HEADER_SIZE {
++        // wlp: in usize, so a large entry count cannot overflow u16.
++        if usize::from(entry_count) * usize::from(Self::Entry::ENTRY_SIZE)
++            > usize::from(size - Self::Header::HEADER_SIZE)
++        {
+             return Err(NdbError::InvalidInternalBlockEntryCount(entry_count).into());
+         }
+ 
