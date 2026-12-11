@@ -1,0 +1,46 @@
+# Test-only reference for the Sigma checks (tools/sigma-eval). Never shipped or run by WLP.
+# Zircolite v4.10.2 (commit c392a005c786950f7b1d4b2dffa396820c5df4c1) runs from its source tree with exactly
+# these packages, as installed and run during development (Python 3.13.18).
+backports.zstd==1.8.1
+brotli==1.2.1
+certifi==2026.11.20
+chardet==5.2.0
+charset-normalizer==3.5.3
+diskcache-community==5.8.5
+duckdb==2.0.1
+evtx==0.17.0
+google-re2==1.1.20261208
+idna==3.22
+ijson==3.6.0
+inflate64==1.0.4
+Jinja2==3.1.6
+jq==1.13.0
+lxml==6.2.1
+markdown-it-py==4.3.0
+MarkupSafe==3.0.4
+mdurl==0.1.2
+multivolumefile==0.2.3
+orjson==3.13.0
+packaging==26.4
+psutil==7.2.2
+py7zr==1.1.4
+pyahocorasick==2.3.1
+pybcj==1.0.8
+pycryptodomex==3.24.2
+Pygments==2.21.0
+pyparsing==3.3.3
+pyppmd==1.3.3
+pyroaring==1.2.0
+pySigma==2.4.0
+pySigma-backend-sqlite==2.3.0
+pysigma-pipeline-sysmon==3.0.0
+pysigma-pipeline-windows==3.0.0
+PyYAML==6.0.4
+regex==2026.12.10
+requests==2.34.2
+RestrictedPython==9.0
+rich==15.0.0
+rich-argparse==1.8.0
+texttable==1.7.5
+types-PyYAML==6.0.12.20261206
+urllib3==2.8.0
