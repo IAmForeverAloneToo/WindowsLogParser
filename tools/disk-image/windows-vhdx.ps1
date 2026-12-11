@@ -91,8 +91,17 @@ try {
   Get-Content (Join-Path $Work 'shadow.json') | Write-Host
   if ($Wlp) {
     $o = Join-Path $Work 'out-live-shadow'
-    & $Wlp timeline $sc.DeviceObject --out $o
-    if ($LASTEXITCODE -ne 64) { throw "wlp read the live shadow copy $($sc.DeviceObject) (exit $LASTEXITCODE)" }
+    # Its own guard must refuse the path before opening anything; an exit
+    # status 64 from an open that failed would not show that.
+    $ErrorActionPreference = 'Continue'
+    $msg = (& $Wlp timeline $sc.DeviceObject --out $o 2>&1 | Out-String)
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    Write-Host $msg
+    if ($code -ne 64) { throw "wlp read the live shadow copy $($sc.DeviceObject) (exit $code)" }
+    if ($msg -notmatch 'refusing input .*shadow-copy or device paths are not read') {
+      throw "wlp did not refuse $($sc.DeviceObject) by its live-source check"
+    }
     if (Test-Path $o) { throw "wlp wrote $o for a live shadow copy" }
     Write-Host "wlp refused the live shadow copy $($sc.DeviceObject), as it must"
   }

@@ -152,6 +152,13 @@ fn fatal(msg: impl std::fmt::Display) -> i32 {
 pub fn timeline(opts: &Options) -> i32 {
     let started = jiff::Timestamp::now();
     // ---- locations ----
+    // The path as given is checked before anything is opened: a live shadow
+    // copy or device path may not even resolve, and an image's header is read
+    // to detect its format, which must never happen to a live disk.
+    if let Some(why) = crate::guard::live_source_reason(&opts.input) {
+        eprintln!("wlp: refusing input {}: {why}", opts.input.display());
+        return EXIT_USAGE;
+    }
     let input = match opts.input.canonicalize() {
         Ok(p) if p.is_dir() => p,
         Ok(p) if p.is_file() && crate::zip_input::looks_like_zip(&p) => {
@@ -164,23 +171,10 @@ pub fn timeline(opts: &Options) -> i32 {
             }
             p
         }
-        Ok(p) if p.is_file() => match crate::image::detect(&p) {
-            Ok(Some(_)) => p,
-            Ok(None) => {
-                eprintln!(
-                    "wlp: input {} is neither a directory, a ZIP archive nor a disk image (E01, raw, VHD, VHDX, VMDK)",
-                    p.display()
-                );
-                return EXIT_USAGE;
-            }
-            Err(why) => {
-                eprintln!("wlp: input {} is {why}", p.display());
-                return EXIT_USAGE;
-            }
-        },
+        Ok(p) if p.is_file() => p,
         Ok(p) => {
             eprintln!(
-                "wlp: input {} is neither a directory nor a ZIP archive",
+                "wlp: input {} is neither a directory, a ZIP archive nor a disk image file",
                 p.display()
             );
             return EXIT_USAGE;
@@ -193,6 +187,22 @@ pub fn timeline(opts: &Options) -> i32 {
     if let Some(why) = crate::guard::live_source_reason(&input) {
         eprintln!("wlp: refusing input {}: {why}", input.display());
         return EXIT_USAGE;
+    }
+    if input.is_file() && !crate::zip_input::looks_like_zip(&input) {
+        match crate::image::detect(&input) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                eprintln!(
+                    "wlp: input {} is neither a directory, a ZIP archive nor a disk image (E01, raw, VHD, VHDX, VMDK)",
+                    input.display()
+                );
+                return EXIT_USAGE;
+            }
+            Err(why) => {
+                eprintln!("wlp: input {} is {why}", input.display());
+                return EXIT_USAGE;
+            }
+        }
     }
     let out = match crate::guard::canonical_future(&opts.out) {
         Ok(p) => p,

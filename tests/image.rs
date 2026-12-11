@@ -491,6 +491,28 @@ fn images_wlp_does_not_read_are_refused_with_the_reason() {
     refused(&vd.join("delta2.vmdk"), &root, "not a file beside it");
 }
 
+/// Device and live shadow copy paths are refused by the path as given,
+/// before WLP opens anything (it reads an image's header to detect it).
+#[test]
+fn device_and_shadow_copy_paths_are_refused_before_anything_is_opened() {
+    let root = tmp("image-device");
+    for p in [
+        r"\\.\PhysicalDrive0",
+        r"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy1",
+        "//./PhysicalDrive0",
+    ] {
+        let out = root.join("out");
+        let o = run(Path::new(p), &out, &[]);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(code(&o), 64, "{p}: {err}");
+        assert!(
+            err.contains("refusing input") && err.contains("shadow-copy or device paths"),
+            "{p}: {err}"
+        );
+        assert!(!out.exists());
+    }
+}
+
 #[test]
 fn a_volume_without_a_file_system_wlp_reads_is_reported_and_the_rest_is_read() {
     let root = tmp("image-unknown-fs");
