@@ -18,6 +18,31 @@ A file named like one of these that fails its check is reported `unsupported` wi
 version nor the MAM compressed header"), never silently skipped. A file that is recognised but
 cannot be decoded is `failed`, with the decoder's reason in `errors.jsonl`.
 
+### The same jump list held twice
+
+A collection can hold one jump list in two files, and reading both would put every one of its
+events in the timeline twice. WLP reads each such file once and lists the other as `excluded`, with
+its SHA-256 and a reason that names the file read (`byte-identical copy of <path> (same SHA-256),
+...`). Only a byte-identical file is excluded: a copy that differs in any byte is read in full.
+Two cases are recognised (`pair_jump_list_copies` and `jump_list_copy_of` in
+`src/artifacts/mod.rs`):
+
+- **The same folder collected twice.** A collection that copies a profile's whole `Recent` folder
+  and its `AutomaticDestinations` and `CustomDestinations` folders again on their own holds every
+  jump list at two paths that differ only in the folder above the jump list folder
+  (`<user>/RecentItems/AutomaticDestinations/x` and `<user>/JumpLists/AutomaticDestinations/x`).
+  The first in path order is read.
+- **A temporary file beside the finished list.** A temporary file in a `CustomDestinations` folder
+  (any name not ending `.customDestinations-ms`) that is byte-identical to a jump list already read
+  from the same folder is excluded. Finished lists are read first, so the excluded file is always
+  the temporary one. Two finished lists in one folder are never treated as copies of each other,
+  even with the same bytes: the name is the application's AppID, so they are two applications'
+  lists.
+
+The two combine: a temporary file in the second copy of a folder is excluded naming the file that
+was read for both. `tests/shell_samples.rs` builds both cases from public samples, including a
+temporary file holding another application's list, which is read.
+
 ## Events
 
 Every event carries `source.artifact` and a body under the artifact's name with a `kind`.

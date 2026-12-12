@@ -2,3 +2,4 @@
 *.evtx binary
 *.MFT binary
 *.mft binary
+vendor/notatin/** -text

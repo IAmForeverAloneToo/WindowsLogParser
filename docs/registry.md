@@ -7,7 +7,7 @@ per key, reports what the logs did, and records the time zone that the collected
 says the machine was set to. This page covers the design, the checks, the results and what is
 not verified.
 
-Decoder: [notatin](https://github.com/strozfriedberg/notatin) 1.0.1, pinned to git commit
+Decoder: [notatin](https://github.com/strozfriedberg/notatin) 1.0.1 (vendored with one change, see Events), pinned to git commit
 `ae3a70611bc37b2ca04637671ceb14ccab9d5a87` (the crates.io release 1.0.1 does not build; see
 [dependency-proof-mft-registry.md](dependency-proof-mft-registry.md) for why notatin and not a Go
 library). Neither notatin nor any other candidate flags structural corruption on its own, so
@@ -84,6 +84,19 @@ below it, whose `key_path` contains the unreliable name), `root_key_name`,
 `hive_file_name` (from the base block), `subkey_count`, `value_count`, `flags`, and every value
 with `name`, `type`, `type_code`, `size`, `data_length`, `data_sha256`, `data_hex` (the first
 4,096 bytes) and `data` (interpreted: number, text or list of text).
+
+`data_length`, `data_sha256` and `data_hex` cover every byte the value's declared size gives, for
+every type. A REG_DWORD, REG_DWORD_BIG_ENDIAN or REG_QWORD whose declared size is not the 4 or 8
+bytes its type needs gets no `data` number and a note saying what was declared; its bytes are all
+kept. The pinned notatin commit cut such a value to the size of its type (an 8-byte REG_DWORD lost
+its last 4 bytes), so WLP builds from `vendor/notatin`, the commit's source with
+`vendor/notatin.patch`, which returns the data whole. `scripts/check-vendor.sh` (run in CI) fetches
+the commit, applies the patch and requires the result to equal the vendored copy. yarp returns the
+whole data too (`data_raw`), and `yarp_check.py` compares every value's length and SHA-256 with it.
+yarp's `data()` gives no number for such a value either; regipy (c6de929) gives the number in its
+first 4 bytes. Plaso's `NTUSER-WIN7.DAT` sample has three such values (`lParam` under
+`Software\Microsoft\Windows\CurrentVersion\Group Policy\History\<GUID>\0`, 8 zero bytes each),
+and `tests/registry_samples.rs` checks that all 8 bytes of each are kept.
 
 The values of the keys analysts look at most (ShimCache, Amcache, BAM and DAM, UserAssist,
 autostarts, shellbags, services, USB devices) are also decoded into their own events, one per time
