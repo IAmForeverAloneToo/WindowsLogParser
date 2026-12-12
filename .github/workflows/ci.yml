@@ -627,9 +627,9 @@ jobs:
         run: |
           P="$RUNNER_TEMP/plaso-venv/bin"; R="$RUNNER_TEMP/plaso-ref"; mkdir -p "$R"
           "$P/log2timeline" --quiet --status_view none --parsers sqlite/windows_timeline,sqlite/windows_push_notification,esedb/msie_webcache \
-            --storage-file "$R/winact.plaso" "$PWD/.samples-winact" > /dev/null
+            --storage-file "$R/winact-events.plaso" "$PWD/.samples-winact" > /dev/null
           # -a: psort drops duplicate events otherwise
-          "$P/psort" --status_view none -a -o json_line -w "$R/winact.jsonl" "$R/winact.plaso" > /dev/null
+          "$P/psort" --status_view none -a -o json_line -w "$R/winact.jsonl" "$R/winact-events.plaso" > /dev/null
           python3 -I tools/winact-eval/plaso_winact.py "$RUNNER_TEMP/out-winact-linux" "$R/winact.jsonl" "$PWD/.samples-winact" \
             --expect tests/fixtures/winact-plaso-expected.json
 
