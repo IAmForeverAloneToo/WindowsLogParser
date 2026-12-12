@@ -3147,9 +3147,11 @@ fn process_pst(d: &Discovered, ev: &str, sink: &mut WorkerSink) -> io::Result<Jo
     })
 }
 
-/// A jump list and its second copies (`crate::artifacts::pair_jump_list_copies`):
-/// the first is read; a copy that is byte-identical to it is excluded, naming
-/// the file read, and one that differs is read on its own.
+/// A jump list and the files that may be second copies of it
+/// (`crate::artifacts::pair_jump_list_copies`), in that order: each is read
+/// unless it is byte-identical to a jump list already read that it may copy
+/// (`crate::artifacts::jump_list_copy_of`); then it is excluded, naming the
+/// file read. A copy that differs is read on its own.
 #[allow(clippy::too_many_arguments)]
 fn process_jump_list_copies(
     i: usize,
@@ -3160,37 +3162,63 @@ fn process_jump_list_copies(
     sink: &mut WorkerSink,
     mat: &mut Materialize,
 ) -> io::Result<Vec<(usize, JobResult)>> {
-    let first = process_one(d, ev, cx, sink, mat)?;
-    let read_as = first
-        .entry
-        .artifact
-        .filter(|a| *a == "jump_list")
-        .and(first.entry.sha256.clone());
-    let mut out = vec![(i, first)];
-    for (k, c) in copies {
-        let sha = discover::sha256_file(&c.abs).ok();
-        if let Some(h) = sha.filter(|h| read_as.as_ref() == Some(h)) {
+    use crate::artifacts::JumpListCopy;
+    // jump lists seen so far: the file, its SHA-256, and the file read for
+    // it (itself, or the file it is an excluded copy of)
+    let mut seen: Vec<(&Discovered, String, &Discovered)> = Vec::new();
+    let mut out = Vec::new();
+    for (k, c) in std::iter::once((i, d)).chain(copies.iter().copied()) {
+        let sha = if seen.is_empty() {
+            None
+        } else {
+            discover::sha256_file(&c.abs).ok()
+        };
+        let same = sha.as_ref().and_then(|h| {
+            seen.iter().find_map(|(s, sh, r)| {
+                (sh == h)
+                    .then(|| {
+                        crate::artifacts::jump_list_copy_of(&s.rel, &c.rel).map(|how| (*r, how))
+                    })
+                    .flatten()
+            })
+        });
+        if let (Some((r, how)), Some(h)) = (same, sha) {
             sink.reset();
+            let why = match how {
+                JumpListCopy::SiblingFolder => {
+                    "the same jump list collected twice under another folder"
+                }
+                JumpListCopy::Temporary => {
+                    "a temporary file left in the same folder as a custom jump list"
+                }
+            };
             let e = plain_entry(
                 c,
                 ev,
                 discover::source_id(&c.rel, &h),
                 Disposition::Excluded,
-                format!("byte-identical copy of {} (same SHA-256), the same jump list collected twice under another folder: that file's events stand for both, so it is not read again", d.rel),
+                format!("byte-identical copy of {} (same SHA-256), {why}: that file's events stand for both, so it is not read again", r.rel),
                 Some(h.clone()),
                 None,
             );
             out.push((
-                *k,
+                k,
                 JobResult {
                     entry: e,
                     input_changed: discover::sha256_file(&c.abs).ok().as_ref() != Some(&h),
                     collector: None,
                 },
             ));
-        } else {
-            out.push((*k, process_one(c, ev, cx, sink, mat)?));
+            seen.push((c, h, r));
+            continue;
         }
+        let res = process_one(c, ev, cx, sink, mat)?;
+        if res.entry.artifact == Some("jump_list") {
+            if let Some(h) = res.entry.sha256.clone() {
+                seen.push((c, h, c));
+            }
+        }
+        out.push((k, res));
     }
     Ok(out)
 }

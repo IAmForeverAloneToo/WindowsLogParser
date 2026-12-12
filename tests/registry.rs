@@ -771,7 +771,8 @@ fn key_name_past_its_cell_is_marked_on_the_events() {
 
 /// A value with no data has size 0 and, as Windows writes it, data offset
 /// 0xFFFFFFFF. That is not damage, so it gives no decoder warning. A REG_DWORD
-/// declared 8 bytes long gives no number and says what was declared.
+/// declared 8 bytes long keeps all 8 bytes, gives no number and says what was
+/// declared.
 #[test]
 fn empty_value_is_quiet_and_a_wide_dword_says_its_size() {
     let base = tmp("reg-emptyval");
@@ -812,10 +813,20 @@ fn empty_value_is_quiet_and_a_wide_dword_says_its_size() {
         .is_none_or(|n| n.as_array().unwrap().is_empty()));
     let wide = vals.iter().find(|v| v["name"] == "Wide").unwrap();
     assert!(wide.get("data").is_none_or(|d| d.is_null()), "{wide}");
+    assert_eq!(wide["size"], 8, "{wide}");
+    assert_eq!(wide["data_length"], 8, "{wide}");
+    assert_eq!(wide["data_hex"], "0100000002000000", "{wide}");
+    assert_eq!(
+        wide["data_sha256"],
+        // sha256 of 01 00 00 00 02 00 00 00
+        "34fb5c825de7ca4aea6e712f19d439c1da0c92c37b423936c5f618545ca4fa1f",
+        "{wide}"
+    );
     let notes = wide["notes"].to_string();
     assert!(
         notes.contains("REG_DWORD declared as 8 byte(s), not the 4 its type needs"),
         "{notes}"
     );
+    assert!(!notes.contains("the decoder returned"), "{notes}");
     fs::remove_dir_all(&base).unwrap();
 }

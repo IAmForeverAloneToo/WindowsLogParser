@@ -786,7 +786,6 @@ dependencies = [
 [[package]]
 name = "notatin"
 version = "1.0.1"
-source = "git+https://github.com/strozfriedberg/notatin?rev=ae3a70611bc37b2ca04637671ceb14ccab9d5a87#ae3a70611bc37b2ca04637671ceb14ccab9d5a87"
 dependencies = [
  "bitflags 2.13.2",
  "blake3",

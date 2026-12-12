@@ -94,3 +94,10 @@ panic = "unwind"
 [patch.crates-io]
 sootmark-shell = { path = "vendor/sootmark-shell" }
 outlook-pst-ost = { path = "vendor/outlook-pst-ost" }
+
+# notatin at the pinned commit with one change: a value's data is kept whole,
+# where the commit cut a REG_DWORD or REG_QWORD to the size of its type (an
+# 8-byte REG_DWORD lost its last 4 bytes; docs/registry.md). vendor/notatin.patch
+# is the whole change, and CI checks the copy against the commit.
+[patch."https://github.com/strozfriedberg/notatin"]
+notatin = { path = "vendor/notatin" }

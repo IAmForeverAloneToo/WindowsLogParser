@@ -264,69 +264,168 @@ pub fn detect(rel: &str, size: u64, head: &[u8], tail: &[u8]) -> Detection {
 /// The two folders Windows keeps jump lists in, under a profile's `Recent`.
 const JUMP_LIST_DIRS: [&str; 2] = ["automaticdestinations", "customdestinations"];
 
-/// Files that may be second copies of the same jump list: a collection that
-/// copies a profile's `Recent` folder whole and its `AutomaticDestinations`
-/// and `CustomDestinations` folders again on their own holds each jump list
-/// twice, at paths that differ only in the folder holding those two folders
-/// (`<user>/RecentItems/AutomaticDestinations/x` and
-/// `<user>/JumpLists/AutomaticDestinations/x`). Each group maps the first
-/// such path (in path order) to the others; the run reads the first and
-/// excludes another only when it is byte-identical, so nothing is lost when
-/// the copies differ. Paths that differ anywhere else, such as two users'
-/// lists of the same application, are never grouped.
-pub fn pair_jump_list_copies(found: &[crate::discover::Discovered]) -> BTreeMap<usize, Vec<usize>> {
-    let mut by_key: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
-    for (i, d) in found.iter().enumerate() {
-        if d.kind != crate::discover::Kind::File || crate::discover::has_partial_copy_marker(&d.rel)
-        {
-            continue;
-        }
-        let parts: Vec<&str> = d.rel.split('/').collect();
-        if parts.len() < 3 {
-            continue;
-        }
-        let dir = parts[parts.len() - 2].to_ascii_lowercase();
-        if !JUMP_LIST_DIRS.contains(&dir.as_str()) {
-            continue;
-        }
-        // everything but the folder above the jump list folder
-        let above = parts[..parts.len() - 3].join("/").to_lowercase();
-        let below = parts[parts.len() - 2..].join("/").to_lowercase();
-        by_key.entry((above, below)).or_default().push(i);
+/// A path in a jump list folder, split for [`pair_jump_list_copies`].
+struct JumpListPath {
+    /// Everything above the folder that holds the jump list folder (lower case).
+    above: String,
+    /// The jump list folder and the file name (lower case).
+    below: String,
+    /// The whole folder path (lower case).
+    folder: String,
+    /// In a `CustomDestinations` folder but not named `*.customDestinations-ms`:
+    /// a temporary copy (`*.temp`, `*.customDestinations-ms~RF*.TMP`) or some
+    /// other file.
+    temporary: bool,
+}
+
+fn jump_list_path(rel: &str) -> Option<JumpListPath> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    if parts.len() < 3 {
+        return None;
     }
-    let mut out = BTreeMap::new();
-    for (_, mut v) in by_key {
-        if v.len() < 2 {
-            continue;
+    let dir = parts[parts.len() - 2].to_ascii_lowercase();
+    if !JUMP_LIST_DIRS.contains(&dir.as_str()) {
+        return None;
+    }
+    let name = parts[parts.len() - 1].to_ascii_lowercase();
+    Some(JumpListPath {
+        above: parts[..parts.len() - 3].join("/").to_lowercase(),
+        below: parts[parts.len() - 2..].join("/").to_lowercase(),
+        folder: parts[..parts.len() - 1].join("/").to_lowercase(),
+        temporary: dir == "customdestinations" && !name.ends_with(".customdestinations-ms"),
+    })
+}
+
+/// How a second copy of a jump list relates to the file it copies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JumpListCopy {
+    /// The same name under the same jump list folder, in two sibling folders.
+    SiblingFolder,
+    /// A temporary file in the same `CustomDestinations` folder.
+    Temporary,
+}
+
+/// Whether `copy` may be a second copy of `first`, and how; `None` when the
+/// two can hold different jump lists. A finished `*.customDestinations-ms`
+/// is never a copy of another one in the same folder: its name is the
+/// application's AppID, so two of them with the same bytes are still two
+/// applications' lists.
+pub fn jump_list_copy_of(first: &str, copy: &str) -> Option<JumpListCopy> {
+    let (a, b) = (jump_list_path(first)?, jump_list_path(copy)?);
+    if a.above == b.above && a.below == b.below && a.folder != b.folder {
+        Some(JumpListCopy::SiblingFolder)
+    } else if b.temporary && a.folder == b.folder && first != copy {
+        Some(JumpListCopy::Temporary)
+    } else {
+        None
+    }
+}
+
+/// Order in a group: finished jump lists before temporary files, then path
+/// order, so a temporary file is compared with the finished lists beside it.
+fn group_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let t = |r: &str| jump_list_path(r).is_some_and(|p| p.temporary);
+    t(a).cmp(&t(b)).then_with(|| a.cmp(b))
+}
+
+/// Groups of paths (indices into `rels`) that may hold the same jump list
+/// twice, each in [`group_order`]. Two relations join files:
+/// - a collection that copies a profile's `Recent` folder whole and its
+///   `AutomaticDestinations` and `CustomDestinations` folders again on their
+///   own holds each jump list twice, at paths that differ only in the folder
+///   holding those two folders (`<user>/RecentItems/AutomaticDestinations/x`
+///   and `<user>/JumpLists/AutomaticDestinations/x`);
+/// - Explorer writes a custom jump list under a temporary name first, and a
+///   collection can hold the temporary file beside the finished list it
+///   became, with the same bytes. Every file in a `CustomDestinations` folder
+///   that holds a temporary file joins that folder's group.
+fn jump_list_groups(rels: &[&str]) -> Vec<Vec<usize>> {
+    let paths: Vec<Option<JumpListPath>> = rels.iter().map(|r| jump_list_path(r)).collect();
+    // union-find over the files in jump list folders
+    let mut parent: Vec<usize> = (0..rels.len()).collect();
+    fn root(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
         }
-        v.sort_by(|&a, &b| found[a].rel.cmp(&found[b].rel));
-        out.insert(v[0], v[1..].to_vec());
+        i
+    }
+    fn join(p: &mut [usize], a: usize, b: usize) {
+        let (ra, rb) = (root(p, a), root(p, b));
+        if ra != rb {
+            p[ra.max(rb)] = ra.min(rb);
+        }
+    }
+    let mut by_copy: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
+    let mut by_folder: BTreeMap<&str, (Vec<usize>, bool)> = BTreeMap::new();
+    for (i, p) in paths.iter().enumerate() {
+        let Some(p) = p else { continue };
+        by_copy.entry((&p.above, &p.below)).or_default().push(i);
+        let f = by_folder.entry(&p.folder).or_default();
+        f.0.push(i);
+        f.1 |= p.temporary;
+    }
+    for v in by_copy.values() {
+        for w in v.windows(2) {
+            join(&mut parent, w[0], w[1]);
+        }
+    }
+    for (v, has_temporary) in by_folder.values() {
+        if *has_temporary {
+            for w in v.windows(2) {
+                join(&mut parent, w[0], w[1]);
+            }
+        }
+    }
+    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, p) in paths.iter().enumerate() {
+        if p.is_some() {
+            groups.entry(root(&mut parent, i)).or_default().push(i);
+        }
+    }
+    let mut out: Vec<Vec<usize>> = groups.into_values().filter(|g| g.len() > 1).collect();
+    for g in &mut out {
+        g.sort_by(|&a, &b| group_order(rels[a], rels[b]));
     }
     out
 }
 
-/// Whether `members` are the second copies [`pair_jump_list_copies`] put
-/// with `main`.
+/// Files that may be second copies of the same jump list (see
+/// [`jump_list_groups`]). Each group maps its first file (a finished jump
+/// list where there is one) to the others, in the order they are read. The
+/// run reads each file in turn and excludes one only when it is
+/// byte-identical to a file already read that [`jump_list_copy_of`] says it
+/// may copy, so nothing is lost when the copies differ. Paths that differ
+/// anywhere else, such as two users' lists of the same application, are never
+/// grouped.
+pub fn pair_jump_list_copies(found: &[crate::discover::Discovered]) -> BTreeMap<usize, Vec<usize>> {
+    let idx: Vec<usize> = (0..found.len())
+        .filter(|&i| {
+            found[i].kind == crate::discover::Kind::File
+                && !crate::discover::has_partial_copy_marker(&found[i].rel)
+        })
+        .collect();
+    let rels: Vec<&str> = idx.iter().map(|&i| found[i].rel.as_str()).collect();
+    jump_list_groups(&rels)
+        .into_iter()
+        .map(|g| (idx[g[0]], g[1..].iter().map(|&k| idx[k]).collect()))
+        .collect()
+}
+
+/// Whether `members` are the rest of a group [`pair_jump_list_copies`] made
+/// with `main` first.
 pub fn is_jump_list_copy_group(
     main: &crate::discover::Discovered,
     members: &[&crate::discover::Discovered],
 ) -> bool {
-    let key = |rel: &str| {
-        let parts: Vec<&str> = rel.split('/').collect();
-        if parts.len() < 3
-            || !JUMP_LIST_DIRS.contains(&parts[parts.len() - 2].to_ascii_lowercase().as_str())
-        {
-            return None;
-        }
-        Some((
-            parts[..parts.len() - 3].join("/").to_lowercase(),
-            parts[parts.len() - 2..].join("/").to_lowercase(),
-        ))
-    };
-    let Some(k) = key(&main.rel) else {
+    if members.is_empty() {
         return false;
-    };
-    !members.is_empty() && members.iter().all(|m| key(&m.rel).as_ref() == Some(&k))
+    }
+    let rels: Vec<&str> = std::iter::once(main.rel.as_str())
+        .chain(members.iter().map(|m| m.rel.as_str()))
+        .collect();
+    let groups = jump_list_groups(&rels);
+    groups.len() == 1 && groups[0].len() == rels.len() && groups[0][0] == 0
 }
 
 /// Bytes of a file's start that detection reads.
@@ -687,6 +786,47 @@ mod tests {
             detect("x/a.temp", 8, &[2, 0, 0, 0], &CUSTOM_FOOTER),
             Detection::No
         );
+    }
+
+    #[test]
+    fn jump_list_copy_groups() {
+        let rels = [
+            "U/a/JumpLists/CustomDestinations/1.customDestinations-ms",
+            "U/a/JumpLists/CustomDestinations/2.customDestinations-ms",
+            "U/a/JumpLists/CustomDestinations/ABCDEFGHIJ0123456789.temp",
+            "U/a/JumpLists/CustomDestinations/1.customDestinations-ms~RF1a2b3c.TMP",
+            "U/a/RecentItems/CustomDestinations/1.customDestinations-ms",
+            "U/a/RecentItems/AutomaticDestinations/9.automaticDestinations-ms",
+            "U/a/JumpLists/AutomaticDestinations/9.automaticDestinations-ms",
+            // a folder with no temporary file: its lists are not grouped
+            "U/b/Recent/CustomDestinations/1.customDestinations-ms",
+            "U/b/Recent/CustomDestinations/2.customDestinations-ms",
+            // another user's list of the same application
+            "U/c/Recent/AutomaticDestinations/9.automaticDestinations-ms",
+            "U/a/JumpLists/other.txt",
+        ];
+        let g = jump_list_groups(&rels);
+        assert_eq!(g, vec![vec![0, 1, 4, 3, 2], vec![6, 5]]);
+        // a temporary file copies any file in its folder; a finished list
+        // copies only the same name in a sibling folder
+        assert_eq!(
+            jump_list_copy_of(rels[1], rels[2]),
+            Some(JumpListCopy::Temporary)
+        );
+        assert_eq!(
+            jump_list_copy_of(rels[2], rels[3]),
+            Some(JumpListCopy::Temporary)
+        );
+        assert_eq!(
+            jump_list_copy_of(rels[0], rels[4]),
+            Some(JumpListCopy::SiblingFolder)
+        );
+        assert_eq!(jump_list_copy_of(rels[0], rels[1]), None);
+        assert_eq!(jump_list_copy_of(rels[2], rels[0]), None);
+        assert_eq!(jump_list_copy_of(rels[2], rels[2]), None);
+        assert_eq!(jump_list_copy_of(rels[4], rels[2]), None);
+        assert_eq!(jump_list_copy_of(rels[5], rels[9]), None);
+        assert_eq!(jump_list_copy_of(rels[7], rels[8]), None);
     }
 
     #[test]

@@ -231,12 +231,16 @@ fn interpret(t: u32, size: u32, b: &[u8], notes: &mut Vec<String>) -> Option<ser
         }
         4 | 5 | 11 => {
             let want = if t == 11 { 8 } else { 4 };
-            if size as usize != want || b.len() != want {
+            if size as usize != want {
                 notes.push(format!(
-                    "{} declared as {size} byte(s), not the {want} its type needs (the decoder returned {}); no number given",
+                    "{} declared as {size} byte(s), not the {want} its type needs, so no number is given; data_hex and data_sha256 cover the {} byte(s) stored",
                     type_name(t),
                     b.len()
                 ));
+                return None;
+            }
+            if b.len() != want {
+                // the note on the value already says what the decoder returned
                 return None;
             }
             Some(match t {
@@ -751,7 +755,13 @@ mod tests {
             interpret(5, 4, &[0, 0, 0, 1], &mut n),
             Some(serde_json::json!(1))
         );
-        assert_eq!(interpret(4, 8, &[1, 0, 0, 0], &mut n), None);
+        assert_eq!(interpret(4, 8, &[1, 0, 0, 0, 2, 0, 0, 0], &mut n), None);
         assert_eq!(n.len(), 1);
+        assert!(n[0].starts_with("REG_DWORD declared as 8 byte(s), not the 4"));
+        // declared right but not all read: no number, and the value's own
+        // note says what the decoder returned
+        n.clear();
+        assert_eq!(interpret(11, 8, &[1, 0, 0, 0], &mut n), None);
+        assert!(n.is_empty());
     }
 }

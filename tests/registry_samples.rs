@@ -316,3 +316,61 @@ fn registry_outputs_identical_across_workers_memory_and_working_directory() {
     assert_eq!(m1, m2);
     fs::remove_dir_all(&base).unwrap();
 }
+
+/// Plaso's NTUSER-WIN7.DAT (tests/fixtures/registry-artifact-samples.lock)
+/// holds three REG_DWORD values stored with 8 bytes (`lParam` under
+/// `Group Policy\History\<GUID>\0`). Each keeps all 8 bytes, as yarp reads
+/// them; the decoder used to return the first 4.
+#[test]
+#[ignore = "needs the registry value-parser samples (scripts/fetch-samples.sh .samples-registry-artifacts tests/fixtures/registry-artifact-samples.lock)"]
+fn eight_byte_dwords_keep_all_their_bytes() {
+    let s = dir(
+        "WLP_REGISTRY_ARTIFACT_SAMPLES",
+        ".samples-registry-artifacts",
+        "input/plaso/NTUSER-WIN7.DAT",
+    );
+    let base = tmp("reg-wide-dword");
+    let inp = base.join("in");
+    copy(
+        &s.join("input/plaso/NTUSER-WIN7.DAT"),
+        &inp.join("NTUSER-WIN7.DAT"),
+    );
+    let out = base.join("out");
+    let o = run(&inp, &out, &[]);
+    assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stderr));
+    let mut wide = Vec::new();
+    for e in lines(&out.join("timeline.jsonl")) {
+        if e["registry"]["event_type"] != "key_last_write" {
+            continue;
+        }
+        for v in e["registry"]["values"].as_array().unwrap() {
+            if (v["type_code"] == 4 || v["type_code"] == 5) && v["size"] != 4 {
+                wide.push((
+                    e["registry"]["key_path"].as_str().unwrap().to_string(),
+                    v.clone(),
+                ));
+            }
+        }
+    }
+    wide.sort_by(|a, b| a.0.cmp(&b.0));
+    let keys: Vec<&str> = wide.iter().map(|(k, _)| k.as_str()).collect();
+    let h = "Software\\Microsoft\\Windows\\CurrentVersion\\Group Policy\\History\\";
+    assert_eq!(
+        keys,
+        [
+            format!("{h}{{35378EAC-683F-11D2-A89A-00C04FBBCFA2}}\\0"),
+            format!("{h}{{42B5FAAE-6536-11d2-AE5A-0000F87571E3}}\\0"),
+            format!("{h}{{5794DAFD-BE60-433f-88A2-1A31939AC01F}}\\0"),
+        ]
+    );
+    for (k, v) in &wide {
+        assert_eq!(v["name"], "lParam", "{k}");
+        assert_eq!(v["size"], 8, "{k}");
+        assert_eq!(v["data_length"], 8, "{k}");
+        assert_eq!(v["data_hex"], "0000000000000000", "{k}");
+        assert!(v.get("data").is_none_or(|d| d.is_null()), "{k}");
+        let notes = v["notes"].to_string();
+        assert!(!notes.contains("decoder returned"), "{k}: {notes}");
+    }
+    let _ = fs::remove_dir_all(&base);
+}

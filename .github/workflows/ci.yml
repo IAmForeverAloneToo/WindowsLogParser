@@ -71,7 +71,7 @@ jobs:
             | sha256sum -c -
           sudo apt-get install -y -q ./pst-utils_0.6.76-1.1build1_amd64.deb ./libpst4t64_0.6.76-1.1build1_amd64.deb
 
-      - name: The vendored sootmark-shell and outlook-pst-ost are the published crates plus their vendor/*.patch only
+      - name: The vendored sootmark-shell, outlook-pst-ost and notatin are their pinned sources plus their vendor/*.patch only
         run: bash scripts/check-vendor.sh
 
       - name: Format and lint
@@ -118,6 +118,7 @@ jobs:
           WLP_PIVOT_SAMPLES: ${{ github.workspace }}/.samples-pivots
           WLP_USN_SAMPLES: ${{ github.workspace }}/.usn-samples/tree
           WLP_REGISTRY_SAMPLES: ${{ github.workspace }}/.samples-registry
+          WLP_REGISTRY_ARTIFACT_SAMPLES: ${{ github.workspace }}/.samples-registry-artifacts
           WLP_IMAGE_SAMPLES: ${{ github.workspace }}/.samples-image
         run: cargo test --locked --release -- --include-ignored --skip disk_full_in_every_write_phase_is_surfaced
 
@@ -918,6 +919,7 @@ jobs:
           export WLP_SAMPLES="$(cygpath -w "$PWD/.samples")"
           export WLP_USN_SAMPLES="$(cygpath -w "$PWD/.usn-samples/tree")"
           export WLP_REGISTRY_SAMPLES="$(cygpath -w "$PWD/.samples-registry")"
+          export WLP_REGISTRY_ARTIFACT_SAMPLES="$(cygpath -w "$PWD/.samples-registry-artifacts")"
           export WLP_PIVOT_SAMPLES="$(cygpath -w "$PWD/.samples-pivots")"
           export WLP_SHELL_SAMPLES="$(cygpath -w "$PWD/.samples-shell")"
           export WLP_IMAGE_SAMPLES="$(cygpath -w "$PWD/.samples-image")"
