@@ -22,6 +22,13 @@ see it, with every event saying which ([docs/browser.md](docs/browser.md)), and 
 Usage Monitor database (`SRUDB.dat`): per-application network, CPU, disk, energy and push
 notification records and network connections, with application names and users from the database's
 own id map and user names from the collected SOFTWARE hive ([docs/srum.md](docs/srum.md)),
+the Windows Timeline (`ActivitiesCache.db`: activities, their applications, payloads and clipboard
+text, and the upload queue, with a Windows 11 database whose schema is only in its WAL read too) and
+the push notification database (`wpndatabase.db`: toasts and tiles with their text, and the
+applications that send them) ([docs/windows-sqlite.md](docs/windows-sqlite.md)), the WebCache
+database (`WebCacheV01.dat`: every cache, history, download and DOM storage container, cookies,
+HSTS entries, app cache and leak files, with damaged pages named on the events read from them)
+([docs/webcache.md](docs/webcache.md)),
 ETW trace logs (`*.etl`): one event per record at its own time, with self-describing (TraceLogging)
 events and the kernel's process and image-load events decoded field by field, and every other
 provider's events kept with their header and the reason their payload is not decoded
@@ -264,6 +271,8 @@ scripts/fetch-samples.sh .samples-browser tests/fixtures/browser-samples.lock
 WLP_BROWSER_SAMPLES=.samples-browser cargo test --test browser_samples -- --include-ignored
 scripts/fetch-samples.sh .samples-srum tests/fixtures/srum-samples.lock   # needs 7z
 WLP_SRUM_SAMPLES=.samples-srum cargo test --test srum_samples -- --include-ignored
+scripts/fetch-samples.sh .samples-winact tests/fixtures/winact-samples.lock
+WLP_WINACT_SAMPLES=.samples-winact cargo test --test winact_samples -- --include-ignored
 scripts/fetch-samples.sh .samples-etl tests/fixtures/etl-samples.lock
 WLP_ETL_SAMPLES=.samples-etl cargo test --test etl_samples -- --include-ignored
 scripts/fetch-samples.sh .samples-image tests/fixtures/image-samples.lock
@@ -301,6 +310,8 @@ WLP_SMALL_VOLUME=/mnt/wlp-small WLP_PIVOT_SAMPLES=.samples-pivots cargo test --t
 - [docs/text-logs.md](docs/text-logs.md): PCA, SetupAPI, the Windows Firewall log, PowerShell transcripts and Defender detection history: why WLP reads them itself, local time conversion, and their verification against Plaso and a second reference.
 - [docs/browser.md](docs/browser.md): Chromium-family and Firefox databases: what is read, time encodings, write-ahead logs and hot journals, and their verification against Plaso and Hindsight.
 - [docs/srum.md](docs/srum.md): the SRUM database: why the ESE reader is `sootmark-ese`, what is read, times, names from the SOFTWARE hive, ESE logs, and the verification against Plaso, dissect.esedb and SrumECmd.
+- [docs/windows-sqlite.md](docs/windows-sqlite.md): the Windows Timeline and push notification databases: what is read, times (handler times are UTC), write-ahead logs, Plaso's quirks, and the verification against Plaso and dissect.
+- [docs/webcache.md](docs/webcache.md): `WebCacheV01.dat`: tables and times, dirty and damaged databases, and the verification against Plaso, dissect.esedb and libesedb.
 - [docs/etl.md](docs/etl.md): ETL trace logs: why WLP has its own reader, the source of every structure, times, what is decoded and what is not and why, damage, and the verification against dissect.etl, etl-parser and Windows' tracerpt.
 - [docs/sigma.md](docs/sigma.md): Sigma rules: outputs, field names, matching, log sources, and the comparison with Zircolite, Chainsaw and Hayabusa.
 - [docs/pst.md](docs/pst.md): Outlook PST and OST files: the decoder and its patch, what is read, events, damaged and encrypted stores, and the verification against libpff and libpst.

@@ -18,3 +18,4 @@ psort-*.log.gz
 image_export-*.log.gz
 .samples-pst/
 .samples-pst-mutated/
+.samples-winact/

@@ -346,6 +346,7 @@ fn tool_meta() -> Value {
             "defender_detection": {"decoder": crate::artifacts::DECODERS[4].0, "source": crate::artifacts::DECODERS[4].1},
             "zip": {"decoder": crate::zip_input::DECODER, "source": crate::zip_input::DECODER_SOURCE},
             "srum": {"decoder": crate::srum::DECODER, "source": crate::srum::DECODER_SOURCE},
+            "webcache": {"decoder": crate::srum::DECODER, "source": crate::srum::DECODER_SOURCE},
             "etl": {"decoder": crate::etl::DECODER, "source": crate::etl::DECODER_SOURCE},
             "outlook_pst": {"decoder": crate::pst::DECODER, "source": crate::pst::DECODER_SOURCE},
             "browser_sqlite": {
@@ -598,6 +599,16 @@ fn run_inner(
     // SRUM databases (one group: byte-identical copies are read once) and
     // the ESE logs beside them
     for (db, members) in crate::srum::pair(&found) {
+        let v = paired.entry(db).or_default();
+        for k in members {
+            if !v.contains(&k) {
+                v.push(k);
+            }
+        }
+        v.sort_by(|&a, &b| found[a].rel.cmp(&found[b].rel));
+    }
+    // WebCache databases and the ESE logs of their instance
+    for (db, members) in crate::webcache::pair(&found) {
         let v = paired.entry(db).or_default();
         for k in members {
             if !v.contains(&k) {
@@ -1163,7 +1174,7 @@ fn run_inner(
             crate::artifacts::PREFETCH, crate::artifacts::LNK, crate::artifacts::JUMP_LIST, crate::artifacts::RECYCLE_BIN,
             crate::artifacts::PCA, crate::artifacts::SETUPAPI, crate::artifacts::FIREWALL_LOG,
             crate::artifacts::POWERSHELL_TRANSCRIPT, crate::artifacts::DEFENDER_DETECTION,
-            crate::srum::ARTIFACT, crate::etl::ARTIFACT,
+            crate::srum::ARTIFACT, crate::webcache::ARTIFACT, crate::etl::ARTIFACT,
         ],
         "collections": collections,
         "time_zone": &time_zone,
@@ -1396,6 +1407,13 @@ fn process_group(
     {
         return process_srum_group(i, d, logs, ev, cx, sink);
     }
+    if crate::webcache::is_database_name(&d.rel)
+        && logs
+            .iter()
+            .all(|(_, l)| crate::webcache::sidecar_kind(&l.rel).is_some())
+    {
+        return process_webcache_group(i, d, logs, ev, cx, sink);
+    }
     if !sides.is_empty() {
         if sqlite_head(&d.abs) {
             let mut out = process_sqlite(i, d, &sides, ev, cx, sink)?;
@@ -1608,7 +1626,10 @@ fn process_one(
         r.input_changed |= r.entry.sha256.as_deref() != Some(&sha_before);
         return Ok(r);
     }
-    if crate::srum::file_has_database_header(&d.abs) || crate::srum::is_database_name(&d.rel) {
+    if crate::srum::file_has_database_header(&d.abs)
+        || crate::srum::is_database_name(&d.rel)
+        || crate::webcache::is_database_name(&d.rel)
+    {
         let mut r = process_srum(d, &[], ev, cx, sink)?;
         r.input_changed |= r.entry.sha256.as_deref() != Some(&sha_before);
         return Ok(r);
@@ -1646,6 +1667,8 @@ fn process_one(
         }
     } else if crate::srum::sidecar_kind(&d.rel).is_some() {
         Err("named like an ESE transaction log, checkpoint or flush map of the SRUM database (SRU*.log, SRU.chk, SRUres*.jrs, SRUDB.jfm) with no SRUDB.dat beside it; ESE logs are not read")
+    } else if crate::webcache::sidecar_kind(&d.rel).is_some() {
+        Err("named like an ESE transaction log, checkpoint or flush map of a WebCache database (V01*.log, V01.chk, V01res*.jrs, WebCacheV01.jfm) with no WebCacheV01.dat beside it; ESE logs are not read")
     } else if let Some(why) = crate::browser::sidecar_suffix(&d.rel).and_then(|_| {
         crate::registry::format::read_head(&d.abs, 32)
             .ok()
@@ -1659,7 +1682,7 @@ fn process_one(
                 Ok(k.artifact())
             }
             Ok(crate::artifacts::Detection::Unsupported(why)) => Err(why),
-            _ => Err("not a recognised artifact (no EVTX, $MFT, registry, Prefetch, LNK, jump list, Recycle Bin, SetupAPI, Windows Firewall log, PowerShell transcript or Defender DetectionHistory signature, not named like a PCA database, and not named like a USN journal); this release decodes EVTX, $MFT, USN journals, registry hives with their transaction logs, Prefetch, LNK, jump lists, Recycle Bin index files, PCA databases, SetupAPI logs, Windows Firewall logs, PowerShell transcripts, Defender DetectionHistory files, Chromium and Firefox browser databases (SQLite, recognised by their tables), SRUM databases (ESE, recognised by SruDbIdMapTable), Outlook PST and OST files (recognised by the !BDN header) and ETL trace logs"),
+            _ => Err("not a recognised artifact (no EVTX, $MFT, registry, Prefetch, LNK, jump list, Recycle Bin, SetupAPI, Windows Firewall log, PowerShell transcript or Defender DetectionHistory signature, not named like a PCA database, and not named like a USN journal); this release decodes EVTX, $MFT, USN journals, registry hives with their transaction logs, Prefetch, LNK, jump lists, Recycle Bin index files, PCA databases, SetupAPI logs, Windows Firewall logs, PowerShell transcripts, Defender DetectionHistory files, Chromium and Firefox browser databases, Windows Timeline and push notification databases (SQLite, recognised by their tables), SRUM databases (ESE, recognised by SruDbIdMapTable), WebCache databases (ESE, recognised by their Containers table), Outlook PST and OST files (recognised by the !BDN header) and ETL trace logs"),
         }
     };
     let artifact = match artifact {
@@ -2073,8 +2096,9 @@ fn reconcile(
                 off = loc["item"].as_u64();
                 off.is_some()
             }
-            // SRUM: the table, the row's position in it and its leaf page
-            crate::srum::ARTIFACT => {
+            // SRUM and WebCache: the table, the row's position in it and
+            // its leaf page
+            crate::srum::ARTIFACT | crate::webcache::ARTIFACT => {
                 off = loc["item"].as_u64();
                 off.is_some()
                     && loc["table"].as_str().is_some()
@@ -2343,8 +2367,37 @@ fn process_sqlite(
     };
     let mut kind: Option<browser::Db> = None;
     if let Some(file) = file {
-        let schema = sqlite::schema(&file).map_err(|e| e.to_string());
+        let mut schema = sqlite::schema(&file).map_err(|e| e.to_string());
         kind = schema.as_ref().ok().and_then(browser::identify);
+        // A database created recently can have its whole schema in the WAL
+        // (or a hot journal over an empty file): the file alone then
+        // matches nothing. Identify it from the current state instead, and
+        // read it with the file alone counted as empty.
+        let mut file_has_schema = true;
+        if kind.is_none() && schema.is_ok() && (wal_applies || journal_applies) {
+            let mut peek: Vec<(&Path, &str)> = Vec::new();
+            if wal_applies {
+                peek.push((&sides[wal.as_ref().unwrap().0].1.abs, "-wal"));
+            } else {
+                peek.push((&sides[journal.as_ref().unwrap().0].1.abs, "-journal"));
+            }
+            let dir = cx.sqlite_work.join(format!(
+                "{}-schema",
+                if i == usize::MAX { 0 } else { i + 1 }
+            ));
+            let copy = sqlite::WorkCopy::make(&dir, &d.abs, &peek)?;
+            let found = copy
+                .open()
+                .ok()
+                .and_then(|c| sqlite::schema(&c).ok())
+                .and_then(|s| browser::identify(&s).map(|k| (k, s)));
+            copy.remove()?;
+            if let Some((k, s)) = found {
+                kind = Some(k);
+                schema = Ok(s);
+                file_has_schema = false;
+            }
+        }
         match (&schema, kind) {
             (Ok(s), None) => {
                 let mut names: Vec<&str> = s.keys().map(String::as_str).collect();
@@ -2356,7 +2409,7 @@ fn process_sqlite(
                     db_sid.clone(),
                     Disposition::Unsupported,
                     format!(
-                        "SQLite database whose tables match none of the browser databases WLP reads (Chromium History, Cookies, Web Data autofill, Extension Activity; Firefox places, cookies, downloads); tables: {}{}",
+                        "SQLite database whose tables match none of the databases WLP reads (Chromium History, Cookies, Web Data autofill, Extension Activity; Firefox places, cookies, downloads; Windows Timeline ActivitiesCache.db; Windows push notifications wpndatabase.db); tables: {}{}",
                         if names.is_empty() { "none".to_string() } else { names.join(", ") },
                         if more > 0 { format!(" and {more} more") } else { String::new() }
                     ),
@@ -2398,7 +2451,7 @@ fn process_sqlite(
                     user_version: uv,
                     page_size: ps,
                     chromium_meta_version: meta,
-                    profile: browser::path_hint(&d.rel),
+                    profile: browser::path_hint_for(db, &d.rel),
                     ..Default::default()
                 };
                 let mut em = crate::artifacts::Emitter::new(&src, &mut *sink);
@@ -2427,7 +2480,7 @@ fn process_sqlite(
                                 db,
                                 &qs,
                                 &file,
-                                Some((&cur, is_wal)),
+                                Some((&cur, is_wal, file_has_schema)),
                                 &mut em,
                                 &mut st,
                             );
@@ -2827,7 +2880,11 @@ fn process_srum(
         source_id: source_id.clone(),
         relative_path: d.rel.clone(),
         evidence_instance: ev.to_string(),
-        artifact: crate::srum::ARTIFACT,
+        artifact: if crate::webcache::is_database_name(&d.rel) {
+            crate::webcache::ARTIFACT
+        } else {
+            crate::srum::ARTIFACT
+        },
     };
     let fail = |sink: &mut WorkerSink, code: &'static str, why: String| -> io::Result<JobResult> {
         let mut ctx = evtx_source::Ctx {
@@ -2916,12 +2973,27 @@ fn process_srum(
                 "starts with the ESE database header but cannot be opened ({why}), so whether it is a SRUM database is unknown; WLP reads no other ESE database"
             )))
         }
+        Outcome::NotEse(why)
+            if crate::srum::file_has_database_header(&d.abs)
+                && crate::webcache::is_database_name(&d.rel) =>
+        {
+            return fail(
+                sink,
+                "webcache.unreadable",
+                format!("starts with the ESE database header but cannot be opened: {why}"),
+            )
+        }
         Outcome::NotEse(why) if crate::srum::file_has_database_header(&d.abs) => {
             return fail(
                 sink,
                 "srum.unreadable",
                 format!("starts with the ESE database header but cannot be opened: {why}"),
             )
+        }
+        Outcome::NotEse(why) if crate::webcache::is_database_name(&d.rel) => {
+            return Ok(unsupported(format!(
+                "named like a WebCache database (WebCacheV01.dat) but not an ESE database ({why}); not decoded"
+            )))
         }
         Outcome::NotEse(why) => {
             return Ok(unsupported(format!(
@@ -2944,6 +3016,20 @@ fn process_srum(
                 ),
             );
         }
+        Outcome::NotSrum(_, problems)
+            if !problems.is_empty() && crate::webcache::is_database_name(&d.rel) =>
+        {
+            let more = problems.len().saturating_sub(5);
+            return fail(
+                sink,
+                "webcache.unreadable",
+                format!(
+                    "the WebCache database's catalog could not be read whole and no Containers table was found: {}{}",
+                    problems[..problems.len().min(5)].join("; "),
+                    if more > 0 { format!(" and {more} more problem(s)") } else { String::new() }
+                ),
+            );
+        }
         Outcome::NotSrum(tables, problems) => {
             let more = tables.len().saturating_sub(12);
             let damage = if problems.is_empty() {
@@ -2956,19 +3042,28 @@ fn process_srum(
                 )
             };
             return Ok(unsupported(format!(
-                "ESE database without a SruDbIdMapTable table, so not a SRUM database; WLP reads no other ESE database. Tables: {}{}",
+                "ESE database with neither a SruDbIdMapTable table (SRUM) nor a Containers table (WebCache); WLP reads no other ESE database. Tables: {}{}",
                 if tables.is_empty() { "none".to_string() } else { tables[..tables.len().min(12)].join(", ") },
                 if more > 0 { format!(" and {more} more") } else { String::new() }
             ) + &damage));
         }
-        Outcome::Srum => {}
+        Outcome::Srum | Outcome::WebCache => {}
     }
+    let artifact = if matches!(outcome, Outcome::WebCache) {
+        crate::webcache::ARTIFACT
+    } else {
+        crate::srum::ARTIFACT
+    };
     let (events, errors, warnings) = (sink.n_events, sink.n_errors, sink.n_warnings);
     let (disposition, reason) = match (errors > 0, events > 0) {
         (false, true) => (Disposition::ParsedWithEvents, "decoded".to_string()),
         (false, false) => (
             Disposition::ParsedNoEvents,
-            "decoded; the provider tables hold no rows".to_string(),
+            if artifact == crate::webcache::ARTIFACT {
+                "decoded; the tables hold no rows".to_string()
+            } else {
+                "decoded; the provider tables hold no rows".to_string()
+            },
         ),
         (true, true) => (
             Disposition::Partial,
@@ -2986,7 +3081,7 @@ fn process_srum(
         disposition,
         reason,
         sha.clone(),
-        Some(crate::srum::ARTIFACT),
+        Some(artifact),
     );
     e.events = events;
     e.errors = errors;
@@ -3280,45 +3375,78 @@ fn process_srum_group(
             .iter()
             .find(|(_, db)| same_dir(&db.rel, &s.rel))
             .map_or("the SRUM database", |(_, db)| db.rel.as_str());
-        let sha = discover::sha256_file(&s.abs);
-        let r = match sha {
-            Ok(h) => JobResult {
-                entry: plain_entry(
-                    s,
-                    ev,
-                    discover::source_id(&s.rel, &h),
-                    Disposition::Unsupported,
-                    format!("{what} of {db}; WLP reads the database as collected and does not replay ESE logs, so this file is not read"),
-                    Some(h.clone()),
-                    None,
-                ),
-                input_changed: discover::sha256_file(&s.abs).ok().as_ref() != Some(&h),
-                collector: None,
-            },
-            Err(e) => {
-                let src = SourceRef {
-                    source_id: discover::source_id(&s.rel, "unreadable"),
-                    relative_path: s.rel.clone(),
-                    evidence_instance: ev.to_string(),
-                    artifact: "unknown",
-                };
-                let mut ctx = evtx_source::Ctx {
-                    src: &src,
-                    sink: &mut *sink,
-                    stats: FileStats::default(),
-                };
-                let why = format!("cannot read file: {e}");
-                ctx.emit_error(Severity::Error, "read", "read.failed", why.clone(), Locator::default())?;
-                let mut e = plain_entry(s, ev, src.source_id.clone(), Disposition::Failed, why, None, None);
-                e.errors = 1;
-                JobResult {
-                    entry: e,
-                    input_changed: false,
-                    collector: None,
-                }
-            }
-        };
+        let r = ese_sidecar_entry(s, what, db, ev, sink)?;
         out.push((k, r));
+    }
+    Ok(out)
+}
+
+/// The entry of an ESE log, checkpoint or flush map collected beside a
+/// database (`what` it is, of database `db`): not read.
+fn ese_sidecar_entry(
+    s: &Discovered,
+    what: &str,
+    db: &str,
+    ev: &str,
+    sink: &mut WorkerSink,
+) -> io::Result<JobResult> {
+    let sha = discover::sha256_file(&s.abs);
+    Ok(match sha {
+        Ok(h) => JobResult {
+            entry: plain_entry(
+                s,
+                ev,
+                discover::source_id(&s.rel, &h),
+                Disposition::Unsupported,
+                format!("{what} of {db}; WLP reads the database as collected and does not replay ESE logs, so this file is not read"),
+                Some(h.clone()),
+                None,
+            ),
+            input_changed: discover::sha256_file(&s.abs).ok().as_ref() != Some(&h),
+            collector: None,
+        },
+        Err(e) => {
+            let src = SourceRef {
+                source_id: discover::source_id(&s.rel, "unreadable"),
+                relative_path: s.rel.clone(),
+                evidence_instance: ev.to_string(),
+                artifact: "unknown",
+            };
+            let mut ctx = evtx_source::Ctx {
+                src: &src,
+                sink: &mut *sink,
+                stats: FileStats::default(),
+            };
+            let why = format!("cannot read file: {e}");
+            ctx.emit_error(Severity::Error, "read", "read.failed", why.clone(), Locator::default())?;
+            let mut e = plain_entry(s, ev, src.source_id.clone(), Disposition::Failed, why, None, None);
+            e.errors = 1;
+            JobResult {
+                entry: e,
+                input_changed: false,
+                collector: None,
+            }
+        }
+    })
+}
+
+/// A WebCache database and the ESE files of its instance beside it
+/// (`crate::webcache::pair`): the database read, each log, checkpoint or
+/// flush map given its own entry.
+fn process_webcache_group(
+    i: usize,
+    d: &Discovered,
+    members: &[(usize, &Discovered)],
+    ev: &str,
+    cx: &JobCx,
+    sink: &mut WorkerSink,
+) -> io::Result<Vec<(usize, JobResult)>> {
+    let near: Vec<String> = members.iter().map(|(_, s)| s.rel.clone()).collect();
+    let mut out = vec![(i, process_srum(d, &near, ev, cx, sink)?)];
+    for &(k, s) in members {
+        sink.reset();
+        let what = crate::webcache::sidecar_kind(&s.rel).map_or("ESE file", |x| x.0);
+        out.push((k, ese_sidecar_entry(s, what, &d.rel, ev, sink)?));
     }
     Ok(out)
 }

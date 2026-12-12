@@ -30,7 +30,9 @@ Rows are joined per artifact:
             (SetupAPI, firewall), the user (transcripts) and the SHA-256
             (Defender); Plaso's Defender "Recorded Time" row is compared with
             WLP's tracking-start row of the last resource that has one
-  browser   (WEBHIST rows) as sets of (file, sourcetype, type, date, time):
+  browser   (WEBHIST rows, which include WebCache, and the Windows Timeline
+            and Windows Push Notification Database rows) as sets of (file,
+            sourcetype, type, date, time):
             psort groups a record's same-second times into one row and drops
             repeated events, so a Plaso row adds one key per type; Plaso's
             rows for "<db>-wal" (its pass with the WAL applied) count under
@@ -486,8 +488,11 @@ def compare(wlp_path, plaso_path, root):
             for _ in range(n):
                 note("logs_only_in_plaso:%s:%s" % (k[1], k[0]), list(k))
     # ---------- browser databases (WEBHIST) ----------
-    w_web = [r for f, rs in wlp.items() for r in rs if r["source"] == "WEBHIST"]
-    p_web = [r for rs in plaso.values() for r in rs if r["source"] == "WEBHIST"]
+    # (Windows Timeline and push notification rows are SQLite records too,
+    # read with the same two passes, and are compared the same way)
+    web_sources = ("WEBHIST", "Windows Timeline", "Windows Push Notification Database")
+    w_web = [r for f, rs in wlp.items() for r in rs if r["source"] in web_sources]
+    p_web = [r for rs in plaso.values() for r in rs if r["source"] in web_sources]
     if w_web or p_web:
         # psort writes one row for an event's times that fall in the same
         # second ("Creation Time; Last Access Time") and drops repeated

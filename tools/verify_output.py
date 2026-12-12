@@ -858,6 +858,49 @@ def check_srum_event(h, o, f):
     return probs
 
 
+WEBCACHE_NEVER = 0x7FFFFFFFFFFFFFFF
+
+
+def check_webcache_event(h, o, f):
+    """A WebCache event against its file and its own body: the file is an ESE
+    database, the locator names a leaf page in it, and the event time is the
+    FILETIME column the event names, neither 0 (unset) nor
+    0x7FFFFFFFFFFFFFFF (never). A record with no set time gives one event
+    with a missing time, and then the body must hold no set time either. The
+    values themselves are compared with dissect.esedb and Plaso
+    (tools/winact-eval)."""
+    probs = []
+    loc, b, t = o["locator"], o["webcache"], o["time"]
+    if b.get("table") != loc.get("table"):
+        probs.append("body table differs from the locator")
+    h.seek(4)
+    if h.read(4) != b"\xef\xcd\xab\x89":
+        return probs + ["%s has no ESE header" % f["relative_path"]]
+    h.seek(236)
+    ps = struct.unpack("<I", h.read(4))[0]
+    h.seek((loc["page"] + 1) * ps + 36)
+    fl = h.read(4)
+    if len(fl) < 4 or not struct.unpack("<I", fl)[0] & 2:
+        probs.append("locator page %d is not a leaf page" % loc["page"])
+    cols = b["columns"]
+    if t["status"] == "missing":
+        if b.get("event") is not None:
+            probs.append("missing-time event names column %s" % b["event"])
+        for k, v in cols.items():
+            if k.endswith("_utc") and v not in ("unset", "never") and not str(v).startswith("invalid"):
+                probs.append("missing-time event but %s is set" % k)
+        return probs
+    v = cols.get(b["event"])
+    if t["status"] != "valid" or v != t["filetime"] or v in (0, WEBCACHE_NEVER):
+        probs.append("%s column %r is not the event time %r" % (b["event"], v, t.get("filetime")))
+    elif cols.get(b["event"] + "_utc") != t["value"]:
+        probs.append("%s_utc differs from the event time" % b["event"])
+    fld = t.get("field") or ""
+    if not (fld.startswith("WebCache ") and fld.endswith(" " + b["event"])):
+        probs.append("time field %r does not name %s" % (t.get("field"), b["event"]))
+    return probs
+
+
 PST_TIME_FIELDS = {
     "submitted": "PidTagClientSubmitTime", "delivered": "PidTagMessageDeliveryTime",
     "created": "PidTagCreationTime", "modified": "PidTagLastModificationTime",
@@ -908,7 +951,14 @@ def check_pst_event(h, o, f):
 
 
 BROWSER_ARTIFACTS = ("chromium_history", "chromium_cookies", "chromium_autofill", "chromium_extension_activity",
-                     "firefox_places", "firefox_cookies", "firefox_downloads")
+                     "firefox_places", "firefox_cookies", "firefox_downloads",
+                     "windows_timeline", "windows_push_notifications")
+# Windows' own SQLite databases name the time column in the event's field
+# ("Timeline Activity StartTime"): the Timeline keeps Unix seconds, the
+# notification table FILETIMEs and the handler table SQLite UTC text
+# (CURRENT_TIMESTAMP, "YYYY-MM-DD HH:MM:SS"). The values are compared with
+# Plaso and dissect (tools/winact-eval).
+WINDOWS_SQLITE = ("windows_timeline", "windows_push_notifications")
 WEBKIT_DIFF = 11644473600 * 10**7   # 1601 to 1970 in FILETIME ticks
 # (artifact, kind) -> the column the time is in. The encoding is the browser's:
 # Chromium base::Time is microseconds since 1601 (sql/statement.cc ColumnTime),
@@ -969,8 +1019,14 @@ class BrowserDb:
         self.uv = self.file.execute("PRAGMA user_version").fetchone()[0]
 
     def row(self, view, table, rowid):
+        import sqlite3
         con = self.file if view in ("file", "file_superseded_by_wal", "file_uncommitted") or self.cur is None else self.cur
-        c = con.execute('SELECT * FROM "%s" WHERE rowid = ?' % table.replace('"', '""'), (rowid,))
+        try:
+            c = con.execute('SELECT * FROM "%s" WHERE rowid = ?' % table.replace('"', '""'), (rowid,))
+        except sqlite3.OperationalError:
+            if con is self.file:
+                return None   # the table exists only in the WAL
+            raise
         r = c.fetchone()
         return None if r is None else dict(zip([d[0] for d in c.description], r))
 
@@ -1015,8 +1071,28 @@ def check_browser_event(o, f, inp, dbs, tmp):
     if t["status"] != "valid":
         return probs
     kind = b["kind"]
-    col = BROWSER_TIME_COLUMN.get((a, kind), "?")
-    if col is None:
+    col = t.get("field", "").split()[-1] if a in WINDOWS_SQLITE else BROWSER_TIME_COLUMN.get((a, kind), "?")
+    if a in WINDOWS_SQLITE:
+        if col not in row:
+            return probs + ["%s row has no column %s" % (loc["table"], col)]
+        v = row[col]
+        if a == "windows_timeline":
+            want = v * 10**7 + WEBKIT_DIFF if isinstance(v, int) else None
+        elif isinstance(v, str):
+            import datetime
+            try:
+                d = datetime.datetime.fromisoformat(v.replace(" ", "T"))
+                epoch = datetime.datetime(1601, 1, 1)
+                want = ((d.replace(tzinfo=None) - epoch) // datetime.timedelta(microseconds=1)) * 10
+            except ValueError:
+                want = None
+            if t.get("raw") != v:
+                probs.append("%s.%s is %r, the event raw %r" % (loc["table"], col, v, t.get("raw")))
+        else:
+            want = v if isinstance(v, int) else None
+        if b.get(col) != v:
+            probs.append("body %s %r differs from the row's %r" % (col, b.get(col), v))
+    elif col is None:
         # Firefox download end: the metaData annotation of the same page
         r = db.con(view).execute(
             "SELECT m.content FROM moz_annos m JOIN moz_anno_attributes n ON n.id = m.anno_attribute_id "
@@ -1064,6 +1140,7 @@ def main(out, inp):
     etl_counts = collections.Counter()
     etl_cache = EtlCache()
     pst_counts = collections.Counter()
+    webcache_counts = collections.Counter()
     browser_counts = collections.Counter()
     import tempfile
     browser_tmp = tempfile.mkdtemp(prefix="wlp-verify-sqlite-")
@@ -1115,6 +1192,9 @@ def main(out, inp):
             elif s.get("artifact") == "etl":
                 problems.extend("event line %d: %s" % (n, p) for p in check_etl_event(h, o, f, etl_cache))
                 etl_counts[o["etl"]["kind"]] += 1
+            elif s.get("artifact") == "webcache":
+                problems.extend("event line %d: %s" % (n, p) for p in check_webcache_event(h, o, f))
+                webcache_counts[o["webcache"]["record"]] += 1
             elif s.get("artifact") == "outlook_pst":
                 problems.extend("event line %d: %s" % (n, p) for p in check_pst_event(h, o, f))
                 pst_counts[o["outlook_pst"]["kind"]] += 1
@@ -1137,7 +1217,7 @@ def main(out, inp):
                     if ft != o["written_time"].get("filetime") and o["written_time"]["status"] == "valid":
                         problems.append("event line %d: header FILETIME %d, event says %s" % (n, ft, o["written_time"].get("filetime")))
             for tk in ("time", "written_time"):
-                if tk not in o and s.get("artifact") in ("mft", "usn", "registry_hive", "srum", "outlook_pst", "etl") + SHELL_ARTIFACTS + LOG_ARTIFACTS + BROWSER_ARTIFACTS:
+                if tk not in o and s.get("artifact") in ("mft", "usn", "registry_hive", "srum", "outlook_pst", "etl", "webcache") + SHELL_ARTIFACTS + LOG_ARTIFACTS + BROWSER_ARTIFACTS:
                     continue
                 t = o[tk]
                 if t["status"] == "valid":
@@ -1150,7 +1230,7 @@ def main(out, inp):
                     problems.append("event line %d: bad time status" % n)
             key = (0, o["time"]["filetime"]) if o["time"]["status"] == "valid" else (1, 0)
             # the new artifacts break ties by the event's index in its file
-            tie = loc["item"] if s.get("artifact") in SHELL_ARTIFACTS + LOG_ARTIFACTS + BROWSER_ARTIFACTS + ("srum", "outlook_pst", "etl") else loc["file_offset"]
+            tie = loc["item"] if s.get("artifact") in SHELL_ARTIFACTS + LOG_ARTIFACTS + BROWSER_ARTIFACTS + ("srum", "outlook_pst", "etl", "webcache") else loc["file_offset"]
             key = key + (s["relative_path"].encode("utf-8"), tie)
             if prev is not None and key < prev:
                 problems.append("event line %d: out of order" % n)
@@ -1216,6 +1296,7 @@ def main(out, inp):
         "etl_events_read_back": dict(sorted(etl_counts.items())),
         "browser_events_read_back": dict(sorted(browser_counts.items())),
         "outlook_pst_events_read_back": dict(sorted(pst_counts.items())),
+        "webcache_events_read_back": dict(sorted(webcache_counts.items())),
         "problems": problems[:50],
         "problem_count": len(problems),
     }

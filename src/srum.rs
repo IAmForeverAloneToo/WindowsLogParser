@@ -576,6 +576,8 @@ pub enum Outcome {
     Unreadable(String),
     /// Read as SRUM (events and errors written).
     Srum,
+    /// Read as WebCache (`crate::webcache`; events and errors written).
+    WebCache,
 }
 
 /// The paired SOFTWARE hive, or why there is none.
@@ -612,6 +614,13 @@ pub fn process<S: Sink>(
         Ok(db) => db,
         Err(e) => return Ok((Stats::default(), Outcome::NotEse(e.to_string()))),
     };
+    if db.table(ID_MAP_TABLE).is_none() && crate::webcache::is_webcache(&db) {
+        let mut wsrc = src.clone();
+        wsrc.artifact = crate::webcache::ARTIFACT;
+        let mut em = Emitter::new(&wsrc, sink);
+        crate::webcache::decode(&db, sidecars, &mut em)?;
+        return Ok((em.stats, Outcome::WebCache));
+    }
     if db.table(ID_MAP_TABLE).is_none() {
         let names = db
             .tables

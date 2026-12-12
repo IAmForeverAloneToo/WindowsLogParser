@@ -98,6 +98,9 @@ jobs:
           command -v 7z >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q 7zip; }
           bash scripts/fetch-samples.sh .samples-srum tests/fixtures/srum-samples.lock
           bash scripts/fetch-samples.sh .samples-pst tests/fixtures/pst-samples.lock
+          # Windows Timeline, push notification and WebCache databases (dt/ rows
+          # come from dissect.target's Git LFS store, fetched at test time only)
+          bash scripts/fetch-samples.sh .samples-winact tests/fixtures/winact-samples.lock
           # damaged and edge-case copies of the PST/OST samples (seeded, the same on every platform)
           python3 -I tools/pst-eval/mutate.py .samples-pst .samples-pst-mutated 12
 
@@ -106,11 +109,12 @@ jobs:
           bash scripts/fetch-samples.sh .usn-samples/fetched tests/fixtures/usn-samples.lock
           FSNTFSINFO_OUT="$RUNNER_TEMP/fsntfsinfo-plaso.txt" bash scripts/prepare-usn-samples.sh .usn-samples/fetched .usn-samples/tree
 
-      - name: Sample tests (EVTX mixed tree, determinism, write failure; USN sample journals and damage; registry Windows-recovered hive, mixed tree, determinism; analyst pivots on attack and benign samples; Prefetch, LNK, jump lists, Recycle Bin; PCA, SetupAPI, firewall log, PowerShell transcripts, Defender DetectionHistory; Chromium and Firefox databases; SRUM databases, their ZIP and damaged copies; dfVFS disk images and shadow copies; Outlook PST and OST stores and damaged copies)
+      - name: Sample tests (EVTX mixed tree, determinism, write failure; USN sample journals and damage; registry Windows-recovered hive, mixed tree, determinism; analyst pivots on attack and benign samples; Prefetch, LNK, jump lists, Recycle Bin; PCA, SetupAPI, firewall log, PowerShell transcripts, Defender DetectionHistory; Chromium and Firefox databases; SRUM databases, their ZIP and damaged copies; Windows Timeline, push notification and WebCache databases, their ZIP and damaged WebCache copies; dfVFS disk images and shadow copies; Outlook PST and OST stores and damaged copies)
         env:
           WLP_SAMPLES: ${{ github.workspace }}/.samples
           WLP_BROWSER_SAMPLES: ${{ github.workspace }}/.samples-browser
           WLP_SRUM_SAMPLES: ${{ github.workspace }}/.samples-srum
+          WLP_WINACT_SAMPLES: ${{ github.workspace }}/.samples-winact
           WLP_PST_SAMPLES: ${{ github.workspace }}/.samples-pst
           WLP_PST_MUTATED: ${{ github.workspace }}/.samples-pst-mutated
           WLP_SHELL_SAMPLES: ${{ github.workspace }}/.samples-shell
@@ -304,6 +308,34 @@ jobs:
           "$RUNNER_TEMP/dissect-esedb-venv/bin/python" -I tools/srum-eval/dissect_srum.py "$RUNNER_TEMP/out-srum-linux" .samples-srum \
             --expect tests/fixtures/srum-dissect-expected.json
 
+      # The synthetic tree: Timeline and notification databases made by Python's
+      # sqlite3 with the samples' own schemas, and damaged WebCache copies
+      # (tools/winact-eval/make_synthetic.py, docs/windows-sqlite.md).
+      - name: Run wlp on the Windows Timeline, push notification and WebCache samples (expect exit 0) and a synthetic tree, check the output independently, and compare every value with dissect
+        run: |
+          ./target/release/wlp timeline .samples-winact --out "$RUNNER_TEMP/out-winact-linux" --evidence-instance winact-samples --bodyfile
+          cat "$RUNNER_TEMP/out-winact-linux/report.md"
+          python3 -I tools/verify_output.py "$RUNNER_TEMP/out-winact-linux" .samples-winact
+          python3 -I tools/verify_exports.py "$RUNNER_TEMP/out-winact-linux" --require l2tcsv,bodyfile
+          python3 -I tools/verify_pivots.py "$RUNNER_TEMP/out-winact-linux" src/pivots/rules.json
+          W=.samples-winact
+          python3 -I tools/winact-eval/make_synthetic.py make "$RUNNER_TEMP/winsyn" \
+            "$W/museum/Windows/WindowsTimeline/Win10/RathbunVM/ActivitiesCache.db" \
+            "$W/museum/Windows/WindowsNotificationDB/Win11/wpndatabase.db" "$W/plaso/WebCacheV01.dat"
+          set +e
+          ./target/release/wlp timeline "$RUNNER_TEMP/winsyn/input" --out "$RUNNER_TEMP/out-winsyn-linux" --evidence-instance winact-synthetic --bodyfile
+          rc=$?
+          set -e
+          echo "wlp exit status: $rc"
+          test "$rc" -eq 3
+          python3 -I tools/winact-eval/make_synthetic.py check "$RUNNER_TEMP/winsyn" "$RUNNER_TEMP/out-winsyn-linux"
+          python3 -I tools/verify_output.py "$RUNNER_TEMP/out-winsyn-linux" "$RUNNER_TEMP/winsyn/input"
+          python3 -I tools/verify_exports.py "$RUNNER_TEMP/out-winsyn-linux" --require l2tcsv,bodyfile
+          python3 -m venv "$RUNNER_TEMP/dissect-winact-venv"
+          "$RUNNER_TEMP/dissect-winact-venv/bin/python" -m pip install -q -r tools/winact-eval/requirements-dissect.txt
+          "$RUNNER_TEMP/dissect-winact-venv/bin/python" -I tools/winact-eval/dissect_winact.py "$RUNNER_TEMP/out-winact-linux" .samples-winact \
+            --expect tests/fixtures/winact-dissect-expected.json
+
       - name: Run wlp on the Outlook PST and OST samples (expect exit 0), check the output independently, and compare every value with libpff and the subjects with libpst
         run: |
           ./target/release/wlp timeline .samples-pst --out "$RUNNER_TEMP/out-pst-linux" --evidence-instance pst-samples --bodyfile
@@ -354,7 +386,7 @@ jobs:
           python3 -I tools/verify_output.py "$RUNNER_TEMP/out-shell-mutated" "$RUNNER_TEMP/shell-mutated" > "$RUNNER_TEMP/out-shell-mutated-check.json" || { cat "$RUNNER_TEMP/out-shell-mutated-check.json"; exit 1; }
           python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m["status"], m["totals"])' "$RUNNER_TEMP/out-shell-mutated/manifest.json"
 
-      - name: Registry, USN, shell, browser, SRUM and PST sample trees as ZIPs equal their directory runs
+      - name: Registry, USN, shell, browser, SRUM, PST and Windows Timeline/notification/WebCache sample trees as ZIPs equal their directory runs
         run: |
           Z="$RUNNER_TEMP/zips"; mkdir -p "$Z"
           (cd .samples-registry/input && zip -qr -X "$Z/registry.zip" .)
@@ -393,6 +425,9 @@ jobs:
           python3 -I tools/zip_tree.py .samples-pst "$Z/pst.zip"
           ./target/release/wlp timeline "$Z/pst.zip" --out "$RUNNER_TEMP/out-pst-zip" --evidence-instance pst-samples --bodyfile
           python3 -I tools/compare_runs.py --input-may-differ "$RUNNER_TEMP/out-pst-linux" "$RUNNER_TEMP/out-pst-zip"
+          python3 -I tools/zip_tree.py .samples-winact "$Z/winact.zip"
+          ./target/release/wlp timeline "$Z/winact.zip" --out "$RUNNER_TEMP/out-winact-zip" --evidence-instance winact-samples --bodyfile
+          python3 -I tools/compare_runs.py --input-may-differ "$RUNNER_TEMP/out-winact-linux" "$RUNNER_TEMP/out-winact-zip"
 
       - name: Compare with yarp key by key, Windows-recovered hives and published time-zone values
         run: |
@@ -493,7 +528,7 @@ jobs:
             rm -f "$R/body-$o.plaso" "$R/body-$o.l2t.csv"
           done
 
-      - name: Compare WLP's l2tcsv with Plaso's own l2tcsv (EVTX, $MFT, USN, registry, Prefetch, LNK, jump lists, Recycle Bin, PCA, SetupAPI, firewall log, PowerShell transcripts, Defender DetectionHistory, Chromium and Firefox databases), every row accounted for
+      - name: Compare WLP's l2tcsv with Plaso's own l2tcsv (EVTX, $MFT, USN, registry, Prefetch, LNK, jump lists, Recycle Bin, PCA, SetupAPI, firewall log, PowerShell transcripts, Defender DetectionHistory, Chromium and Firefox databases, Windows Timeline, push notifications, WebCache), every row accounted for
         run: |
           P="$RUNNER_TEMP/plaso-venv/bin"; R="$RUNNER_TEMP/plaso-ref"; mkdir -p "$R"
           l2t() { name=$1; shift; "$P/log2timeline" --quiet --status_view none --parsers "$1" --storage-file "$R/$name.plaso" "$2" > /dev/null
@@ -546,6 +581,9 @@ jobs:
           compare browser "$RUNNER_TEMP/out-br-linux/timeline.l2t.csv" "$R/browser.l2t.csv" "$PWD/.samples-browser"
           l2t browser_synthetic sqlite "$RUNNER_TEMP/brsyn/input"
           compare browser_synthetic "$RUNNER_TEMP/out-brsyn-linux/timeline.l2t.csv" "$R/browser_synthetic.l2t.csv" "$RUNNER_TEMP/brsyn/input"
+          # Windows Timeline, push notifications and WebCache: Plaso's three plugins
+          l2t winact sqlite/windows_timeline,sqlite/windows_push_notification,esedb/msie_webcache "$PWD/.samples-winact"
+          compare winact "$RUNNER_TEMP/out-winact-linux/timeline.l2t.csv" "$R/winact.l2t.csv" "$PWD/.samples-winact"
 
       - name: Compare registry value events with Plaso's winreg plugins, every event accounted for
         run: |
@@ -584,6 +622,16 @@ jobs:
           "$P/psort" --status_view none -a -o json_line -w "$R/srum.jsonl" "$R/srum.plaso" > /dev/null
           python3 -I tools/srum-eval/plaso_srum.py "$RUNNER_TEMP/out-srum-linux" "$R/srum.jsonl" "$PWD/.samples-srum" \
             --expect tests/fixtures/srum-plaso-expected.json
+
+      - name: Compare Windows Timeline, push notification and WebCache events with Plaso's plugins, event by event, every value accounted for
+        run: |
+          P="$RUNNER_TEMP/plaso-venv/bin"; R="$RUNNER_TEMP/plaso-ref"; mkdir -p "$R"
+          "$P/log2timeline" --quiet --status_view none --parsers sqlite/windows_timeline,sqlite/windows_push_notification,esedb/msie_webcache \
+            --storage-file "$R/winact-events.plaso" "$PWD/.samples-winact" > /dev/null
+          # -a: psort drops duplicate events otherwise
+          "$P/psort" --status_view none -a -o json_line -w "$R/winact.jsonl" "$R/winact-events.plaso" > /dev/null
+          python3 -I tools/winact-eval/plaso_winact.py "$RUNNER_TEMP/out-winact-linux" "$R/winact.jsonl" "$PWD/.samples-winact" \
+            --expect tests/fixtures/winact-plaso-expected.json
 
       - name: Install Hindsight at the pinned commit and its pinned dependencies (test reference only)
         run: |
@@ -786,6 +834,39 @@ jobs:
             ${{ runner.temp }}/out-srum-linux/pivots/
           retention-days: 7
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-winact-outputs
+          path: |
+            ${{ runner.temp }}/out-winact-linux/timeline.jsonl
+            ${{ runner.temp }}/out-winact-linux/errors.jsonl
+            ${{ runner.temp }}/out-winact-linux/report.md
+            ${{ runner.temp }}/out-winact-linux/manifest.json
+            ${{ runner.temp }}/out-winact-linux/timeline.l2t.csv
+            ${{ runner.temp }}/out-winact-linux/timeline.body
+            ${{ runner.temp }}/out-winact-linux/pivots/
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-winact-synthetic-outputs
+          path: |
+            ${{ runner.temp }}/out-winsyn-linux/timeline.jsonl
+            ${{ runner.temp }}/out-winsyn-linux/errors.jsonl
+            ${{ runner.temp }}/out-winsyn-linux/report.md
+            ${{ runner.temp }}/out-winsyn-linux/manifest.json
+            ${{ runner.temp }}/out-winsyn-linux/timeline.l2t.csv
+            ${{ runner.temp }}/out-winsyn-linux/timeline.body
+            ${{ runner.temp }}/out-winsyn-linux/pivots/
+          retention-days: 7
+
+      # The synthetic Timeline/notification/WebCache tree likewise
+      - uses: actions/upload-artifact@v4
+        with:
+          name: winact-synthetic-tree
+          path: ${{ runner.temp }}/winsyn
+          retention-days: 3
+
       # The synthetic browser tree is generated here, so the Windows job reads the same
       # bytes (input/ and the generator's truth.json) rather than generating its own.
       - uses: actions/upload-artifact@v4
@@ -903,6 +984,7 @@ jobs:
           command -v 7z >/dev/null || export PATH="$PATH:/c/Program Files/7-Zip"
           bash scripts/fetch-samples.sh .samples-srum tests/fixtures/srum-samples.lock
           bash scripts/fetch-samples.sh .samples-pst tests/fixtures/pst-samples.lock
+          bash scripts/fetch-samples.sh .samples-winact tests/fixtures/winact-samples.lock
           python -I tools/pst-eval/mutate.py .samples-pst .samples-pst-mutated 12
 
       - uses: actions/download-artifact@v4
@@ -924,6 +1006,7 @@ jobs:
           export WLP_LOGS_SAMPLES="$(cygpath -w "$PWD/.samples-logs")"
           export WLP_BROWSER_SAMPLES="$(cygpath -w "$PWD/.samples-browser")"
           export WLP_SRUM_SAMPLES="$(cygpath -w "$PWD/.samples-srum")"
+          export WLP_WINACT_SAMPLES="$(cygpath -w "$PWD/.samples-winact")"
           export WLP_PST_SAMPLES="$(cygpath -w "$PWD/.samples-pst")"
           export WLP_PST_MUTATED="$(cygpath -w "$PWD/.samples-pst-mutated")"
           cargo test --locked --release -- --include-ignored --skip disk_full_in_every_write_phase_is_surfaced
@@ -1262,6 +1345,47 @@ jobs:
           set -e
           test "$rc" -eq 3
           python -I tools/compare_runs.py "$RUNNER_TEMP/out-srum-win" "$RUNNER_TEMP/out-srum-gnu"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-winact-outputs
+          path: linux-winact-outputs
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-winact-synthetic-outputs
+          path: linux-winact-synthetic-outputs
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: winact-synthetic-tree
+          path: winsyn
+
+      - name: Windows Timeline, push notification and WebCache databases natively on Windows (MSVC and cross-built exe), public samples and the synthetic tree, equal to Linux output
+        run: |
+          ./target/release/wlp.exe timeline .samples-winact --out "$RUNNER_TEMP/out-winact-win" --evidence-instance winact-samples --bodyfile
+          python -I tools/verify_output.py "$RUNNER_TEMP/out-winact-win" .samples-winact
+          python -I tools/verify_exports.py "$RUNNER_TEMP/out-winact-win" --require l2tcsv,bodyfile > "$RUNNER_TEMP/out-winact-win-exports.json" || { cat "$RUNNER_TEMP/out-winact-win-exports.json"; exit 1; }
+          python -I tools/verify_pivots.py "$RUNNER_TEMP/out-winact-win" src/pivots/rules.json
+          python -I tools/compare_runs.py linux-winact-outputs "$RUNNER_TEMP/out-winact-win"
+          test ! -e "$RUNNER_TEMP/out-winact-win/.wlp-work"
+          ./winbin/wlp-gnu.exe timeline .samples-winact --out "$RUNNER_TEMP/out-winact-gnu" --evidence-instance winact-samples --bodyfile
+          python -I tools/compare_runs.py "$RUNNER_TEMP/out-winact-win" "$RUNNER_TEMP/out-winact-gnu"
+          set +e
+          ./target/release/wlp.exe timeline winsyn/input --out "$RUNNER_TEMP/out-winsyn-win" --evidence-instance winact-synthetic --bodyfile
+          rc=$?
+          set -e
+          test "$rc" -eq 3
+          python -I tools/winact-eval/make_synthetic.py check winsyn "$RUNNER_TEMP/out-winsyn-win"
+          python -I tools/verify_output.py "$RUNNER_TEMP/out-winsyn-win" winsyn/input
+          python -I tools/verify_exports.py "$RUNNER_TEMP/out-winsyn-win" --require l2tcsv,bodyfile > "$RUNNER_TEMP/out-winsyn-win-exports.json" || { cat "$RUNNER_TEMP/out-winsyn-win-exports.json"; exit 1; }
+          python -I tools/compare_runs.py linux-winact-synthetic-outputs "$RUNNER_TEMP/out-winsyn-win"
+          set +e
+          ./winbin/wlp-gnu.exe timeline winsyn/input --out "$RUNNER_TEMP/out-winsyn-gnu" --evidence-instance winact-synthetic --bodyfile
+          rc=$?
+          set -e
+          test "$rc" -eq 3
+          python -I tools/compare_runs.py "$RUNNER_TEMP/out-winsyn-win" "$RUNNER_TEMP/out-winsyn-gnu"
 
       - uses: actions/download-artifact@v4
         with:

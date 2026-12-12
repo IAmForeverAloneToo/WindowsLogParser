@@ -86,6 +86,8 @@ By default only the files WLP decodes are taken from each volume, chosen by path
 | `defender_detection_history` | everything under `Windows Defender\Scans\History\Service\DetectionHistory` |
 | `browser` | Chromium `History`, `Cookies`, `Web Data`, `Extension Activity` under a `User Data` (or `Opera Software`) folder; Firefox `places.sqlite`, `cookies.sqlite`, `downloads.sqlite` under `Profiles`; with their `-wal`, `-journal` and `-shm` files |
 | `srum` | every file in a folder named `sru` (`SRUDB.dat` and its ESE logs) |
+| `windows_timeline`, `windows_push_notifications` | `ActivitiesCache.db` under a `ConnectedDevicesPlatform` folder; `wpndatabase.db` in a `Notifications` folder; with their `-wal`, `-journal` and `-shm` files ([windows-sqlite.md](windows-sqlite.md)) |
+| `webcache` | `WebCacheV*.dat` and `V01*` files (ESE logs, checkpoint, reserve logs) in a `WebCache` folder ([webcache.md](webcache.md)) |
 | `outlook_pst` | `*.pst` and `*.ost` anywhere (Outlook keeps them under `AppData\Local\Microsoft\Outlook` and `Documents\Outlook Files`, but a PST can be saved anywhere). In a folder a store is recognised by its `!BDN` header whatever its name; from an image, a store renamed to another extension is read only with `--image-files all` |
 | `etl` | `*.etl` anywhere (the WDI boot and shutdown traces, ReadyBoot's beside Prefetch, Windows Error Reporting's, and any an administrator or a tool recorded, see [etl.md](etl.md)). In a folder a trace is recognised by its buffer header whatever its name; from an image, a trace renamed to another extension is read only with `--image-files all` |
 

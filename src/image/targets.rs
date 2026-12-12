@@ -86,6 +86,24 @@ pub fn select(path: &[String], stream: Option<&str>) -> Option<&'static str> {
     if parent == "sru" {
         return Some("srum");
     }
+    // The Windows Timeline (ConnectedDevicesPlatform\<account>\ActivitiesCache.db)
+    // and the push notification database (Windows\Notifications\wpndatabase.db),
+    // with their -wal and -shm files
+    let sqlite_base = ["-wal", "-shm", "-journal"]
+        .iter()
+        .find_map(|s| name.strip_suffix(s))
+        .unwrap_or(name);
+    if sqlite_base == "activitiescache.db" && l.contains(&"connecteddevicesplatform") {
+        return Some("windows_timeline");
+    }
+    if sqlite_base == "wpndatabase.db" && parent == "notifications" {
+        return Some("windows_push_notifications");
+    }
+    // WebCacheV01.dat and the ESE files beside it (V01*.log, V01.chk,
+    // V01res*.jrs, WebCacheV01.jfm), which the decoder lists
+    if parent == "webcache" && (name.starts_with("webcachev") || name.starts_with("v01")) {
+        return Some("webcache");
+    }
     // Outlook data files are usually under AppData\Local\Microsoft\Outlook
     // or Documents\Outlook Files, but a PST can be saved anywhere, so the
     // extension decides wherever the file is. In a
@@ -236,6 +254,35 @@ mod tests {
         assert_eq!(s("Users/a/Documents/History"), None);
         assert_eq!(s("Windows/System32/sru/SRUDB.dat"), Some("srum"));
         assert_eq!(s("Windows/System32/sru/SRU.log"), Some("srum"));
+        assert_eq!(
+            s("Users/a/AppData/Local/ConnectedDevicesPlatform/L.a/ActivitiesCache.db"),
+            Some("windows_timeline")
+        );
+        assert_eq!(
+            s("Users/a/AppData/Local/ConnectedDevicesPlatform/L.a/ActivitiesCache.db-wal"),
+            Some("windows_timeline")
+        );
+        assert_eq!(s("Users/a/Desktop/ActivitiesCache.db"), None);
+        assert_eq!(
+            s("Users/a/AppData/Local/Microsoft/Windows/Notifications/wpndatabase.db-shm"),
+            Some("windows_push_notifications")
+        );
+        assert_eq!(
+            s("Users/a/AppData/Local/Microsoft/Windows/Notifications/wpnidm/x.png"),
+            None
+        );
+        assert_eq!(
+            s("Users/a/AppData/Local/Microsoft/Windows/WebCache/WebCacheV01.dat"),
+            Some("webcache")
+        );
+        assert_eq!(
+            s("Users/a/AppData/Local/Microsoft/Windows/WebCache/V0100024.log"),
+            Some("webcache")
+        );
+        assert_eq!(
+            s("Users/a/AppData/Local/Microsoft/Windows/WebCache/other.dat"),
+            None
+        );
         assert_eq!(
             s("Users/a/AppData/Local/Microsoft/Outlook/a@example.com.ost"),
             Some("outlook_pst")

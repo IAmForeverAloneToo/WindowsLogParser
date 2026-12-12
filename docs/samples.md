@@ -8,8 +8,9 @@ Bin), `tests/fixtures/logs-samples.lock` (PCA, SetupAPI, firewall log, transcrip
 `tests/fixtures/browser-samples.lock` with `tests/fixtures/browser-schema.lock` (browser databases)
 and `tests/fixtures/srum-samples.lock` (SRUM databases), `tests/fixtures/pst-samples.lock`
 (Outlook PST and OST files), `tests/fixtures/etl-samples.lock` (ETL trace logs),
-`tests/fixtures/image-samples.lock` (disk images) and `tests/fixtures/image-tree.lock` (samples
-laid out as a Windows volume, for disk images),
+`tests/fixtures/image-samples.lock` (disk images), `tests/fixtures/image-tree.lock` (samples
+laid out as a Windows volume, for disk images) and `tests/fixtures/winact-samples.lock` (Windows
+Timeline, push notification and WebCache databases),
 each described in its own section below, pin every sample to an
 upstream commit, path, size and SHA-256, and `scripts/fetch-samples.sh` downloads them
 from that commit and refuses any file whose hash differs. Tests and CI use the fetched copies.
@@ -377,6 +378,29 @@ where WLP's SOFTWARE pairing rules look ([srum.md](srum.md#applications-and-user
 The header versions are what each database's own header records. As with the other sets, a code
 licence does not state terms for the sample files, so none is committed. What WLP reads from them
 and how the output is checked is in [srum.md](srum.md).
+
+## Windows Timeline, notification and WebCache samples
+
+`tests/fixtures/winact-samples.lock` pins 28 files, fetched with `bash scripts/fetch-samples.sh
+.samples-winact tests/fixtures/winact-samples.lock`. Two kinds of row are new in this lock: a repo
+column `lfs:<owner>/<repo>` names a file the repository keeps in Git LFS, downloaded from
+`media.githubusercontent.com` (which serves the object, not the pointer), and a 7th column
+`gz:<sha256>` means the upstream file is gzip-compressed: the download is checked against the lock,
+decompressed with Python's `gzip` module and checked again.
+
+| Local path | Upstream repository and commit, path | Files | Code licence | What it covers |
+|---|---|---:|---|---|
+| `plaso/ActivitiesCache.db`, `plaso/wpndatabase.db` | [log2timeline/plaso](https://github.com/log2timeline/plaso) `34d63daad1beee52006f93de75ff17934700e3af`, `test_data/windows/` | 2 | Apache-2.0 | Plaso's own Timeline and notification test databases (generic and UserEngaged activities; a handler table with `ContainerSid`) |
+| `plaso/WebCacheV01.dat`, `plaso/PartitionsEx-WebCacheV01.dat`, `plaso/WebCacheV01_cookies.dat` | the same, `test_data/` | 3 | Apache-2.0 | three WebCache databases, 32 KiB pages: a clean one, and two dirty ones (`DirtyShutdown`, no logs collected) with cookie tables, HSTS entries and never-expiring entries |
+| `museum/Windows/WindowsTimeline/Win10/...`, `.../Win11/RathbunVM/` | [AndrewRathbun/DFIRArtifactMuseum](https://github.com/AndrewRathbun/DFIRArtifactMuseum) `b26e860e0168a47870da9ce8e7681b87691c7ab7`, `Windows/WindowsTimeline/` | 18 | MIT | six Timeline databases with their `-wal` and `-shm` files (APTSimulatorVM, three Belkasoft CTF accounts, RathbunVM on Windows 10 and 11): an empty WAL, a WAL to apply, a Windows 11 database whose whole schema is in its WAL, and payloads that are not JSON |
+| `museum/Windows/WindowsNotificationDB/{Win10,Win11}/wpndatabase.db` | the same, `Windows/WindowsNotificationDB/` | 2 | MIT | Windows 10 and 11 notification databases |
+| `dt/activitiescache_ActivitiesCache.db`, `dt/notifications_wpndatabase.db`, `dt/WebCacheV01.dat` | [fox-it/dissect.target](https://github.com/fox-it/dissect.target) `4d44e6467d944e280073478ca1bdcf0565a63202`, `tests/_data/plugins/os/windows/{activitiescache,notifications}/` and `tests/_data/plugins/apps/browser/iexplore/WebCacheV01.dat.gz` (Git LFS) | 3 | AGPL-3.0 | dissect.target's test databases: a Timeline database with payloads that are not JSON, a notification database without `ContainerSid`, and a clean Windows 10 (10.0.19045) WebCache database with every table kind and 154 never-expiring values |
+
+The licences are those of the repositories' code (Apache-2.0 for Plaso, MIT for the museum, AGPL-3.0
+for dissect.target); none states separate terms for its test data, so, as with the other sets, no
+file is committed. dissect.target's files are downloaded at test time and only read: nothing from
+dissect.target is copied into WLP or linked by it. What WLP reads from them and how the output is
+checked is in [windows-sqlite.md](windows-sqlite.md) and [webcache.md](webcache.md).
 
 ## ETL samples
 

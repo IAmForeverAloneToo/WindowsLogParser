@@ -377,6 +377,9 @@ pub struct Stats {
     /// and each table (`crate::srum`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub srum: Option<serde_json::Value>,
+    /// WebCache databases: the ESE header and each table (`crate::webcache`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webcache: Option<serde_json::Value>,
     /// ETL files: the log file header, the buffers read and each provider
     /// with what was decoded (`crate::etl`).
     #[serde(skip_serializing_if = "Option::is_none")]
