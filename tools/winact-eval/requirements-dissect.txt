@@ -1,0 +1,20 @@
+# Test-only second reference for Windows Timeline, push notification and WebCache databases
+# (tools/winact-eval/dissect_winact.py): Fox-IT's dissect.esedb (an independent ESE reader, as
+# tools/srum-eval uses) and dissect.database (its pure-Python SQLite reader), both Apache-2.0.
+# Never shipped or run by WLP. Pinned by version and SHA-256 (hashes from PyPI), so pip runs in
+# hash-checking mode and refuses any other file. dissect.util ships compiled wheels: the abi3
+# wheels for Linux x86_64 and Windows x64, its pure-Python wheel and its sdist are listed.
+dissect.database==1.1 \
+    --hash=sha256:7325c52229c4e3413ccbcb2c602c9a53344c742a07e290bbf170240ac6d7c6c9 \
+    --hash=sha256:67307a232c978fd9ea854e92b1c6f645f3be235270d6962342c632374a77af33
+dissect.esedb==3.18 \
+    --hash=sha256:34e366b6d9373810388d73a1531a72a6a8521e69aef6caf4741f8657fc10681b \
+    --hash=sha256:be64c3b1137849f94c2bc6b2bcaa1305e8b831e6208ef7dd5fd2e11b1473b6aa
+dissect.cstruct==4.7 \
+    --hash=sha256:0427621ce67baa3106df2dc63a320d0a7f5c2da88ba3faf2ef5886a1a6b458fd \
+    --hash=sha256:4bf821a381312b9b2fdefea307f7e33548158d39d7d154f1b3007472c51a1fc4
+dissect.util==3.24 \
+    --hash=sha256:edca81239873a3bd6b5f0a702fc0fde453e9b3c2cce37f2c166cdd5e235ccd20 \
+    --hash=sha256:5bc368d495afeb867b8bf5711f752bd023ae22334b474b375f5ac9a326fea89c \
+    --hash=sha256:031f91d7523818a3aced4d17594996bcc39bc4d93ffacc0b15a7b718c9b437cb \
+    --hash=sha256:56ae08decaf4112d7fa9b9a575e5203b6dc85d9efe9a56d74ba34e0c2878c575

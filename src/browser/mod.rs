@@ -22,6 +22,7 @@
 //! event whose time is missing, so it is not lost.
 
 pub mod sqlite;
+pub mod windows;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -43,10 +44,17 @@ pub const CHROMIUM_EXTENSION_ACTIVITY: &str = "chromium_extension_activity";
 pub const FIREFOX_PLACES: &str = "firefox_places";
 pub const FIREFOX_COOKIES: &str = "firefox_cookies";
 pub const FIREFOX_DOWNLOADS: &str = "firefox_downloads";
+/// Windows Timeline (`ActivitiesCache.db`), see [`windows`].
+pub const WINDOWS_TIMELINE: &str = windows::WINDOWS_TIMELINE;
+/// Windows push notifications (`wpndatabase.db`), see [`windows`].
+pub const PUSH_NOTIFICATIONS: &str = windows::PUSH_NOTIFICATIONS;
 /// A `-wal` or `-journal` file read together with its database.
 pub const SQLITE_SIDECAR: &str = "sqlite_sidecar";
 
-pub const ARTIFACTS: [&str; 7] = [
+/// Every artifact read through SQLite: the browser databases and the two
+/// Windows databases (Timeline, push notifications) that use the same
+/// reader, views and record locator.
+pub const ARTIFACTS: [&str; 9] = [
     CHROMIUM_HISTORY,
     CHROMIUM_COOKIES,
     CHROMIUM_AUTOFILL,
@@ -54,6 +62,8 @@ pub const ARTIFACTS: [&str; 7] = [
     FIREFOX_PLACES,
     FIREFOX_COOKIES,
     FIREFOX_DOWNLOADS,
+    WINDOWS_TIMELINE,
+    PUSH_NOTIFICATIONS,
 ];
 
 /// The reader named in the report; `sqlite_version_is_the_one_named` checks
@@ -136,6 +146,8 @@ pub enum Db {
     FirefoxPlaces,
     FirefoxCookies,
     FirefoxDownloads,
+    WindowsTimeline,
+    PushNotifications,
 }
 
 impl Db {
@@ -148,18 +160,20 @@ impl Db {
             Db::FirefoxPlaces => FIREFOX_PLACES,
             Db::FirefoxCookies => FIREFOX_COOKIES,
             Db::FirefoxDownloads => FIREFOX_DOWNLOADS,
+            Db::WindowsTimeline => WINDOWS_TIMELINE,
+            Db::PushNotifications => PUSH_NOTIFICATIONS,
         }
     }
 }
 
 pub type Schema = BTreeMap<String, Vec<String>>;
 
-fn has(s: &Schema, table: &str, cols: &[&str]) -> bool {
+pub(crate) fn has(s: &Schema, table: &str, cols: &[&str]) -> bool {
     s.get(table)
         .is_some_and(|c| cols.iter().all(|x| c.iter().any(|y| y == x)))
 }
 
-fn col(s: &Schema, table: &str, c: &str) -> bool {
+pub(crate) fn col(s: &Schema, table: &str, c: &str) -> bool {
     has(s, table, &[c])
 }
 
@@ -277,7 +291,7 @@ pub fn identify(s: &Schema) -> Option<Db> {
     ) {
         return Some(Db::FirefoxDownloads);
     }
-    None
+    windows::identify(s)
 }
 
 /// How a time column is encoded.
@@ -289,6 +303,10 @@ pub enum Enc {
     UnixMicros,
     UnixMillis,
     UnixSeconds,
+    /// A Windows FILETIME: 100-nanosecond intervals since 1601-01-01 UTC.
+    Filetime,
+    /// SQLite date and time text, `YYYY-MM-DD HH:MM:SS`, in UTC.
+    SqliteUtcText,
 }
 
 impl Enc {
@@ -298,6 +316,8 @@ impl Enc {
             Enc::UnixMicros => "microseconds since 1970-01-01 UTC",
             Enc::UnixMillis => "milliseconds since 1970-01-01 UTC",
             Enc::UnixSeconds => "seconds since 1970-01-01 UTC",
+            Enc::Filetime => "FILETIME, 100 ns since 1601-01-01 UTC",
+            Enc::SqliteUtcText => "SQLite date and time text, UTC",
         }
     }
 
@@ -309,6 +329,9 @@ impl Enc {
             Enc::UnixSeconds => v
                 .checked_mul(10_000_000)?
                 .checked_add(FILETIME_UNIX_DIFF_TICKS),
+            Enc::Filetime => Some(v),
+            // text, not an integer: see `time_of`
+            Enc::SqliteUtcText => None,
         }
     }
 }
@@ -331,18 +354,21 @@ pub struct Query {
     pub record: &'static str,
     pub table: &'static str,
     pub from: String,
-    pub cols: Vec<(String, &'static str)>,
+    pub cols: Vec<(String, String)>,
     pub times: Vec<TimeCol>,
     /// Columns holding binary data shown as hex (others are shown as their
     /// length in bytes, under the same name with `_bytes`).
-    pub hex: Vec<&'static str>,
+    pub hex: Vec<String>,
+    /// Binary columns holding UTF-8 text (JSON, XML): shown as the text, or
+    /// as hex with `<name>_not_utf8` set when the bytes are not UTF-8.
+    pub utf8: Vec<String>,
 }
 
 impl Query {
     fn select(&self) -> String {
         let mut s = format!("SELECT {}.rowid", self.table);
         for (e, a) in &self.cols {
-            s.push_str(&format!(", {e} AS \"{a}\""));
+            s.push_str(&format!(", {e} AS \"{}\"", a.replace('"', "\"\"")));
         }
         s.push_str(&format!(" FROM {}", self.from));
         s
@@ -357,12 +383,13 @@ impl Query {
     }
 }
 
-struct Q {
-    q: Query,
+pub(crate) struct Q {
+    pub(crate) q: Query,
 }
 
+#[allow(dead_code)]
 impl Q {
-    fn new(record: &'static str, table: &'static str, from: &str) -> Q {
+    pub(crate) fn new(record: &'static str, table: &'static str, from: &str) -> Q {
         Q {
             q: Query {
                 record,
@@ -371,22 +398,29 @@ impl Q {
                 cols: Vec::new(),
                 times: Vec::new(),
                 hex: Vec::new(),
+                utf8: Vec::new(),
             },
         }
     }
-    fn c(mut self, expr: &str, alias: &'static str) -> Q {
-        self.q.cols.push((expr.to_string(), alias));
+    pub(crate) fn c(mut self, expr: &str, alias: &str) -> Q {
+        self.q.cols.push((expr.to_string(), alias.to_string()));
         self
     }
     /// A column of `table`, when the schema has it.
-    fn opt(self, s: &Schema, table: &str, column: &str, alias: &'static str) -> Q {
+    pub(crate) fn opt(self, s: &Schema, table: &str, column: &str, alias: &str) -> Q {
         if col(s, table, column) {
             self.c(&format!("{table}.\"{column}\""), alias)
         } else {
             self
         }
     }
-    fn t(mut self, alias: &'static str, enc: Enc, kind: &'static str, field: &'static str) -> Q {
+    pub(crate) fn t(
+        mut self,
+        alias: &'static str,
+        enc: Enc,
+        kind: &'static str,
+        field: &'static str,
+    ) -> Q {
         self.q.times.push(TimeCol {
             alias,
             enc,
@@ -395,8 +429,12 @@ impl Q {
         });
         self
     }
-    fn hex(mut self, alias: &'static str) -> Q {
-        self.q.hex.push(alias);
+    pub(crate) fn hex(mut self, alias: &str) -> Q {
+        self.q.hex.push(alias.to_string());
+        self
+    }
+    pub(crate) fn utf8(mut self, alias: &str) -> Q {
+        self.q.utf8.push(alias.to_string());
         self
     }
 }
@@ -410,6 +448,7 @@ fn first<'a>(s: &Schema, table: &str, names: &[&'a str]) -> Option<&'a str> {
 pub fn queries(db: Db, s: &Schema, user_version: i64) -> Vec<Query> {
     match db {
         Db::ChromiumHistory => chromium_history(s),
+        Db::WindowsTimeline | Db::PushNotifications => windows::queries(db, s),
         Db::ChromiumCookies => {
             let mut q = Q::new("cookie", "cookies", "cookies")
                 .c("cookies.creation_utc", "creation_utc")
@@ -1058,6 +1097,36 @@ fn json_of(v: &SqlValue, hex: bool) -> Value {
 }
 
 fn time_of(v: &SqlValue, enc: Enc, field: &'static str) -> TimeField {
+    if enc == Enc::SqliteUtcText {
+        return match v {
+            SqlValue::Null => TimeField::missing("NULL", field),
+            SqlValue::Text(t) if t.is_empty() => TimeField::missing("empty text: unset", field),
+            SqlValue::Text(t) => match windows::sqlite_text_ticks(t) {
+                Some(ticks) if ticks > 0 => {
+                    let mut f = TimeField::from_ticks(ticks, field);
+                    f.raw = Some(t.clone());
+                    f
+                }
+                _ => {
+                    let mut f = TimeField::from_ticks(0, field);
+                    f.raw = Some(t.clone());
+                    f.reason = Some(format!("not a date and time ({})", enc.name()));
+                    f
+                }
+            },
+            other => {
+                let mut f = TimeField::from_ticks(0, field);
+                f.raw = Some(match other {
+                    SqlValue::Integer(i) => i.to_string(),
+                    SqlValue::Real(x) => x.to_string(),
+                    SqlValue::Blob(b) => format!("blob of {} bytes", b.len()),
+                    _ => String::new(),
+                });
+                f.reason = Some(format!("not text ({})", enc.name()));
+                f
+            }
+        };
+    }
     match v {
         SqlValue::Null => TimeField::missing("NULL", field),
         SqlValue::Integer(0) => TimeField::missing(&format!("0 ({}): unset", enc.name()), field),
@@ -1102,6 +1171,7 @@ fn time_of(v: &SqlValue, enc: Enc, field: &'static str) -> TimeField {
 fn enrich(db: Db, record: &str, body: &mut Map<String, Value>) {
     let int = |b: &Map<String, Value>, k: &str| b.get(k).and_then(Value::as_i64);
     match (db, record) {
+        (Db::WindowsTimeline | Db::PushNotifications, _) => windows::enrich(db, record, body),
         (Db::ChromiumHistory, "visit") => {
             if let Some(t) = int(body, "transition") {
                 let core = (t & 0xff) as u8;
@@ -1361,7 +1431,7 @@ pub fn read_records<S: Sink>(
     db: Db,
     qs: &[Query],
     file: &Connection,
-    current: Option<(&Connection, bool)>,
+    current: Option<(&Connection, bool, bool)>,
     em: &mut Emitter<'_, S>,
     stats: &mut DbStats,
 ) -> io::Result<()> {
@@ -1377,7 +1447,23 @@ pub fn read_records<S: Sink>(
                     query_error(em, q, "file", &e)?;
                 }
             }
-            Some((cur, is_wal)) => {
+            Some((cur, is_wal, false)) => {
+                // the file alone holds none of these tables (its whole
+                // schema is in the WAL or journal): every row is the
+                // current state's only
+                let only = if is_wal {
+                    View::Wal
+                } else {
+                    View::JournalRollback
+                };
+                let r = sqlite::for_each_row(cur, &all, &mut |row| {
+                    emit_row(db, q, &row, only, false, em, stats)
+                })?;
+                if let Err(e) = r {
+                    query_error(em, q, "current state", &e)?;
+                }
+            }
+            Some((cur, is_wal, true)) => {
                 let (same, only, gone) = if is_wal {
                     (View::FileAndWal, View::Wal, View::FileSupersededByWal)
                 } else {
@@ -1490,8 +1576,25 @@ fn emit_row<S: Sink>(
     body.insert("record".into(), json!(q.record));
     let mut by_alias: BTreeMap<&str, &SqlValue> = BTreeMap::new();
     for ((_, alias), v) in q.cols.iter().zip(&row[1..]) {
-        by_alias.insert(alias, v);
-        body.insert((*alias).to_string(), json_of(v, q.hex.contains(alias)));
+        by_alias.insert(alias.as_str(), v);
+        if q.utf8.contains(alias) {
+            match v {
+                SqlValue::Blob(b) => match std::str::from_utf8(b) {
+                    Ok(t) => {
+                        body.insert(alias.clone(), Value::String(t.to_string()));
+                    }
+                    Err(_) => {
+                        body.insert(alias.clone(), json_of(v, true));
+                        body.insert(format!("{alias}_not_utf8"), json!(true));
+                    }
+                },
+                other => {
+                    body.insert(alias.clone(), json_of(other, true));
+                }
+            }
+            continue;
+        }
+        body.insert(alias.clone(), json_of(v, q.hex.contains(alias)));
     }
     enrich(db, q.record, &mut body);
     if !stats.profile.is_null() {
@@ -1613,6 +1716,15 @@ pub fn path_hint(rel: &str) -> Value {
         }
     }
     Value::Null
+}
+
+/// The profile hint for a database of kind `db`: [`path_hint`] for the
+/// browsers, [`windows::user_hint`] for the two Windows databases.
+pub fn path_hint_for(db: Db, rel: &str) -> Value {
+    match db {
+        Db::WindowsTimeline | Db::PushNotifications => windows::user_hint(rel),
+        _ => path_hint(rel),
+    }
 }
 
 /// Whether `head` starts like a WAL or a hot rollback journal.

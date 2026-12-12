@@ -16,6 +16,12 @@
 # a 7-Zip archive (extracted with the 7z command, 7-Zip or p7zip). An archive
 # is downloaded once per run.
 # For SRUM databases:   scripts/fetch-samples.sh .samples-srum tests/fixtures/srum-samples.lock
+# A 7th column gz:<sha256> means the upstream file is gzip-compressed: the download is checked
+# against column 6, decompressed (Python's gzip module) and checked against the SHA-256. A repo
+# column lfs:<owner>/<repo> names a file the repository keeps in Git LFS: it is downloaded from
+# media.githubusercontent.com, which serves the LFS object, not the pointer.
+# For Windows Timeline, push notification and WebCache databases:
+#                       scripts/fetch-samples.sh .samples-winact tests/fixtures/winact-samples.lock
 # For PCA, SetupAPI, firewall, transcript and Defender samples:
 #                       scripts/fetch-samples.sh .samples-logs tests/fixtures/logs-samples.lock
 # The samples are NOT committed to this repository; see docs/samples.md for why.
@@ -39,7 +45,9 @@ while IFS=$'\t' read -r local repo commit path bytes want unxz; do
   out="$dest/$local"
   mkdir -p "$(dirname "$out")"
   member=""; archive=""
-  if [[ "$unxz" == zip:* || "$unxz" == 7z:* ]]; then
+  if [[ "$unxz" == gz:* ]]; then
+    archive=gz; unxz="${unxz#gz:}"
+  elif [[ "$unxz" == zip:* || "$unxz" == 7z:* ]]; then
     archive="${unxz%%:*}"; member="${unxz#*:}"; unxz="${member##*|}"; member="${member%|*}"
   fi
   final="${unxz:-$want}"
@@ -49,7 +57,11 @@ while IFS=$'\t' read -r local repo commit path bytes want unxz; do
   else
     enc="${path//%/%25}"; enc="${enc//\$/%24}"; enc="${enc// /%20}"
   fi
-  url="https://raw.githubusercontent.com/$repo/$commit/$enc"
+  if [[ "$repo" == lfs:* ]]; then
+    url="https://media.githubusercontent.com/media/${repo#lfs:}/$commit/$enc"
+  else
+    url="https://raw.githubusercontent.com/$repo/$commit/$enc"
+  fi
   cache="$dest/.zip-cache/$want"
   if [[ -n "$member" && -f "$cache" ]]; then cp "$cache" "$out.tmp"; else
   for attempt in 1 2 3 4; do
@@ -61,7 +73,16 @@ while IFS=$'\t' read -r local repo commit path bytes want unxz; do
   if [[ "$got" != "$want" ]]; then
     echo "HASH MISMATCH $local: got $got want $want ($url)" >&2; fail=1; rm -f "$out.tmp"; continue
   fi
-  if [[ "$archive" == 7z ]]; then
+  if [[ "$archive" == gz ]]; then
+    if [[ -z "$py" ]]; then echo "fetch-samples: $local is gzip-compressed upstream and needs Python" >&2; fail=1; rm -f "$out.tmp"; continue; fi
+    "$py" -I -c 'import gzip,shutil,sys; shutil.copyfileobj(gzip.open(sys.argv[1]), open(sys.argv[2], "wb"))' "$out.tmp" "$out.gunzip"
+    rm -f "$out.tmp"
+    got="$(sha "$out.gunzip")"
+    if [[ "$got" != "$unxz" ]]; then
+      echo "HASH MISMATCH after gzip decompression $local: got $got want $unxz" >&2; fail=1; rm -f "$out.gunzip"; continue
+    fi
+    mv "$out.gunzip" "$out"
+  elif [[ "$archive" == 7z ]]; then
     if ! command -v 7z >/dev/null; then echo "fetch-samples: $local is inside a 7-Zip archive upstream and needs the 7z command" >&2; fail=1; rm -f "$out.tmp"; continue; fi
     mkdir -p "$dest/.zip-cache"; [[ -f "$cache" ]] || cp "$out.tmp" "$cache"
     7z x -so "$out.tmp" "$member" > "$out.unzip" 2>/dev/null || true

@@ -1,0 +1,20 @@
+{
+ "about": "Expected counts of tools/winact-eval/dissect_winact.py on the pinned samples (tests/fixtures/winact-samples.lock) with dissect.esedb 3.18 and dissect.database 1.1 (tools/winact-eval/requirements-dissect.txt). Every known difference is listed with its explanation; any other difference fails the check.",
+ "categories": {
+  "webcache: events checked": 30055,
+  "webcache: row differs": 1,
+  "webcache: row, every value and time equal": 13013,
+  "windows_push_notifications file alone: events checked": 1076,
+  "windows_push_notifications file alone: row, every column equal": 543,
+  "windows_timeline file alone: events checked": 1301,
+  "windows_timeline file alone: row, every column equal": 279,
+  "windows_timeline with WAL: events checked": 204,
+  "windows_timeline with WAL: row, every column equal": 44
+ },
+ "known_differences": [
+  {
+   "problem": "plaso/WebCacheV01_cookies.dat Container_13 row 3556: [\"columns differ: ['ResponseHeaders']\"]",
+   "explanation": "ResponseHeaders of EntryId 4181 is a long value in a database that was not shut down cleanly (DirtyShutdown, 32 KiB pages). WLP reads 23,926 bytes (SHA-256 ef0a449e8bd1ed57...), and so does libesedb (pyesedb 20260704, record.get_value_data_as_long_value(column).get_data(), run by hand on the same file). dissect.esedb 3.18 returns 25,014 bytes (SHA-256 e2937914d0a172d0...), equal to WLP's for the first 16,300 bytes and different from there, at a long value chunk boundary. Two independent readers agree with WLP, so this is recorded as dissect.esedb's reading of that one value; docs/webcache.md has the details."
+  }
+ ]
+}

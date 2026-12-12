@@ -122,6 +122,30 @@ def expected_macb(o):
         # "Content Deletion Time" M..., expiry, end, last used, last update
         # and recorded times no letter
         return BROWSER_KIND_MACB.get(o[a]["kind"], "....")
+    if a == "windows_timeline":
+        # docs/windows-sqlite.md: Plaso's "Start Time" is .A.., "Creation
+        # Time" (ActivityOperation CreatedTime) ...B; end, expiry and the
+        # times Plaso does not place have no letter
+        k = o[a]["kind"]
+        if k in ("activity_started", "operation_activity_started"):
+            return ".A.."
+        return "...B" if k == "operation_created" else "...."
+    if a == "windows_push_notifications":
+        # Plaso: "Arrival Time", "Expiration Time" and "Modification Time"
+        # have no letter, the handler's "Creation Time" is ...B
+        return "...B" if o[a]["kind"] == "handler_created" else "...."
+    if a == "webcache":
+        # docs/webcache.md, by column: AccessedTime / LastAccessTime /
+        # AccessTime "Last Access Time" .A..; CreationTime ...B; a container
+        # entry's ModifiedTime "Content Modification Time" M...; the cookie's
+        # LastModified is Plaso's "Modification Time" (no letter), as are
+        # expiry, sync, post check, scavenge and last used times
+        e = o[a]["event"]
+        if e in ("AccessedTime", "LastAccessTime", "AccessTime"):
+            return ".A.."
+        if e == "CreationTime":
+            return "...B"
+        return "M..." if e == "ModifiedTime" else "...."
     if a in ("lnk", "jump_list"):
         b = o[a]
         if b["kind"] in ("tracker_created", "destlist_tracker_created"):

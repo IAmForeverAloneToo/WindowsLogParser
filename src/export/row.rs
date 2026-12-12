@@ -314,6 +314,9 @@ pub fn from_event(v: &Value) -> Result<Row, String> {
         "srum" => srum(v, &mut row),
         "etl" => etl(v, &mut row),
         crate::pst::ARTIFACT => outlook_pst(v, &mut row),
+        crate::browser::WINDOWS_TIMELINE => windows_timeline(v, &mut row),
+        crate::browser::PUSH_NOTIFICATIONS => push_notification(v, &mut row),
+        crate::webcache::ARTIFACT => webcache(v, &mut row),
         a if crate::browser::ARTIFACTS.contains(&a) => webhist(v, a, &mut row),
         _ => generic(v, &mut row),
     }
@@ -1281,6 +1284,259 @@ fn generic(v: &Value, row: &mut Row) {
 /// Plaso's Chrome and Firefox SQLite plugins write them, docs/browser.md).
 /// One row per WLP event: psort groups a record's times that fall in the
 /// same second into one row ("Creation Time; Last Access Time"), WLP does not.
+/// Windows Timeline (ActivitiesCache.db): Plaso's `windows:timeline:generic`
+/// and `windows:timeline:user_engaged` (formatters/windows.yaml: source
+/// "Windows Timeline", sourcetype "Windows Timeline" or "User Engaged Windows
+/// Timeline", which Plaso picks by "UserEngaged" in the Payload). Plaso places
+/// an activity only at its StartTime; WLP's other times keep their own
+/// field names as the type.
+fn windows_timeline(v: &Value, row: &mut Row) {
+    let b = &v[crate::browser::WINDOWS_TIMELINE];
+    let t = |k: &str| text_of(&b[k]).unwrap_or_default();
+    let engaged = b["Payload"]
+        .as_str()
+        .is_some_and(|p| p.contains("UserEngaged"));
+    row.source_short = "Windows Timeline";
+    row.source_long = if engaged {
+        "User Engaged Windows Timeline"
+    } else {
+        "Windows Timeline"
+    }
+    .into();
+    row.descriptions = vec![match b["kind"].as_str().unwrap_or("") {
+        // Plaso's descriptions for the Activity table (it reads no
+        // ActivityOperation rows; WLP gives them the same descriptions)
+        "activity_started" | "operation_activity_started" => DESC_START.into(),
+        "activity_ended" | "operation_activity_ended" => DESC_END.into(),
+        "activity_expires" | "operation_activity_expires" | "operation_expires" => {
+            DESC_EXPIRATION.into()
+        }
+        "operation_created" => DESC_CREATION.into(),
+        _ => row.time.field.clone(),
+    }];
+    row.user = text_of(&b["profile"]["user"]);
+    let pay = &b["payload_json"];
+    let package = if engaged {
+        b["PackageIds"]
+            .as_array()
+            .and_then(|a| a.iter().find(|x| x["Platform"] == "packageid"))
+            .and_then(|x| text_of(&x["PackageName"]))
+            .unwrap_or_default()
+    } else {
+        t("application")
+    };
+    row.short = package.clone();
+    let mut desc = if engaged {
+        format!(
+            "Package Identifier: {package} Active Duration (seconds): {} Reporting App: {}",
+            text_of(&pay["activeDurationSeconds"]).unwrap_or_default(),
+            text_of(&pay["reportingApp"]).unwrap_or_default()
+        )
+    } else {
+        let name = text_of(&pay["appDisplayName"])
+            .or_else(|| text_of(&pay["displayText"]))
+            .unwrap_or_default();
+        let mut d = format!("Application Display Name: {name} Package Identifier: {package}");
+        if let Some(x) = text_of(&pay["description"]) {
+            d.push_str(&format!(" Description: {x}"));
+        }
+        d
+    };
+    desc.push_str(&format!(
+        " Activity type: {} ({})",
+        t("activity_type_name"),
+        scalar_text(&b["ActivityType"])
+    ));
+    if let Some(x) = text_of(&b["clipboard_text"]) {
+        desc.push_str(&format!(" Clipboard text: {x}"));
+    }
+    if b["record"] == "activity_operation" {
+        desc.push_str(&format!(
+            " Operation type: {}",
+            scalar_text(&b["OperationType"])
+        ));
+    }
+    row.desc = desc;
+    row.label = format!("Windows Timeline {}", b["record"].as_str().unwrap_or(""));
+    if let Some(o) = b.as_object() {
+        flatten("", o, &[], &mut row.extra);
+    }
+}
+
+/// Windows push notifications (wpndatabase.db): Plaso's
+/// `windows:push_notification:notification` and `..._handler`
+/// (formatters/windows.yaml: source and sourcetype "Windows Push
+/// Notification Database"; types from timeliner.yaml).
+fn push_notification(v: &Value, row: &mut Row) {
+    let b = &v[crate::browser::PUSH_NOTIFICATIONS];
+    let t = |k: &str| text_of(&b[k]).unwrap_or_default();
+    row.source_short = "Windows Push Notification Database";
+    row.source_long = "Windows Push Notification Database".into();
+    row.descriptions = vec![match b["kind"].as_str().unwrap_or("") {
+        "notification_arrived" => "Arrival Time".into(),
+        "notification_expires" => DESC_EXPIRATION.into(),
+        "handler_created" => DESC_CREATION.into(),
+        "handler_modified" => "Modification Time".into(),
+        _ => row.time.field.clone(),
+    }];
+    row.user = text_of(&b["profile"]["user"]);
+    if b["record"] == "notification" {
+        let texts: Vec<String> = b["payload_texts"]
+            .as_array()
+            .map(|a| a.iter().filter_map(text_of).collect())
+            .unwrap_or_default();
+        row.short = if texts.is_empty() {
+            t("Payload")
+        } else {
+            texts.join(" ")
+        };
+        row.desc = format!(
+            "Payload: {} Handler: {} Type: {}",
+            t("Payload"),
+            t("HandlerPrimaryId"),
+            t("Type")
+        );
+    } else {
+        row.short = t("PrimaryId");
+        row.desc = format!(
+            "Identifier: {} Type: {} Service identifier: {}",
+            t("PrimaryId"),
+            t("HandlerType"),
+            t("WNSId")
+        );
+    }
+    row.label = format!(
+        "Windows push notification {}",
+        b["record"].as_str().unwrap_or("")
+    );
+    if let Some(o) = b.as_object() {
+        flatten("", o, &[], &mut row.extra);
+    }
+}
+
+/// WebCache (WebCacheV01.dat): Plaso's `msie:webcache:*` (formatters/
+/// browser.yaml: source "WEBHIST", sourcetype "MSIE WebCache ... record";
+/// types from timeliner.yaml). Tables Plaso does not read get a sourcetype of
+/// the same form.
+fn webcache(v: &Value, row: &mut Row) {
+    let b = &v[crate::webcache::ARTIFACT];
+    let c = &b["columns"];
+    let t = |k: &str| text_of(&c[k]).unwrap_or_default();
+    let record = b["record"].as_str().unwrap_or("");
+    row.source_short = "WEBHIST";
+    row.source_long = format!(
+        "MSIE WebCache {} record",
+        match record {
+            "containers" => "containers",
+            "container_entry" => "container",
+            "cookie" => "cookies",
+            "leak_file" => "leak file",
+            "partition" => "partitions",
+            "blob_entry" => "blob",
+            "app_cache_entry" => "app cache entry",
+            "app_cache" => "app cache",
+            "dependency_entry" => "dependency",
+            "hsts_entry" => "HSTS",
+            other => other,
+        }
+    );
+    row.descriptions = vec![match (record, b["event"].as_str().unwrap_or("")) {
+        (_, "AccessedTime" | "LastAccessTime" | "AccessTime") => DESC_ACCESS.into(),
+        (_, "CreationTime") => DESC_CREATION.into(),
+        (_, "ExpiryTime" | "Expires") => DESC_EXPIRATION.into(),
+        ("cookie", "LastModified") => "Modification Time".into(),
+        (_, "ModifiedTime") => DESC_MODIFICATION.into(),
+        (_, "PostCheckTime") => "Post Check Time".into(),
+        (_, "SyncTime") => "Synchronization Time".into(),
+        (_, "LastScavengeTime") => "Last Scavenge Time".into(),
+        (_, "LastTimeUsed") => DESC_LAST_USED.into(),
+        _ => row.time.field.clone(),
+    }];
+    let (short, desc) = match record {
+        "containers" => (
+            format!("Directory: {}", t("Directory")),
+            format!(
+                "Name: {} Directory: {} Table: Container_{} Container identifier: {} Set identifier: {}",
+                t("Name"),
+                t("Directory"),
+                t("ContainerId"),
+                t("ContainerId"),
+                t("SetId")
+            ),
+        ),
+        "container_entry" => {
+            let mut d = format!("URL: {}", t("Url"));
+            for (label, k) in [
+                ("Redirect URL", "RedirectUrl"),
+                ("Access count", "AccessCount"),
+                ("Synchronization count", "SyncCount"),
+                ("Filename", "Filename"),
+                ("File extension", "FileExtension"),
+                ("Cached file size", "FileSize"),
+                ("Request headers", "RequestHeaders"),
+                ("Response headers", "ResponseHeaders"),
+                ("Entry identifier", "EntryId"),
+                ("Container identifier", "ContainerId"),
+                ("Cache identifier", "CacheId"),
+            ] {
+                if let Some(x) = text_of(&c[k]) {
+                    if k.ends_with("Headers") && c[format!("{k}_not_utf8")].is_null() {
+                        // as Plaso writes HTTP headers: one line each, "; "
+                        let lines: Vec<&str> =
+                            x.split("\r\n").filter(|l| !l.is_empty()).map(str::trim).collect();
+                        d.push_str(&format!(" {label}: [{}]", lines.join("; ")));
+                    } else {
+                        d.push_str(&format!(" {label}: {x}"));
+                    }
+                }
+            }
+            if let Some(n) = text_of(&b["container_name"]) {
+                d.push_str(&format!(" Container: {n}"));
+            }
+            (format!("URL: {}", t("Url")), d)
+        }
+        "cookie" => (
+            format!("{} ({})", t("RDomain"), t("Name")),
+            format!(
+                "{} <{}> ({}) Flags: {} Value: {}",
+                t("RDomain"),
+                t("Path"),
+                t("Name"),
+                t("Flags"),
+                t("Value")
+            ),
+        ),
+        "leak_file" => (
+            format!("Filename: {}", t("Filename")),
+            format!("Filename: {} Leak identifier: {}", t("Filename"), t("LeakId")),
+        ),
+        "partition" => (
+            format!("Directory: {}", t("Directory")),
+            format!(
+                "Partition identifier: {} Partition type: {} Directory: {} Table identifier: {}",
+                t("PartitionId"),
+                t("PartitionType"),
+                t("Directory"),
+                t("TableId")
+            ),
+        ),
+        "hsts_entry" => (
+            t("RDomain"),
+            format!("Domain: {} Include subdomains: {}", t("RDomain"), t("IncludeSubdomains")),
+        ),
+        _ => {
+            let url = t("Url");
+            (format!("URL: {url}"), format!("URL: {url} Table: {}", b["table"].as_str().unwrap_or("")))
+        }
+    };
+    row.short = short;
+    row.desc = desc;
+    row.label = format!("WebCache {}", b["table"].as_str().unwrap_or(""));
+    if let Some(o) = b.as_object() {
+        flatten("", o, &[], &mut row.extra);
+    }
+}
+
 fn webhist(v: &Value, a: &str, row: &mut Row) {
     let b = &v[a];
     let t = |k: &str| text_of(&b[k]).unwrap_or_default();

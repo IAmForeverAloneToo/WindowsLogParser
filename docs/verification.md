@@ -411,6 +411,20 @@ with Plaso (all 27,433 Plaso events, every value), each difference in a counted 
 CI only: the native Windows runs and the comparison with SrumECmd (all 41,239 of its rows, every
 compared value equal), which needs Windows' ESE.
 
+## Windows Timeline, push notifications and WebCache
+
+The checks and their results on the 28 pinned files are in
+[windows-sqlite.md](windows-sqlite.md#verification) and [webcache.md](webcache.md#verification). Run
+locally on Linux: the sample, ZIP and damage tests (`tests/winact_samples.rs`), the independent output
+check (`tools/verify_output.py`, all 32,634 events: 1,501 Timeline, 1,076 notification and 30,057
+WebCache events read back against their rows), the export and pivot checks, the synthetic tree
+(`tools/winact-eval/make_synthetic.py check`: 30 of 30 SQLite events, and the damaged and cut WebCache
+copies against the unchanged one), the comparison with dissect (every value of 13,013 WebCache rows
+and 866 SQLite rows; one WebCache value dissect.esedb reads differently from WLP and libesedb, named
+in the fixture) and with Plaso (every Plaso event joined with every value equal; each WLP-only event
+in a named category), and the l2tcsv comparison with Plaso's own. Run in CI only: the native Windows
+runs.
+
 ## ETL
 
 The checks and their results on the 8 pinned ETL files are in [etl.md](etl.md#verification). Run

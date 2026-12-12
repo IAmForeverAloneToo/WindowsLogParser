@@ -216,4 +216,4 @@ All on the 9 pinned databases (Windows 10 builds 16299 to 19044, Windows 11 2200
 - What SRUM keeps in the registry between database writes (Magnet: "information not yet captured
   to the database is stored in the registry"): WLP reads only `ProfileList` and the provider names
   from the SOFTWARE hive.
-- Other ESE databases (`WebCacheV01.dat`, `Windows.edb`, `ntds.dit`).
+- Other ESE databases (`Windows.edb`, `ntds.dit`); `WebCacheV01.dat` is read as its own artifact ([webcache.md](webcache.md)).
