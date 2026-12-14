@@ -1,0 +1,34 @@
+[package]
+name = "pounce"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Forensicat collector: copies a Windows host's artifacts into one hashed, verifiable collection"
+publish = false
+
+[[bin]]
+name = "pounce"
+path = "src/main.rs"
+
+[dependencies]
+forensicat-core = { path = "../forensicat-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+jiff = "0.2"
+sha2 = "0.10"
+# NTFS reader for $MFT, $Boot, $LogFile and $UsnJrnl (read from the snapshot
+# device) and for --source <NTFS image>. The same exact version wlp uses.
+sootmark-disk = "=0.5.0"
+
+[target.'cfg(windows)'.dependencies]
+# Same exact version as wlp, so the workspace builds one copy.
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+] }
+# WMI client, for Win32_ShadowCopy.Create and the snapshot's removal (MIT OR
+# Apache-2.0). Exact version.
+wmi = { version = "=0.18.4", default-features = false }

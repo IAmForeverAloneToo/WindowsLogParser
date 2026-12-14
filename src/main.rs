@@ -4,7 +4,8 @@ use std::process::ExitCode;
 use wlp::run::{self, Options, EXIT_USAGE};
 
 const USAGE: &str = "\
-usage: wlp timeline <input-directory | collection.zip | disk-image> --out <output-directory> [options]
+usage: wlp timeline <input-directory | collection.zip | disk-image | pounce collection> --out <output-directory> [options]
+       wlp verify <collection.tar.zst | collection.tar.xz> [--manifest-sha256 <hex>]
 
 Reads already-collected Windows artifacts under <input-directory> (recursively),
 or inside a ZIP of a collection, read in place: each member gets the path it
@@ -15,6 +16,11 @@ are named <volume>/<path>, the volume being p<N> (partition N) or
 p<N>-vss<M> (its M-th shadow copy, oldest first). Writes timeline.jsonl, timeline.l2t.csv,
 errors.jsonl, report.md and manifest.json to <output-directory>, which must
 not exist yet or be empty.
+A pounce collection (<name>.tar.zst or .tar.xz with <name>.manifest.json beside
+it) is verified against its manifest while it is unpacked into the output's
+work folder, and read like the folder it unpacks to; one that does not verify
+is not read. wlp verify runs the same check on its own (exit 0 intact, 3 intact
+but the collector recorded partial or failed files, 2 not intact).
 timeline.jsonl is authoritative; the l2tcsv and body file exports hold whole
 seconds in UTC and keep the full time in a text column.
 
@@ -62,6 +68,9 @@ fn real_main(args: Vec<String>) -> i32 {
             wlp::mft_source::DECODER_SOURCE
         );
         return 0;
+    }
+    if args[0] == "verify" {
+        return verify_cmd(&args[1..]);
     }
     if args[0] != "timeline" {
         eprintln!("wlp: unknown command {:?}\n\n{USAGE}", args[0]);
@@ -164,4 +173,55 @@ fn real_main(args: Vec<String>) -> i32 {
         image,
         sigma,
     })
+}
+
+/// `wlp verify <collection> [--manifest-sha256 <hex>]`.
+fn verify_cmd(args: &[String]) -> i32 {
+    let mut path = None;
+    let mut expected = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--manifest-sha256" => match it.next() {
+                Some(v) => expected = Some(v.clone()),
+                None => {
+                    eprintln!("wlp: --manifest-sha256 needs a value");
+                    return EXIT_USAGE;
+                }
+            },
+            _ if a.starts_with('-') => {
+                eprintln!("wlp: unknown option {a}");
+                return EXIT_USAGE;
+            }
+            _ if path.is_none() => path = Some(PathBuf::from(a)),
+            _ => {
+                eprintln!("wlp: verify takes one collection");
+                return EXIT_USAGE;
+            }
+        }
+    }
+    let Some(path) = path else {
+        eprintln!("wlp: verify needs a collection (<name>.tar.zst or .tar.xz)");
+        return EXIT_USAGE;
+    };
+    let rep = forensicat_core::verify::verify(&path, expected.as_deref());
+    println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+    if rep.intact() {
+        eprintln!(
+            "wlp: {} is intact: {} segment(s), {} entries, {} bytes checked; {} partial and {} failed file(s) recorded by the collector",
+            path.display(),
+            rep.segments_checked,
+            rep.entries_checked,
+            rep.bytes_checked,
+            rep.files_partial,
+            rep.files_failed
+        );
+    } else {
+        eprintln!(
+            "wlp: {} is NOT intact ({} problem(s))",
+            path.display(),
+            rep.problems.len()
+        );
+    }
+    rep.exit_code()
 }

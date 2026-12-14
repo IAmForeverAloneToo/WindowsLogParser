@@ -6,6 +6,14 @@ rust-version = "1.89"
 description = "Windows Log Parser: offline forensic timeline from collected Windows artifacts"
 publish = false
 
+# The repository is a Cargo workspace: wlp (the parser, this package),
+# forensicat-core (the collection format both binaries share) and pounce (the
+# collector). See docs/pounce.md. The evaluation crates and the vendored
+# crates stay outside it.
+[workspace]
+members = [".", "crates/forensicat-core", "crates/pounce"]
+exclude = ["eval", "vendor"]
+
 [[bin]]
 name = "wlp"
 path = "src/main.rs"
@@ -68,6 +76,9 @@ yaml-rust2 = { version = "=0.13.2", default-features = false }
 # Regular expressions for Sigma's `re` modifier and wildcard patterns (already
 # in the dependency tree through other crates).
 regex = "1"
+# The Forensicat collection format (pounce's output): manifest, verify, and
+# reading a collection back. crates/forensicat-core, docs/collection-format.md.
+forensicat-core = { path = "crates/forensicat-core" }
 
 # Spool files of sparse streams (a disk image's $UsnJrnl:$J) are written as
 # sparse files on Windows too (FSCTL_SET_SPARSE). Already in the tree via zip.

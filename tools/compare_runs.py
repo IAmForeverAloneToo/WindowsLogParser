@@ -15,7 +15,9 @@ describes the input itself (a directory, or a ZIP archive with its hash and
 member counts): use it to compare a run on a ZIP with a run on the directory
 the ZIP extracts to. It also leaves out report.md's "Disk image" section,
 which only a run on a disk image writes, so a run on an image can be compared
-with a run on the files copied out of it (tools/disk-image/reference_tree.py).
+with a run on the files copied out of it (tools/disk-image/reference_tree.py),
+and its "Collection" section, which only a run on a pounce collection writes,
+so that run can be compared with one on the folder the collection unpacks to.
 Exit status 1 on any difference.
 """
 import hashlib
@@ -33,12 +35,14 @@ def digest(path):
 
 
 def report_digest(path):
-    """SHA-256 of report.md without its "## Disk image" section."""
+    """SHA-256 of report.md without its "## Disk image" and "## Collection"
+    sections (each describes the input, not what was found in it)."""
     text = open(path, "rb").read()
-    start = text.find(b"\n## Disk image\n")
-    if start >= 0:
-        end = text.find(b"\n## ", start + 1)
-        text = text[: start + 1] + (text[end + 1 :] if end >= 0 else b"")
+    for heading in (b"\n## Disk image\n", b"\n## Collection\n"):
+        start = text.find(heading)
+        if start >= 0:
+            end = text.find(b"\n## ", start + 1)
+            text = text[: start + 1] + (text[end + 1 :] if end >= 0 else b"")
     return hashlib.sha256(text).hexdigest()
 
 

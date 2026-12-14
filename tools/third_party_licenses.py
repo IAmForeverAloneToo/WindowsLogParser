@@ -25,6 +25,11 @@ import sys
 # Rust crate). SQLite is in the public domain (https://www.sqlite.org/copyright.html);
 # its amalgamation carries the author's disclaimer in place of a license.
 BUNDLED_C = {"libsqlite3-sys": "sqlite3/sqlite3.c"}
+# Crates that compile bundled C whose license files sit in the bundled tree rather
+# than at the crate root: copied verbatim. liblzma is 0BSD (xz/COPYING says so);
+# zstd's BSD text is zstd/LICENSE (zstd is dual BSD-3-Clause or GPLv2; the crate
+# declares the BSD side).
+BUNDLED_C_FILES = {"liblzma-sys": ["xz/COPYING", "xz/COPYING.0BSD"], "zstd-sys": ["zstd/LICENSE"]}
 
 # LICENSE*, COPYING*, ... and also <name>-LICENSE (yaml-rust2 ships MIT-LICENSE and Apache-LICENSE)
 LICENSE_FILE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense)|^[A-Za-z0-9.]+-licen[cs]e(\.[a-z]+)?$", re.I)
@@ -91,6 +96,8 @@ def main():
             if any(k["kind"] is None for k in d["dep_kinds"]):
                 stack.append(d["pkg"])
     seen.discard(root)
+    # the workspace's own crates (forensicat-core) are part of wlp, not third-party
+    seen -= set(meta.get("workspace_members", []))
     crates = sorted((pk[i] for i in seen), key=lambda p: (p["name"], p["version"]))
 
     problems, sections, missing = [], [], []
@@ -133,6 +140,14 @@ def main():
             missing.append(p)
             body = ("\n  This crate ships no license file. It is licensed under the license(s) named above;\n"
                     "  their standard texts are reproduced in STANDARD LICENSE TEXTS at the end of this file.\n")
+        for rel in BUNDLED_C_FILES.get(p["name"], []):
+            f = os.path.join(d, rel)
+            try:
+                text = open(f, encoding="utf-8", errors="replace").read().rstrip()
+            except OSError as e:
+                problems.append(f"{p['name']} {p['version']}: cannot read bundled license {rel}: {e}")
+                continue
+            body += f"\n----- bundled C source license {rel}, compiled into wlp.exe; verbatim -----\n\n{text}\n"
         if p["name"] in BUNDLED_C:
             body += bundled_notice(os.path.join(d, BUNDLED_C[p["name"]]), problems, p)
         sections.append(head + body)

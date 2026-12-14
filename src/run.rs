@@ -176,6 +176,7 @@ pub fn timeline(opts: &Options) -> i32 {
     };
     let input = match opts.input.canonicalize() {
         Ok(p) if p.is_dir() => p,
+        Ok(p) if p.is_file() && forensicat_core::verify::looks_like_collection(&p) => p,
         Ok(p) if p.is_file() && crate::zip_input::looks_like_zip(&p) => {
             if discover::has_partial_copy_marker(&p.to_string_lossy()) {
                 eprintln!(
@@ -203,7 +204,8 @@ pub fn timeline(opts: &Options) -> i32 {
         eprintln!("wlp: refusing input {}: {why}", input.display());
         return EXIT_USAGE;
     }
-    if input.is_file() && !crate::zip_input::looks_like_zip(&input) {
+    let is_collection = input.is_file() && forensicat_core::verify::looks_like_collection(&input);
+    if input.is_file() && !is_collection && !crate::zip_input::looks_like_zip(&input) {
         match crate::image::detect(&input) {
             Ok(Some(_)) => {}
             Ok(None) => {
@@ -255,8 +257,8 @@ pub fn timeline(opts: &Options) -> i32 {
             work.display()
         ));
     }
-    let is_zip = input.is_file() && crate::zip_input::looks_like_zip(&input);
-    let is_image = input.is_file() && !is_zip;
+    let is_zip = !is_collection && input.is_file() && crate::zip_input::looks_like_zip(&input);
+    let is_image = input.is_file() && !is_zip && !is_collection;
     // A ZIP's default label is its name without `.zip`, which is the name of
     // the directory it extracts to by default, so both give the same label.
     // A disk image's is its name without the extension.
@@ -268,6 +270,15 @@ pub fn timeline(opts: &Options) -> i32 {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "input".into());
+        if is_collection {
+            // a collection's label is its name: <name>.tar.zst without the extension
+            if let Some(stem) = name
+                .strip_suffix(".tar.zst")
+                .or_else(|| name.strip_suffix(".tar.xz"))
+            {
+                return stem.to_string();
+            }
+        }
         match name.len().checked_sub(4) {
             Some(i)
                 if is_zip
@@ -496,8 +507,9 @@ fn run_inner(
     started: jiff::Timestamp,
     mut sigma: Option<crate::sigma::RuleSet>,
 ) -> Result<i32, String> {
-    let is_zip = input.is_file() && crate::zip_input::looks_like_zip(input);
-    let image_format = if input.is_file() && !is_zip {
+    let is_collection = input.is_file() && forensicat_core::verify::looks_like_collection(input);
+    let is_zip = !is_collection && input.is_file() && crate::zip_input::looks_like_zip(input);
+    let image_format = if input.is_file() && !is_zip && !is_collection {
         crate::image::detect(input).ok().flatten()
     } else {
         None
@@ -508,7 +520,11 @@ fn run_inner(
     let mut image: Option<crate::image::Image> = None;
     let mut rejected: Vec<crate::zip_input::Rejected> = Vec::new();
     let mut input_meta = serde_json::json!({"kind": "directory"});
-    let (found, walk_errors) = if is_zip {
+    let (found, walk_errors) = if is_collection {
+        let (meta, found, errors) = crate::collection_input::open(input, &work.join("collection"));
+        input_meta = meta;
+        (found, errors)
+    } else if is_zip {
         let sha = discover::sha256_file(input)
             .map_err(|e| format!("cannot read input {}: {e}", input.display()))?;
         let size = fs::metadata(input).map(|m| m.len()).ok();
@@ -1010,7 +1026,7 @@ fn run_inner(
         input_changed.extend(img.changed_files());
     }
     // the archive is hashed again now every member has been read
-    if is_zip {
+    if is_zip || is_collection {
         let after = discover::sha256_file(input).ok();
         if after.as_deref() != input_meta["sha256"].as_str() {
             input_changed.push(
@@ -1064,6 +1080,11 @@ fn run_inner(
     sorter::merge_runs(work, "m-er", runs_errors, &mut |l| er.line(l))
         .map_err(|e| format!("errors.jsonl: {e}"))?;
     let er_w = er.finish().map_err(|e| format!("errors.jsonl: {e}"))?;
+    let unpacked = work.join("collection");
+    if unpacked.exists() {
+        fs::remove_dir_all(&unpacked)
+            .map_err(|e| format!("removing {}: {e}", unpacked.display()))?;
+    }
     fs::remove_dir(work).map_err(|e| format!("removing work directory: {e}"))?;
 
     // ---- exports derived from timeline.jsonl (l2tcsv, body file) ----
@@ -1131,6 +1152,7 @@ fn run_inner(
         run_level_errors: &walk_errors,
         extra_sections: &[
             crate::image::report_section(&input_meta),
+            crate::collection_input::report_section(&input_meta),
             crate::collector::report_section(&collections),
             crate::registry::report::section(&files, &time_zone),
             crate::export::report_section(&exported),

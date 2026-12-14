@@ -12,7 +12,9 @@ import sys, struct
 
 SYSTEM = {"kernel32.dll", "ntdll.dll", "userenv.dll", "ws2_32.dll", "bcryptprimitives.dll", "msvcrt.dll",
           "user32.dll", "advapi32.dll", "bcrypt.dll", "shell32.dll", "ole32.dll", "secur32.dll", "crypt32.dll",
-          "winmm.dll"}
+          "winmm.dll",
+          # COM and the property system, which pounce.exe uses for WMI (Win32_ShadowCopy); part of Windows
+          "combase.dll", "oleaut32.dll", "propsys.dll"}
 NETWORK = {"ws2_32.dll", "wsock32.dll", "mswsock.dll", "wininet.dll", "winhttp.dll", "urlmon.dll", "dnsapi.dll",
            "iphlpapi.dll", "netapi32.dll", "websocket.dll", "httpapi.dll", "webio.dll", "wldap32.dll"}
 

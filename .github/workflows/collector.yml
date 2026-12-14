@@ -1,0 +1,194 @@
+# pounce, the Forensicat collector (crates/pounce, crates/forensicat-core,
+# docs/pounce.md, docs/collection-format.md), and wlp reading its collections.
+#   linux:   format, lint, the core and collector tests (GNU tar, Python's
+#            tarfile, zstd and xz as references; Sleuth Kit's icat for $MFT,
+#            $LogFile and $Boot on dfVFS's NTFS image), and a collection read
+#            by wlp giving the same timeline as the folder it unpacks to.
+#   windows: a real live collection of the runner with a shadow copy, the
+#            snapshot self-test, a detached run, verify, and wlp on the result.
+#            GitHub's runner refuses CREATE_BREAKAWAY_FROM_JOB (access denied), so
+#            the detached run here takes the fallback that stays in the job.
+# Kept out of ci.yml so other threads' CI changes do not collide.
+name: collector
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  linux:
+    name: Collector tests, references and wlp on a collection (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      # actions/checkout initialises a SHA-1 repository and cannot fetch from this
+      # SHA-256 repository, so check out with plain git instead.
+      - name: Check out (SHA-256 object format)
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git log -1 --format='checked out %H %s'
+
+      - name: Install the pinned Rust toolchain and the reference tools
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          sudo apt-get update -q
+          sudo apt-get install -y -q zstd xz-utils tar python3 sleuthkit gcc-mingw-w64-x86-64
+          for t in zstd xz tar python3 icat; do command -v $t; done
+
+      - name: Format and lint (workspace, Linux and Windows targets)
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --release -p forensicat-core -p pounce --all-targets -- -D warnings
+          cargo clippy --locked --release -p pounce --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+
+      - name: Fetch dfVFS's NTFS image (pinned, verified by SHA-256)
+        run: bash scripts/fetch-samples.sh .samples-image tests/fixtures/image-samples.lock
+
+      - name: Core and collector tests (reference tools required, NTFS image against icat)
+        run: |
+          export FCAT_REQUIRE_CLI=1 FCAT_NTFS_IMAGE="$PWD/.samples-image/dfvfs/ntfs.raw"
+          test -f "$FCAT_NTFS_IMAGE"
+          cargo test --locked --release -p forensicat-core -p pounce
+
+      - name: wlp reads collections (same outputs as the unpacked folder, damage refused)
+        run: cargo test --locked --release --test collection
+
+      - name: A pounce collection of the pinned samples, read by wlp, against the tar-extracted folder
+        run: |
+          cargo build --locked --release -p pounce -p wlp
+          bash scripts/fetch-samples.sh .samples tests/fixtures/samples.lock
+          T="$RUNNER_TEMP/tree"
+          mkdir -p "$T/Windows/System32/winevt/Logs" "$T/Windows/System32/config"
+          cp .samples/omerbenamram-evtx/Application.evtx .samples/omerbenamram-evtx/2-vss_7-System.evtx "$T/Windows/System32/winevt/Logs/"
+          printf 'not a hive\n' > "$T/Windows/System32/config/SOFTWARE"
+          ./target/release/pounce --foreground --source "$T" --profile quick --sensitive exclude \
+            --case CI --operator ci --out "$RUNNER_TEMP/coll" || test $? -eq 3
+          C=$(ls "$RUNNER_TEMP"/coll/pounce_*.tar.zst)
+          ./target/release/pounce verify "$C" || test $? -eq 3
+          ./target/release/wlp verify "$C" || test $? -eq 3
+          mkdir "$RUNNER_TEMP/x"
+          N=$(basename "$C" .tar.zst)
+          mkdir "$RUNNER_TEMP/x/$N"
+          zstd -dc "$C" | tar -xf - -C "$RUNNER_TEMP/x/$N"
+          ./target/release/wlp timeline "$C" --out "$RUNNER_TEMP/out-coll" || test $? -eq 3
+          ./target/release/wlp timeline "$RUNNER_TEMP/x/$N" --out "$RUNNER_TEMP/out-dir" || test $? -eq 3
+          python3 -I tools/compare_runs.py --input-may-differ "$RUNNER_TEMP/out-dir" "$RUNNER_TEMP/out-coll"
+          sed -n '/^## Collection/,/^## /p' "$RUNNER_TEMP/out-coll/report.md"
+
+  windows:
+    name: A live collection of the runner (Windows Server, shadow copy, detach)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out (SHA-256 object format)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git config --global core.autocrlf false
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git log -1 --format='checked out %H %s'
+
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc -vV
+
+      - name: Build pounce.exe and wlp.exe
+        run: |
+          cargo build --locked --release -p pounce -p wlp
+          sha256sum target/release/pounce.exe target/release/wlp.exe
+          python -I tools/check_pe_imports.py --no-network target/release/pounce.exe
+
+      - name: Collector unit tests (native Windows)
+        run: cargo test --locked --release -p forensicat-core -p pounce
+
+      - name: Snapshot self-test (raw NTFS reads of a live shadow copy against file API reads)
+        run: |
+          mkdir -p "$RUNNER_TEMP/selftest"
+          ./target/release/pounce.exe selftest-vss --out "$(cygpath -w "$RUNNER_TEMP/selftest")"
+
+      - name: Live collection in the foreground (standard profile, shadow copy)
+        run: |
+          O="$(cygpath -w "$RUNNER_TEMP/live")"
+          set +e
+          ./target/release/pounce.exe --foreground --profile standard --sensitive exclude --case CI --operator ci --out "$O"
+          rc=$?; set -e
+          echo "pounce exit $rc"
+          test $rc -eq 0 -o $rc -eq 3
+          C=$(ls "$RUNNER_TEMP"/live/pounce_*.tar.zst)
+          ./target/release/pounce.exe verify "$(cygpath -w "$C")" > "$RUNNER_TEMP/live/verify.json" || test $? -eq 3
+          python -I -c "import json,sys; m=json.load(open(sys.argv[1],encoding='utf-8')); \
+            snaps=[(s.get('id'), s['state']) for s in m['snapshots']]; print('snapshots', snaps); \
+            ok=[f for f in m['files'] if f['status']=='complete']; bad=[f for f in m['files'] if f['status']!='complete']; \
+            print(len(ok), 'complete', len(bad), 'partial or failed'); [print(' ', f['status'], f['path'], f.get('error')) for f in bad[:40]]; \
+            need=['01_FileSystem/\$MFT','02_Registry/SYSTEM','02_Registry/SOFTWARE','03_EventLogs/Security.evtx']; \
+            got={f['path'] for f in ok}; miss=[n for n in need if not any(p.endswith(n.split('/',1)[1]) for p in got)]; \
+            print('missing', miss); left=[x for x in snaps if x[1]!='removed']; print('snapshots not removed', left); \
+            sys.exit(1 if miss or left or not snaps else 0)" "$(ls "$RUNNER_TEMP"/live/pounce_*.manifest.json)"
+
+      - name: wlp.exe reads the live collection
+        run: |
+          C="$(cygpath -w "$(ls "$RUNNER_TEMP"/live/pounce_*.tar.zst)")"
+          ./target/release/wlp.exe timeline "$C" --out "$(cygpath -w "$RUNNER_TEMP/wlp-live")" || test $? -eq 3
+          sed -n '/^## Collection/,/^## /p' "$RUNNER_TEMP/wlp-live/report.md"
+          python -I -c "import json,sys; m=json.load(open(sys.argv[1],encoding='utf-8')); print(json.dumps(m['input']['verify'], indent=1)); \
+            assert m['input']['verify']['intact'] is True; print('events', m['outputs']['timeline.jsonl']['lines'])" "$RUNNER_TEMP/wlp-live/manifest.json"
+
+      # zstd here: xz -9e runs one thread at a few MB/s, so the runner's 1.4 GB $MFT
+      # alone takes longer than this step should (xz is covered by the Linux tests)
+      - name: Detached run (quick profile) reported through its status file
+        run: |
+          O="$(cygpath -w "$RUNNER_TEMP/detached")"
+          ./target/release/pounce.exe --profile quick --sensitive exclude --out "$O"
+          for i in $(seq 1 180); do
+            set +e; ./target/release/pounce.exe status "$O" > "$RUNNER_TEMP/status.txt"; rc=$?; set -e
+            if [ $rc -ne 5 ]; then break; fi
+            sleep 5
+          done
+          cat "$RUNNER_TEMP/status.txt"
+          test $rc -eq 0 -o $rc -eq 3
+          C=$(ls "$RUNNER_TEMP"/detached/pounce_*.tar.zst)
+          ./target/release/pounce.exe verify "$(cygpath -w "$C")" > /dev/null || test $? -eq 3
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pounce-windows-x64
+          path: |
+            target/release/pounce.exe
+            ${{ runner.temp }}/selftest
+            ${{ runner.temp }}/live/*.manifest.json
+            ${{ runner.temp }}/live/*.status.json
+            ${{ runner.temp }}/live/*.log
+            ${{ runner.temp }}/live/verify.json
+            ${{ runner.temp }}/detached/*.status.json
+            ${{ runner.temp }}/detached/*.log
+            ${{ runner.temp }}/wlp-live/report.md
+            ${{ runner.temp }}/wlp-live/manifest.json
+            ${{ runner.temp }}/wlp-live/errors.jsonl

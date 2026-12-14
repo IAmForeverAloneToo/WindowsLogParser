@@ -4,6 +4,7 @@
 
 pub mod artifacts;
 pub mod browser;
+pub mod collection_input;
 pub mod collector;
 pub mod discover;
 pub mod etl;

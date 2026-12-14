@@ -1,0 +1,1327 @@
+# Windows target list, compiled into pounce.
+#
+# Ported from the collection steps of the DFIR repository's
+# Invoke-DFIRCollector.ps1 1.34.0 (main 4682c45): the same artifacts, the same
+# collection paths (01_FileSystem ... 10_WindowsOld) and the same run order,
+# credential hives last. What was not ported, and why, is listed in
+# docs/pounce.md under "Port status". Keys are documented there too.
+#
+# Placeholders: {windir} the Windows directory relative to the volume root
+# (Windows), {volume} the system volume (C:), {volume_letter} (C), {user} the
+# profile's collection name, {sid} its SID, {root}/{root_name} from roots,
+# {item} from items, {name} the matched file's name, {1}.. what each wildcard
+# component matched, {userfolder:Desktop} a user's Desktop wherever OneDrive
+# Known Folder Move put it, {userfolder_label} "" or "/<parent>_<folder>"
+# when more than one such folder exists.
+
+targets:
+
+  # ------------------------------------------------------------ 08 Network
+  - id: network.ipconfig_all
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: network
+    scope: host
+    kind: command
+    exe: ipconfig.exe
+    runs: [["/all"]]
+    dest: 08_Network/ipconfig_all.txt
+  - id: network.netstat
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: network
+    scope: host
+    kind: command
+    exe: NETSTAT.EXE
+    runs: [["-anob"]]
+    dest: 08_Network/netstat_anob.txt
+  - id: network.arp
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: network
+    scope: host
+    kind: command
+    exe: ARP.EXE
+    runs: [["-a"]]
+    dest: 08_Network/arp_cache.txt
+  - id: network.dns_cache
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: network
+    scope: host
+    kind: command
+    exe: ipconfig.exe
+    runs: [["/displaydns"]]
+    dest: 08_Network/dns_cache.txt
+  - id: network.routes
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: network
+    scope: host
+    kind: command
+    exe: ROUTE.EXE
+    runs: [["print"]]
+    dest: 08_Network/route_table.txt
+  - id: network.smb_shares
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: network
+    scope: host
+    kind: command
+    exe: net.exe
+    runs: [["share"]]
+    dest: 08_Network/smb_shares.txt
+  - id: network.smb_sessions
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: network
+    scope: host
+    kind: command
+    exe: net.exe
+    runs: [["session"]]
+    dest: 08_Network/smb_sessions.txt
+  - id: network.net_use
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: network
+    scope: host
+    kind: command
+    exe: net.exe
+    runs: [["use"]]
+    dest: 08_Network/net_use.txt
+  - id: network.firewall_profiles
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: network
+    scope: host
+    kind: command
+    exe: netsh.exe
+    runs: [["advfirewall", "show", "allprofiles"]]
+    dest: 08_Network/firewall_profiles.txt
+  - id: network.firewall_rules
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: network
+    scope: host
+    kind: command
+    exe: netsh.exe
+    runs: [["advfirewall", "firewall", "show", "rule", "name=all"]]
+    dest: 08_Network/firewall_rules.txt
+  - id: network.firewall_log
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: Windows Firewall log directory (pfirewall*.log)
+    phase: network
+    scope: system
+    kind: dir
+    path: "{windir}/System32/LogFiles/Firewall"
+    dest: 08_Network/FirewallLog
+  - id: network.wifi_profiles
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: network
+    scope: host
+    kind: command
+    exe: netsh.exe
+    runs: [["wlan", "show", "profiles"]]
+    dest: 08_Network/wifi_profiles.txt
+  - id: network.adapter_registry
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: network
+    scope: host
+    kind: command
+    exe: reg.exe
+    runs: [["query", "HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces", "/s"]]
+    dest: 08_Network/network_adapter_registry.txt
+  - id: network.rdp_bitmap_cache
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: network
+    scope: user
+    kind: dir
+    path: "AppData/Local/Microsoft/Terminal Server Client/Cache"
+    dest: "08_Network/RDP_BitmapCache/{user}"
+  - id: network.default_rdp
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: network
+    scope: user
+    kind: file
+    path: Documents/Default.rdp
+    dest: "08_Network/RDP_BitmapCache/{user}/Default.rdp"
+  - id: network.rdp_mru
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: network
+    scope: user
+    kind: command
+    exe: reg.exe
+    runs: [["query", "HKU\\{sid}\\SOFTWARE\\Microsoft\\Terminal Server Client", "/s"]]
+    dest: "08_Network/RDP_MRU_{user}.txt"
+  - id: network.dns_registry
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: network
+    scope: host
+    kind: command
+    exe: reg.exe
+    runs: [["query", "HKLM\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\Parameters", "/s"]]
+    dest: 08_Network/dns_cache_registry.txt
+
+  # ------------------------------------------------------------ 09 LiveData
+  - id: live.systeminfo
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: live
+    scope: host
+    kind: command
+    exe: systeminfo.exe
+    runs: [[]]
+    dest: 09_LiveData/systeminfo.txt
+  - id: live.processes_wmic
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: Processes with command lines and parents (wmic; absent where WMIC was removed)
+    phase: live
+    scope: host
+    kind: command
+    exe: wbem\WMIC.exe
+    runs: [["process", "get", "Caption,CommandLine,CreationDate,ExecutablePath,ParentProcessId,ProcessId,SessionId", "/format:csv"]]
+    dest: 09_LiveData/processes_wmic.csv
+  - id: live.logged_on_users
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: live
+    scope: host
+    kind: command
+    exe: query.exe
+    runs: [["user"]]
+    dest: 09_LiveData/logged_on_users.txt
+  - id: live.local_users
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: live
+    scope: host
+    kind: command
+    exe: net.exe
+    runs: [["user"]]
+    dest: 09_LiveData/local_users.txt
+  - id: live.local_groups
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: live
+    scope: host
+    kind: command
+    exe: net.exe
+    runs: [["localgroup"]]
+    dest: 09_LiveData/local_groups.txt
+  - id: live.local_admins
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: live
+    scope: host
+    kind: command
+    exe: net.exe
+    runs: [["localgroup", "administrators"]]
+    dest: 09_LiveData/local_admins.txt
+  - id: live.drivers
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: live
+    scope: host
+    kind: command
+    exe: driverquery.exe
+    runs: [["/FO", "CSV", "/V"]]
+    dest: 09_LiveData/drivers.csv
+  - id: live.defender_detection_history
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: live
+    scope: system
+    kind: dir
+    profiles: [quick, standard, full]
+    path: "ProgramData/Microsoft/Windows Defender/Scans/History/Service/DetectionHistory"
+    dest: 09_LiveData/Defender/DetectionHistory
+  - id: live.w32tm_status
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: live
+    scope: host
+    kind: command
+    exe: w32tm.exe
+    runs: [["/query", "/status", "/verbose"]]
+    dest: 09_LiveData/TimeConfig/w32tm_status.txt
+  - id: live.w32tm_config
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: live
+    scope: host
+    kind: command
+    exe: w32tm.exe
+    runs: [["/query", "/configuration"]]
+    dest: 09_LiveData/TimeConfig/w32tm_config.txt
+  - id: live.w32time_registry
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: live
+    scope: host
+    kind: command
+    exe: reg.exe
+    runs: [["query", "HKLM\\SYSTEM\\CurrentControlSet\\Services\\W32Time", "/s"]]
+    dest: 09_LiveData/TimeConfig/W32Time_registry.txt
+
+  # ------------------------------------------------------------ 01 FileSystem
+  - id: filesystem.ntfs_metadata
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: $MFT, $Boot, $LogFile, $UsnJrnl:$J and $UsnJrnl:$Max, read raw from the snapshot
+    phase: filesystem
+    scope: system
+    kind: ntfs_metadata
+    profiles: [quick, standard, full]
+    dest: 01_FileSystem
+  - id: filesystem.usn_fsutil
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: $UsnJrnl as CSV (fsutil usn readjournal)
+    phase: filesystem
+    scope: host
+    kind: command
+    exe: fsutil.exe
+    runs: [["usn", "readjournal", "{volume}", "csv"]]
+    timeout_secs: 1800
+    dest: 01_FileSystem/UsnJrnl_fsutil.csv
+  - id: filesystem.listing_system32
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: filesystem
+    scope: system
+    kind: listing
+    path: "{windir}/System32"
+    depth: 4
+    dest: "01_FileSystem/DirectoryListings/listing_{volume_letter}__Windows_System32.csv"
+  - id: filesystem.listing_syswow64
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: filesystem
+    scope: system
+    kind: listing
+    path: "{windir}/SysWOW64"
+    depth: 4
+    dest: "01_FileSystem/DirectoryListings/listing_{volume_letter}__Windows_SysWOW64.csv"
+  - id: filesystem.listing_windows_temp
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: filesystem
+    scope: system
+    kind: listing
+    path: "{windir}/Temp"
+    depth: 4
+    dest: "01_FileSystem/DirectoryListings/listing_{volume_letter}__Windows_Temp.csv"
+  - id: filesystem.listing_temp
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: filesystem
+    scope: system
+    kind: listing
+    path: Temp
+    depth: 4
+    dest: "01_FileSystem/DirectoryListings/listing_{volume_letter}__Temp.csv"
+  - id: filesystem.listing_users
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: filesystem
+    scope: system
+    kind: listing
+    path: Users
+    depth: 4
+    dest: "01_FileSystem/DirectoryListings/listing_{volume_letter}__Users.csv"
+  - id: filesystem.listing_programdata
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: filesystem
+    scope: system
+    kind: listing
+    path: ProgramData
+    depth: 4
+    dest: "01_FileSystem/DirectoryListings/listing_{volume_letter}__ProgramData.csv"
+  - id: filesystem.listing_program_files
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: filesystem
+    scope: system
+    kind: listing
+    path: Program Files
+    depth: 4
+    dest: "01_FileSystem/DirectoryListings/listing_{volume_letter}__Program_Files.csv"
+  - id: filesystem.listing_program_files_x86
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: filesystem
+    scope: system
+    kind: listing
+    path: Program Files (x86)
+    depth: 4
+    dest: "01_FileSystem/DirectoryListings/listing_{volume_letter}__Program_Files_(x86).csv"
+
+  # ------------------------------------------------------------ 02 Registry
+  - id: registry.software
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: registry
+    scope: system
+    kind: file
+    profiles: [quick, standard, full]
+    path: "{windir}/System32/config/SOFTWARE"
+    sidecars: hive_logs
+    fallback_reg_save: HKLM\SOFTWARE
+    dest: 02_Registry/SOFTWARE
+  - id: registry.default
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: registry
+    scope: system
+    kind: file
+    profiles: [quick, standard, full]
+    path: "{windir}/System32/config/DEFAULT"
+    sidecars: hive_logs
+    fallback_reg_save: HKU\.DEFAULT
+    dest: 02_Registry/DEFAULT
+  - id: registry.bcd
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: Boot Configuration Data system store (bcdedit /export)
+    phase: registry
+    scope: host
+    kind: command
+    exe: bcdedit.exe
+    capture_file: true
+    runs: [["/export", "{outfile}"]]
+    dest: 02_Registry/BCD
+  - id: registry.bcd_enum
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: registry
+    scope: host
+    kind: command
+    exe: bcdedit.exe
+    runs: [["/enum", "all", "/v"]]
+    dest: 02_Registry/BCD_enum_all.txt
+  - id: registry.amcache
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: registry
+    scope: system
+    kind: file
+    profiles: [quick, standard, full]
+    path: "{windir}/AppCompat/Programs/Amcache.hve"
+    sidecars: hive_logs
+    dest: 02_Registry/Amcache.hve
+  - id: registry.recentfilecache
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: registry
+    scope: system
+    kind: file
+    profiles: [quick, standard, full]
+    path: "{windir}/AppCompat/Programs/RecentFileCache.bcf"
+    dest: 02_Registry/RecentFileCache.bcf
+  - id: registry.ntuser
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: registry
+    scope: user
+    kind: file
+    profiles: [quick, standard, full]
+    path: NTUSER.DAT
+    sidecars: hive_logs
+    fallback_reg_save: "HKU\\{sid}"
+    dest: "02_Registry/Users/{user}/NTUSER.DAT"
+  - id: registry.usrclass
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: registry
+    scope: user
+    kind: file
+    profiles: [quick, standard, full]
+    path: AppData/Local/Microsoft/Windows/UsrClass.dat
+    sidecars: hive_logs
+    fallback_reg_save: "HKU\\{sid}_Classes"
+    dest: "02_Registry/Users/{user}/UsrClass.dat"
+  - id: registry.uwp_app_hives
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: UWP/MSIX per-app hives (Packages\*\SystemAppData\Helium)
+    phase: registry
+    scope: user
+    kind: file
+    profiles: [quick, standard, full]
+    path: "AppData/Local/Packages/*/SystemAppData/Helium/{*.dat,*.dat.LOG,*.dat.LOG?}"
+    dest: "02_Registry/Users/{user}/UWP_AppHives/{1}/{name}"
+  - id: registry.run_keys
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: registry
+    scope: host
+    kind: command
+    exe: reg.exe
+    runs:
+      - {title: "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", args: ["query", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"]}
+      - {title: "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce", args: ["query", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce"]}
+      - {title: "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run", args: ["query", "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run"]}
+      - {title: "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\RunOnce", args: ["query", "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\RunOnce"]}
+    runs_per_sid:
+      - {title: "HKU\\{sid}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", args: ["query", "HKU\\{sid}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run"]}
+      - {title: "HKU\\{sid}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce", args: ["query", "HKU\\{sid}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce"]}
+    dest: 02_Registry/RunKeys_export.txt
+
+  # ------------------------------------------------------------ 03 EventLogs
+  - id: eventlogs.evtx
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: eventlogs
+    scope: system
+    kind: file
+    profiles: [quick, standard, full]
+    path: "{windir}/System32/winevt/Logs/*.evtx"
+    dest: "03_EventLogs/{name}"
+
+  # ------------------------------------------------------------ 04 Execution
+  - id: execution.prefetch
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: execution
+    scope: system
+    kind: dir
+    profiles: [quick, standard, full]
+    path: "{windir}/Prefetch"
+    dest: 04_Execution/Prefetch
+  - id: execution.pca
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: Program Compatibility Assistant (PcaAppLaunchDic / PcaGeneralDb, Win11 22H2+)
+    phase: execution
+    scope: system
+    kind: dir
+    profiles: [quick, standard, full]
+    path: "{windir}/appcompat/pca"
+    dest: 04_Execution/PCA
+  - id: execution.setupapi
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: execution
+    scope: system
+    kind: file
+    profiles: [quick, standard, full]
+    path: "{windir}/INF/setupapi*.log"
+    dest: "04_Execution/SetupAPI/{name}"
+  - id: execution.ual
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: User Access Logging database (Sum\*.mdb, server only)
+    phase: execution
+    scope: system
+    kind: dir
+    profiles: [quick, standard, full]
+    path: "{windir}/System32/LogFiles/Sum"
+    dest: 04_Execution/UAL
+  - id: execution.srudb
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: execution
+    scope: system
+    kind: file
+    profiles: [quick, standard, full]
+    path: "{windir}/System32/sru/SRUDB.dat"
+    dest: 04_Execution/SRUDB.dat
+  - id: execution.sru_dir
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: execution
+    scope: system
+    kind: dir
+    profiles: [quick, standard, full]
+    path: "{windir}/System32/sru"
+    dest: 04_Execution/SRU_Dir
+  - id: execution.wmi_repository
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: execution
+    scope: system
+    kind: dir
+    profiles: [quick, standard, full]
+    path: "{windir}/System32/wbem/Repository"
+    dest: 04_Execution/WMI_Repository
+  - id: execution.wer_system
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: execution
+    scope: system
+    kind: dir
+    path: "ProgramData/Microsoft/Windows/WER/{ReportArchive,ReportQueue,Temp}"
+    dest: "04_Execution/WER/{1}"
+  - id: execution.wer_user
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: execution
+    scope: user
+    kind: dir
+    path: AppData/Local/Microsoft/Windows/WER
+    dest: "04_Execution/WER/Users/{user}"
+  - id: execution.bam
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: execution
+    scope: host
+    kind: command
+    exe: reg.exe
+    runs: [["query", "HKLM\\SYSTEM\\CurrentControlSet\\Services\\bam\\State\\UserSettings", "/s"]]
+    dest: 04_Execution/BAM/BAM_UserSettings.txt
+  - id: execution.dam
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: execution
+    scope: host
+    kind: command
+    exe: reg.exe
+    runs: [["query", "HKLM\\SYSTEM\\CurrentControlSet\\Services\\dam\\State\\UserSettings", "/s"]]
+    dest: 04_Execution/BAM/DAM_UserSettings.txt
+  - id: execution.shimcache_export
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: execution
+    scope: host
+    kind: command
+    exe: reg.exe
+    runs: [["query", "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\AppCompatCache", "/s"]]
+    dest: 04_Execution/ShimCache_raw_export.txt
+  - id: execution.powershell_policy
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: execution
+    scope: host
+    kind: command
+    exe: reg.exe
+    runs: [["query", "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell", "/s"]]
+    dest: 04_Execution/PowerShell_logging_policy.txt
+  - id: execution.wsl_registry
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: execution
+    scope: host
+    kind: command
+    exe: reg.exe
+    runs:
+      - {title: "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss", args: ["query", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss", "/s"]}
+    runs_per_sid:
+      - {title: "HKU\\{sid}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss", args: ["query", "HKU\\{sid}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss", "/s"]}
+    dest: 04_Execution/WSL/Lxss_registry.txt
+  - id: execution.wsl_disks
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: WSL ext4.vhdx disks, listed (not copied)
+    phase: execution
+    scope: user
+    kind: listing
+    list_matches: true
+    path: AppData/Local/Packages/*/LocalState/ext4.vhdx
+    dest: 04_Execution/WSL/ext4_vhdx_listing.csv
+  - id: execution.search_index_edb
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: Windows Search index (Windows.edb, ESE)
+    phase: execution
+    scope: system
+    kind: file
+    opt_in: search_index
+    path: ProgramData/Microsoft/Search/Data/Applications/Windows/Windows.edb
+    dest: 04_Execution/Windows_Search.edb
+  - id: execution.search_index_sqlite
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: Windows Search index (SQLite, Windows 11 22H2 and later)
+    phase: execution
+    scope: system
+    kind: file
+    opt_in: search_index
+    path: "ProgramData/Microsoft/Search/Data/Applications/Windows/{Windows.db,Windows-gather.db,Windows-usn.db}{,-wal,-shm}"
+    dest: "04_Execution/SearchIndex/{name}"
+  - id: execution.bits_db
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: execution
+    scope: system
+    kind: dir
+    profiles: [quick, standard, full]
+    path: ProgramData/Microsoft/Network/Downloader
+    dest: 04_Execution/BITS_DB
+  - id: execution.eventtranscript
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: execution
+    scope: system
+    kind: file
+    profiles: [quick, standard, full]
+    path: ProgramData/Microsoft/Diagnosis/EventTranscript/EventTranscript.db
+    sidecars: sqlite
+    dest: 04_Execution/EventTranscript.db
+  - id: execution.capability_access_manager
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: CapabilityAccessManager (files over 512 MiB skipped, flattened by name as the script does)
+    phase: execution
+    scope: system
+    kind: file
+    profiles: [quick, standard, full]
+    max_file_bytes: 512MiB
+    path: "ProgramData/Microsoft/Windows/CapabilityAccessManager/**/*"
+    dest: "04_Execution/CapabilityAccessManager/{name}"
+  - id: execution.capability_consent_store
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: execution
+    scope: host
+    kind: command
+    exe: reg.exe
+    runs: [["query", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore", "/s"]]
+    dest: 04_Execution/CapabilityAccessManager_ConsentStore.txt
+
+  # ------------------------------------------------------------ 05 UserData
+  - id: userdata.recycle_bin
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: userdata
+    scope: system
+    kind: recycle_bin
+    path: "$Recycle.Bin"
+    cap_bytes: 2048MiB
+    dest: 05_UserData/_RecycleBin
+    listing_dest: 05_UserData/_RecycleBin_listing.csv
+  - id: userdata.recent_items
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: Recent Items (without the jump list folders, which are under JumpLists)
+    phase: userdata
+    scope: user
+    kind: dir
+    path: AppData/Roaming/Microsoft/Windows/Recent
+    exclude: [AutomaticDestinations, CustomDestinations]
+    dest: "05_UserData/{user}/RecentItems"
+  - id: userdata.jumplists
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: userdata
+    scope: user
+    kind: dir
+    path: "AppData/Roaming/Microsoft/Windows/Recent/{AutomaticDestinations,CustomDestinations}"
+    dest: "05_UserData/{user}/JumpLists/{1}"
+  - id: userdata.explorer_caches
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: Explorer thumbnail and icon caches (thumbcache_*.db, iconcache_*.db)
+    phase: userdata
+    scope: user
+    kind: dir
+    path: AppData/Local/Microsoft/Windows/Explorer
+    dest: "05_UserData/{user}/ExplorerCaches"
+  - id: userdata.iconcache_legacy
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: userdata
+    scope: user
+    kind: file
+    path: AppData/Local/IconCache.db
+    dest: "05_UserData/{user}/ExplorerCaches/IconCache.db"
+  - id: userdata.office_recent
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: userdata
+    scope: user
+    kind: dir
+    path: AppData/Roaming/Microsoft/Office/Recent
+    dest: "05_UserData/{user}/Office_Recent"
+  - id: userdata.sticky_notes
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: userdata
+    scope: user
+    kind: dir
+    path: AppData/Local/Packages/Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe/LocalState
+    dest: "05_UserData/{user}/StickyNotes"
+  - id: userdata.psreadline
+    description: PSReadLine history of every PowerShell host (*_history.txt), not only ConsoleHost
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45 (ConsoleHost only); widened per KapeFiles 38c09d3 Targets/Logs/PowerShellConsole.tkape
+    phase: userdata
+    scope: user
+    kind: file
+    path: AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine/*_history.txt
+    dest: "05_UserData/{user}/PSReadLine/{name}"
+  - id: userdata.psreadline_systemprofile
+    description: PSReadLine history of the SYSTEM account (System32 and SysWOW64 systemprofile)
+    upstream: KapeFiles 38c09d3 Targets/Logs/PowerShellConsole.tkape
+    phase: userdata
+    scope: system
+    kind: file
+    path: "{windir}/{System32,SysWOW64}/config/systemprofile/AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine/*_history.txt"
+    dest: "05_UserData/systemprofile_{1}/PSReadLine/{name}"
+  - id: userdata.ps_transcripts
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: userdata
+    scope: user
+    kind: file
+    path: "{userfolder:Documents}/PowerShell_transcript*.txt"
+    dest: "05_UserData/{user}/PowerShellTranscripts{userfolder_label}/{name}"
+  - id: userdata.windows_timeline
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: userdata
+    scope: user
+    kind: dir
+    path: AppData/Local/ConnectedDevicesPlatform
+    dest: "05_UserData/{user}/WindowsTimeline"
+  - id: userdata.notifications
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: userdata
+    scope: user
+    kind: file
+    path: AppData/Local/Microsoft/Windows/Notifications/wpndatabase.db
+    sidecars: sqlite
+    dest: "05_UserData/{user}/wpndatabase.db"
+  - id: userdata.recall_db
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: userdata
+    scope: user
+    kind: file
+    path: AppData/Local/CoreAIPlatform.00/UKP/*/ukg.db
+    sidecars: sqlite
+    dest: "05_UserData/{user}/Recall/{1}/ukg.db"
+  - id: userdata.recall_semantic
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: userdata
+    scope: user
+    kind: file
+    path: "AppData/Local/CoreAIPlatform.00/UKP/*/{SemanticTextStore.sidb,SemanticImageStore.sidb}"
+    dest: "05_UserData/{user}/Recall/{1}/{name}"
+  - id: userdata.recall_images
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: Recall screenshots (ImageStore)
+    phase: userdata
+    scope: user
+    kind: dir
+    opt_in: recall_images
+    path: AppData/Local/CoreAIPlatform.00/UKP/*/ImageStore
+    dest: "05_UserData/{user}/Recall/{1}/ImageStore"
+  - id: userdata.recall_images_listing
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: Recall screenshots, listed (not copied)
+    phase: userdata
+    scope: user
+    kind: listing
+    unless_included: recall_images
+    path: AppData/Local/CoreAIPlatform.00/UKP/*/ImageStore
+    dest: "05_UserData/{user}/Recall/{1}/ImageStore_listing.csv"
+  - id: userdata.desktop_lnk
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: userdata
+    scope: user
+    kind: file
+    path: "{userfolder:Desktop}/*.lnk"
+    dest: "05_UserData/{user}/Desktop_lnk{userfolder_label}/{name}"
+  - id: userdata.shell_history_files
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: Shell history files at the profile root (*_history)
+    phase: userdata
+    scope: user
+    kind: file
+    path: "*_history"
+    dest: "05_UserData/{user}/ShellHistory/{name}"
+  - id: userdata.shell_history_dirs
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: Shell session folders at the profile root (*_sessions)
+    phase: userdata
+    scope: user
+    kind: dir
+    path: "*_sessions"
+    dest: "05_UserData/{user}/ShellHistory/{1}"
+  - id: userdata.credentials
+    sensitive: true
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: userdata
+    scope: user
+    kind: dir
+    path: "AppData/{Roaming,Local}/Microsoft/Credentials"
+    dest: "05_UserData/{user}/Credentials/{1}"
+  - id: userdata.dpapi
+    sensitive: true
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: userdata
+    scope: user
+    kind: dir
+    path: "AppData/{Roaming,Local}/Microsoft/Protect"
+    dest: "05_UserData/{user}/DPAPI/{1}"
+  - id: userdata.downloads_listing
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: userdata
+    scope: user
+    kind: listing
+    path: Downloads
+    dest: "05_UserData/{user}/Downloads_listing.csv"
+  - id: userdata.desktop_listing
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: userdata
+    scope: user
+    kind: listing
+    path: "{userfolder:Desktop}"
+    dest: "05_UserData/{user}/Desktop_listing.csv"
+
+  # ------------------------------------------------------------ 06 Browser
+  - id: browser.chromium_files
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: browser
+    scope: user
+    kind: file
+    roots: &chromium
+      Chrome: AppData/Local/Google/Chrome/User Data
+      Edge: AppData/Local/Microsoft/Edge/User Data
+      Brave: AppData/Local/BraveSoftware/Brave-Browser/User Data
+      Vivaldi: AppData/Local/Vivaldi/User Data
+      Chromium: AppData/Local/Chromium/User Data
+    path: "{root}/{Default,Profile *,Guest Profile,System Profile}/{item}"
+    items: &chromium_files [History, Cookies, Web Data, Bookmarks, Login Data, Visited Links, Top Sites, Favicons, Media History, Shortcuts, Network Action Predictor, Last Session, Current Session, Preferences, Extension Cookies, Network/Cookies, Network/Network Persistent State, Network/TransportSecurity, Network/Reporting and NEL, DownloadMetadata, Collections/collectionsSQLite]
+    sidecars: sqlite
+    dest: "06_Browser/{user}/{root_name}/{1}/{item}"
+  - id: browser.chromium_files_snapshots
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: browser
+    scope: user
+    kind: file
+    roots: *chromium
+    path: "{root}/Snapshots/*/*/{item}"
+    items: *chromium_files
+    sidecars: sqlite
+    dest: "06_Browser/{user}/{root_name}/Snapshots_{1}_{2}/{item}"
+  - id: browser.opera_files
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: browser
+    scope: user
+    kind: file
+    roots: &opera
+      Opera: AppData/Roaming/Opera Software/Opera Stable
+      OperaGX: AppData/Roaming/Opera Software/Opera GX Stable
+    path: "{root}/{item}"
+    items: *chromium_files
+    sidecars: sqlite
+    dest: "06_Browser/{user}/{root_name}/{root_leaf}/{item}"
+  - id: browser.opera_profile_files
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: browser
+    scope: user
+    kind: file
+    roots: *opera
+    path: "{root}/{Default,Profile *,Guest Profile,System Profile}/{item}"
+    items: *chromium_files
+    sidecars: sqlite
+    dest: "06_Browser/{user}/{root_name}/{1}/{item}"
+  - id: browser.chromium_dirs
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: browser
+    scope: user
+    kind: dir
+    roots: *chromium
+    path: "{root}/{Default,Profile *,Guest Profile,System Profile}/{item}"
+    items: &chromium_dirs [Extensions, shared_proto_db, Sessions, Platform Notifications]
+    dest: "06_Browser/{user}/{root_name}/{1}/{item}"
+  - id: browser.chromium_dirs_snapshots
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: browser
+    scope: user
+    kind: dir
+    roots: *chromium
+    path: "{root}/Snapshots/*/*/{item}"
+    items: *chromium_dirs
+    dest: "06_Browser/{user}/{root_name}/Snapshots_{1}_{2}/{item}"
+  - id: browser.opera_dirs
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: browser
+    scope: user
+    kind: dir
+    roots: *opera
+    path: "{root}/{item}"
+    items: *chromium_dirs
+    dest: "06_Browser/{user}/{root_name}/{root_leaf}/{item}"
+  - id: browser.chromium_cache
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: Chromium caches, storage and extension state
+    phase: browser
+    scope: user
+    kind: dir
+    opt_in: browser_cache
+    roots: *chromium
+    path: "{root}/{Default,Profile *,Guest Profile,System Profile}/{item}"
+    items: &chromium_bulk [Cache/Cache_Data, Local Storage, Session Storage, IndexedDB, Service Worker/CacheStorage, Service Worker/ScriptCache, Extension Rules, Extension Scripts, Extension State, Local Extension Settings, Managed Extension Settings, Sync Extension Settings]
+    dest: "06_Browser/{user}/{root_name}/{1}/{item}"
+  - id: browser.opera_cache
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: browser
+    scope: user
+    kind: dir
+    opt_in: browser_cache
+    roots: *opera
+    path: "{root}/{item}"
+    items: *chromium_bulk
+    dest: "06_Browser/{user}/{root_name}/{root_leaf}/{item}"
+  - id: browser.firefox_files
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: browser
+    scope: user
+    kind: file
+    path: "AppData/Roaming/Mozilla/Firefox/Profiles/*/{item}"
+    items: [places.sqlite, cookies.sqlite, formhistory.sqlite, logins.json, key4.db, sessionstore.jsonlz4, permissions.sqlite, favicons.sqlite, prefs.js, places.sqlite-wal, places.sqlite-shm, cookies.sqlite-wal, cookies.sqlite-shm, formhistory.sqlite-wal, favicons.sqlite-wal, sessionstore-backups/recovery.jsonlz4, sessionstore-backups/recovery.baklz4, sessionstore-backups/previous.jsonlz4, addons.json, addons.sqlite, addons.sqlite-wal, extensions.json, extensions.sqlite, extensions.sqlite-wal, webappsstore.sqlite, webappsstore.sqlite-wal, content-prefs.sqlite, content-prefs.sqlite-wal, handlers.json, search.json.mozlz4]
+    dest: "06_Browser/{user}/Firefox/{1}/{item}"
+  - id: browser.firefox_dirs
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: browser
+    scope: user
+    kind: dir
+    path: "AppData/Roaming/Mozilla/Firefox/Profiles/*/{bookmarkbackups,extensions}"
+    dest: "06_Browser/{user}/Firefox/{1}/{2}"
+  - id: browser.firefox_storage
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: browser
+    scope: user
+    kind: dir
+    opt_in: browser_cache
+    path: "AppData/Roaming/Mozilla/Firefox/Profiles/*/storage/{default,permanent,temporary}"
+    dest: "06_Browser/{user}/Firefox/{1}/storage/{2}"
+  - id: browser.firefox_cache2
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: browser
+    scope: user
+    kind: dir
+    opt_in: browser_cache
+    path: AppData/Local/Mozilla/Firefox/Profiles/*/cache2
+    dest: "06_Browser/{user}/Firefox/{1}/cache2"
+  - id: browser.ie
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: browser
+    scope: user
+    kind: dir
+    path: AppData/Local/Microsoft/Internet Explorer
+    dest: "06_Browser/{user}/IE"
+  - id: browser.ie_userdata
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: browser
+    scope: user
+    kind: dir
+    path: AppData/Roaming/Microsoft/Internet Explorer/UserData
+    dest: "06_Browser/{user}/IE_UserData"
+  - id: browser.ie_cache
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: browser
+    scope: user
+    kind: dir
+    path: AppData/Local/Microsoft/Windows/Temporary Internet Files/Content.IE5
+    dest: "06_Browser/{user}/IE_Cache"
+  - id: browser.webcache
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: browser
+    scope: user
+    kind: dir
+    path: AppData/Local/Microsoft/Windows/WebCache
+    dest: "06_Browser/{user}/WebCache"
+
+  # ------------------------------------------------------------ 07 Persistence
+  - id: persistence.tasks
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: persistence
+    scope: system
+    kind: dir
+    profiles: [quick, standard, full]
+    path: "{windir}/System32/Tasks"
+    dest: 07_Persistence/ScheduledTasks/System32
+  - id: persistence.tasks_syswow64
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: persistence
+    scope: system
+    kind: dir
+    profiles: [quick, standard, full]
+    path: "{windir}/SysWOW64/Tasks"
+    dest: 07_Persistence/ScheduledTasks/SysWOW64
+  - id: persistence.tasks_legacy
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: persistence
+    scope: system
+    kind: dir
+    profiles: [quick, standard, full]
+    path: "{windir}/Tasks"
+    dest: 07_Persistence/ScheduledTasks/Legacy_Job
+  - id: persistence.schedlgu
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: persistence
+    scope: system
+    kind: file
+    profiles: [quick, standard, full]
+    path: "{windir}/SchedLgU.txt"
+    dest: 07_Persistence/ScheduledTasks/SchedLgU.txt
+  - id: persistence.schtasks_live
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: persistence
+    scope: host
+    kind: command
+    exe: schtasks.exe
+    runs: [["/query", "/fo", "CSV", "/v"]]
+    dest: 07_Persistence/schtasks_live.csv
+  - id: persistence.startup_all_users
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: persistence
+    scope: system
+    kind: dir
+    profiles: [quick, standard, full]
+    path: ProgramData/Microsoft/Windows/Start Menu/Programs/Startup
+    dest: 07_Persistence/StartupFolders/ProgramData
+  - id: persistence.startup_user
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: persistence
+    scope: user
+    kind: dir
+    profiles: [quick, standard, full]
+    path: AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup
+    dest: "07_Persistence/StartupFolders/{user}"
+  - id: persistence.sc_query
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: persistence
+    scope: host
+    kind: command
+    exe: sc.exe
+    runs: [["query", "type=", "all", "state=", "all"]]
+    dest: 07_Persistence/sc_query_all.txt
+  - id: persistence.bits_jobs
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: persistence
+    scope: host
+    kind: command
+    exe: bitsadmin.exe
+    runs: [["/list", "/allusers", "/verbose"]]
+    dest: 07_Persistence/BITS_jobs.txt
+  - id: persistence.bits_qmgr
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    description: BITS queue manager database (the script takes it twice; so does this list until deduplication lands)
+    phase: persistence
+    scope: system
+    kind: dir
+    profiles: [quick, standard, full]
+    path: ProgramData/Microsoft/Network/Downloader
+    dest: 07_Persistence/BITS_qmgr
+  - id: persistence.hosts
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: persistence
+    scope: system
+    kind: file
+    profiles: [quick, standard, full]
+    path: "{windir}/System32/drivers/etc/hosts"
+    dest: 07_Persistence/hosts
+  - id: persistence.lmhosts
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: persistence
+    scope: system
+    kind: file
+    path: "{windir}/System32/drivers/etc/lmhosts.sam"
+    dest: 07_Persistence/lmhosts.sam
+  - id: persistence.ifeo
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: persistence
+    scope: host
+    kind: command
+    exe: reg.exe
+    runs: [["query", "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options", "/s"]]
+    dest: 07_Persistence/IFEO/IFEO.txt
+  - id: persistence.silent_process_exit
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: persistence
+    scope: host
+    kind: command
+    exe: reg.exe
+    runs: [["query", "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SilentProcessExit", "/s"]]
+    dest: 07_Persistence/IFEO/SilentProcessExit.txt
+  - id: persistence.hklm_clsid
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: persistence
+    scope: host
+    kind: command
+    exe: reg.exe
+    runs: [["query", "HKLM\\SOFTWARE\\Classes\\CLSID"]]
+    dest: 07_Persistence/HKLM_CLSID.txt
+
+  # ------------------------------------------------------------ 10 WindowsOld
+  - id: windows_old.hives
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: windows_old
+    scope: windows_old
+    kind: file
+    skip_option: windows_old
+    path: "Windows/System32/config/{SYSTEM,SOFTWARE,SAM,SECURITY,DEFAULT}"
+    sidecars: hive_logs
+    dest: "10_WindowsOld/Registry/{name}"
+  - id: windows_old.amcache
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: windows_old
+    scope: windows_old
+    kind: file
+    skip_option: windows_old
+    path: Windows/AppCompat/Programs/Amcache.hve
+    sidecars: hive_logs
+    dest: 10_WindowsOld/Registry/Amcache.hve
+  - id: windows_old.user_hives
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: windows_old
+    scope: windows_old_user
+    kind: file
+    skip_option: windows_old
+    path: "{item}"
+    items: [NTUSER.DAT, AppData/Local/Microsoft/Windows/UsrClass.dat]
+    sidecars: hive_logs
+    dest: "10_WindowsOld/Registry/Users/{user}/{name}"
+  - id: windows_old.prefetch
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: windows_old
+    scope: windows_old
+    kind: dir
+    skip_option: windows_old
+    path: Windows/Prefetch
+    dest: 10_WindowsOld/Prefetch
+  - id: windows_old.eventlogs
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: windows_old
+    scope: windows_old
+    kind: dir
+    skip_option: windows_old
+    path: Windows/System32/winevt/Logs
+    dest: 10_WindowsOld/EventLogs
+  - id: windows_old.tasks
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: windows_old
+    scope: windows_old
+    kind: dir
+    skip_option: windows_old
+    path: Windows/System32/Tasks
+    dest: 10_WindowsOld/ScheduledTasks/System32
+  - id: windows_old.tasks_legacy
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: windows_old
+    scope: windows_old
+    kind: dir
+    skip_option: windows_old
+    path: Windows/Tasks
+    dest: 10_WindowsOld/ScheduledTasks/Legacy_Job
+  - id: windows_old.schedlgu
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: windows_old
+    scope: windows_old
+    kind: file
+    skip_option: windows_old
+    path: Windows/SchedLgU.txt
+    dest: 10_WindowsOld/ScheduledTasks/SchedLgU.txt
+  - id: windows_old.wmi_repository
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: windows_old
+    scope: windows_old
+    kind: dir
+    skip_option: windows_old
+    path: Windows/System32/wbem/Repository
+    dest: 10_WindowsOld/WBEM_Repository
+  - id: windows_old.srum
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: windows_old
+    scope: windows_old
+    kind: dir
+    skip_option: windows_old
+    path: Windows/System32/sru
+    dest: 10_WindowsOld/SRUM
+
+  # ------------------------------------------------------------ last: credential hives
+  - id: credential_hives.system
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: credential_hives
+    scope: system
+    kind: file
+    profiles: [quick, standard, full]
+    skip_option: credential_hives
+    path: "{windir}/System32/config/SYSTEM"
+    sidecars: hive_logs
+    fallback_reg_save: HKLM\SYSTEM
+    dest: 02_Registry/SYSTEM
+  - id: credential_hives.sam
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: credential_hives
+    scope: system
+    kind: file
+    profiles: [quick, standard, full]
+    skip_option: credential_hives
+    path: "{windir}/System32/config/SAM"
+    sidecars: hive_logs
+    fallback_reg_save: HKLM\SAM
+    dest: 02_Registry/SAM
+  - id: credential_hives.security
+    upstream: DFIR Invoke-DFIRCollector.ps1 1.34.0 @4682c45
+    phase: credential_hives
+    scope: system
+    kind: file
+    profiles: [quick, standard, full]
+    skip_option: credential_hives
+    path: "{windir}/System32/config/SECURITY"
+    sidecars: hive_logs
+    fallback_reg_save: HKLM\SECURITY
+    dest: 02_Registry/SECURITY
+
+  # ------------------------------------------------------------ added from the 2026-12-14 gap analysis
+  # Not in Invoke-DFIRCollector.ps1 1.34.0. Paths checked against the
+  # KapeFiles targets named in each upstream (KapeFiles is MIT licensed).
+  - id: live.defender_support_logs
+    description: Defender support logs (MPLog-*, MpCmdRun and others)
+    upstream: KapeFiles 38c09d3 Targets/Antivirus/WindowsDefender.tkape
+    phase: live
+    scope: system
+    kind: dir
+    profiles: [quick, standard, full]
+    path: ProgramData/Microsoft/Windows Defender/Support
+    dest: 09_LiveData/Defender/Support
+  - id: live.defender_detections_log
+    upstream: KapeFiles 38c09d3 Targets/Antivirus/WindowsDefender.tkape
+    phase: live
+    scope: system
+    kind: file
+    profiles: [quick, standard, full]
+    path: ProgramData/Microsoft/Windows Defender/Scans/History/Service/Detections.log
+    dest: 09_LiveData/Defender/Detections.log
+  - id: live.defender_mpcmdrun_log
+    upstream: KapeFiles 38c09d3 Targets/Antivirus/WindowsDefender.tkape
+    phase: live
+    scope: system
+    kind: file
+    profiles: [quick, standard, full]
+    path: "{windir}/Temp/MpCmdRun.log"
+    dest: 09_LiveData/Defender/MpCmdRun.log
+  - id: persistence.openssh_server
+    description: OpenSSH server configuration and administrators_authorized_keys, without the host private keys
+    upstream: gap analysis 2026-12-14 (Microsoft Learn, OpenSSH key management)
+    phase: persistence
+    scope: system
+    kind: dir
+    path: ProgramData/ssh
+    exclude: ["ssh_host_*_key"]
+    dest: 07_Persistence/OpenSSH_Server
+  - id: execution.intune_logs
+    description: Intune Management Extension logs
+    upstream: gap analysis 2026-12-14 (Microsoft Learn, Intune management extension)
+    phase: execution
+    scope: system
+    kind: dir
+    path: ProgramData/Microsoft/IntuneManagementExtension/Logs
+    dest: 04_Execution/IntuneManagementExtension_Logs
+  - id: execution.anydesk_programdata
+    upstream: KapeFiles 38c09d3 Targets/Apps/AnyDesk.tkape
+    phase: execution
+    scope: system
+    kind: file
+    path: "ProgramData/AnyDesk/{*.trace,*.conf,connection_trace.txt,file_transfer_trace.txt}"
+    dest: "04_Execution/RemoteAccess/AnyDesk/ProgramData/{name}"
+  - id: execution.anydesk_systemprofile
+    upstream: KapeFiles 38c09d3 Targets/Apps/AnyDesk.tkape
+    phase: execution
+    scope: system
+    kind: dir
+    path: "{windir}/SysWOW64/config/systemprofile/AppData/Roaming/AnyDesk"
+    dest: 04_Execution/RemoteAccess/AnyDesk/systemprofile
+  - id: execution.anydesk_user
+    upstream: KapeFiles 38c09d3 Targets/Apps/AnyDesk.tkape
+    phase: execution
+    scope: user
+    kind: file
+    path: "AppData/Roaming/AnyDesk/{*.trace,*.conf,connection_trace.txt,file_transfer_trace.txt}"
+    dest: "04_Execution/RemoteAccess/AnyDesk/{user}/{name}"
+  - id: execution.anydesk_user_chat
+    upstream: KapeFiles 38c09d3 Targets/Apps/AnyDesk.tkape
+    phase: execution
+    scope: user
+    kind: file
+    path: AppData/Roaming/AnyDesk/chat/*.txt
+    dest: "04_Execution/RemoteAccess/AnyDesk/{user}/chat/{name}"
+  - id: execution.teamviewer_program_files
+    upstream: KapeFiles 38c09d3 Targets/Apps/TeamViewerLogs.tkape
+    phase: execution
+    scope: system
+    kind: file
+    path: "Program Files*/TeamViewer/{connections*.txt,TeamViewer*_Logfile*}"
+    dest: "04_Execution/RemoteAccess/TeamViewer/{1}/{name}"
+  - id: execution.teamviewer_user
+    upstream: KapeFiles 38c09d3 Targets/Apps/TeamViewerLogs.tkape
+    phase: execution
+    scope: user
+    kind: file
+    path: AppData/Roaming/TeamViewer/TeamViewer*_Logfile*
+    dest: "04_Execution/RemoteAccess/TeamViewer/{user}/{name}"
+  - id: execution.screenconnect_server
+    upstream: KapeFiles 38c09d3 Targets/Apps/ScreenConnect.tkape
+    phase: execution
+    scope: system
+    kind: file
+    path: "Program Files*/ScreenConnect/App_Data/{Session.db,User.xml}"
+    dest: "04_Execution/RemoteAccess/ScreenConnect/{1}/{name}"
+  - id: execution.screenconnect_client
+    upstream: KapeFiles 38c09d3 Targets/Apps/ScreenConnect.tkape
+    phase: execution
+    scope: system
+    kind: file
+    path: "ProgramData/ScreenConnect Client*/user.config"
+    dest: "04_Execution/RemoteAccess/ScreenConnect/{1}/user.config"
+  - id: userdata.ssh
+    description: The user's .ssh folder, private keys included
+    upstream: KapeFiles 38c09d3 Targets/Apps/OpenSSHClient.tkape (whole folder here)
+    phase: userdata
+    scope: user
+    kind: dir
+    sensitive: true
+    path: .ssh
+    dest: "05_UserData/{user}/DeveloperCredentials/.ssh"
+  - id: userdata.cloud_cli_dirs
+    description: Cloud CLI credential folders (.aws, .azure)
+    upstream: KapeFiles 38c09d3 Targets/Apps/DeveloperCloudCredentials.tkape (.aws); gap analysis 2026-12-14 (.azure)
+    phase: userdata
+    scope: user
+    kind: dir
+    sensitive: true
+    path: "{.aws,.azure}"
+    dest: "05_UserData/{user}/DeveloperCredentials/{1}"
+  - id: userdata.credential_files
+    description: kubeconfig, Docker, git and rclone credential files
+    upstream: KapeFiles 38c09d3 Targets/Apps/DeveloperCloudCredentials.tkape; rclone per the gap analysis 2026-12-14
+    phase: userdata
+    scope: user
+    kind: file
+    sensitive: true
+    path: "{item}"
+    items: [.kube/config, .docker/config.json, .gitconfig, .git-credentials, AppData/Roaming/rclone/rclone.conf]
+    dest: "05_UserData/{user}/DeveloperCredentials/{item}"
